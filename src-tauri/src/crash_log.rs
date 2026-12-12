@@ -20,21 +20,7 @@ fn log_write_lock() -> &'static Mutex<()> {
 }
 
 fn app_data_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(appdata).join("com.qollect.clipboard")
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(".local/share/com.qollect.clipboard")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join("Library/Application Support/com.qollect.clipboard")
-    }
+    crate::config::secure_store::authoritative_app_data_dir()
 }
 
 fn crash_log_path() -> PathBuf {
@@ -364,7 +350,13 @@ pub fn record_lifecycle_event(event: &str, detail: &str) {
 pub fn record_frontend_crash(source: &str, message: &str, stack: &str) {
     let clean_source = sanitize_log_message(source, 80);
     let clean_message = sanitize_log_message(message, 600);
-    let clean_stack = truncate_chars(stack.trim(), MAX_FRONTEND_STACK_CHARS);
+    let redacted_stack: String = stack
+        .trim()
+        .lines()
+        .map(redact_sensitive_tokens)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let clean_stack = truncate_chars(&redacted_stack, MAX_FRONTEND_STACK_CHARS);
 
     log_runtime(
         "ERROR",
@@ -528,13 +520,14 @@ pub fn install_panic_hook() {
 
     std::panic::set_hook(Box::new(move |info| {
         let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
-        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+        let raw_message = if let Some(s) = info.payload().downcast_ref::<&str>() {
             s.to_string()
         } else if let Some(s) = info.payload().downcast_ref::<String>() {
             s.clone()
         } else {
             "unknown panic".to_string()
         };
+        let message = sanitize_log_message(&raw_message, 1000);
         let location = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))

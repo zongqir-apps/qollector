@@ -22,6 +22,11 @@ pub async fn update_ai_config(
     manager: State<'_, Arc<ClipboardManager>>,
     config: AIConfig,
 ) -> Result<(), String> {
+    if let AIProvider::Custom { ref base_url, .. } = config.current_provider {
+        if !base_url.trim().is_empty() {
+            crate::ai::validate_ai_base_url(base_url).map_err(|e| e.to_string())?;
+        }
+    }
     // 更新内存中的配置
     {
         let mut current_config = state.config.lock();
@@ -73,22 +78,12 @@ pub async fn generate_ai_tags(
 
 #[tauri::command]
 pub async fn test_ai_connection(
-    state: State<'_, AIState>,
+    _state: State<'_, AIState>,
     config: AIConfig,
 ) -> Result<bool, String> {
-    // 获取当前语言配置
-    let language = state
-        .config_repo
-        .load_general_config()
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.language)
-        .unwrap_or_else(|| "zh-CN".to_string());
-
     let service = AIService::new(config);
-    match service.generate_tags("test", &language).await {
-        Ok(_) => Ok(true),
+    match service.test_connection().await {
+        Ok(()) => Ok(true),
         Err(e) => Err(e.to_string()),
     }
 }

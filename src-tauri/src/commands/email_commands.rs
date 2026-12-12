@@ -76,6 +76,7 @@ pub async fn send_clipboard_item_via_email(
     EmailService::send_item(
         &config,
         &item,
+        manager.image_dir(),
         req.recipients,
         req.custom_subject,
         req.body_note,

@@ -11,6 +11,200 @@ const TIMELINE_PROMPTS_JSON: &str = include_str!("../../prompts/timeline_summary
 const MAX_AI_TAGS: usize = 20;
 const MAX_AI_TAG_RESPONSE_TOKENS: u32 = 280;
 const AI_REQUEST_MAX_ATTEMPTS: u32 = 3;
+const MAX_AI_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TRANSLATE_INPUT_CHARS: usize = 12_000;
+const MAX_TIMELINE_SUMMARY_ITEMS: usize = 200;
+
+/// Validate an AI/OCR OpenAI-compatible base URL:
+/// - Rejects control chars, fragments (`#`), query strings (`?`), and embedded credentials.
+/// - Requires `https://` for remote hosts; permits `http://` only for loopback hosts (e.g. Ollama).
+/// - Blocks cloud metadata/link-local hosts and Qollect's default MCP port (38470).
+pub fn validate_ai_base_url(raw: &str) -> Result<String, AIError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(AIError::ConfigError("API base URL cannot be empty".to_string()));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(AIError::ConfigError(
+            "API base URL contains control characters".to_string(),
+        ));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| AIError::ConfigError(format!("Invalid API base URL: {}", e)))?;
+    if parsed.fragment().is_some() || parsed.query().is_some() {
+        return Err(AIError::ConfigError(
+            "API base URL must not contain query parameters or '#' fragments".to_string(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AIError::ConfigError(
+            "API base URL must not contain embedded credentials".to_string(),
+        ));
+    }
+
+    let is_loopback = match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            if v4.is_link_local() {
+                return Err(AIError::ConfigError(
+                    "Blocked link-local / cloud metadata endpoint".to_string(),
+                ));
+            }
+            v4.is_loopback()
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                if v4.is_link_local() {
+                    return Err(AIError::ConfigError(
+                        "Blocked link-local / cloud metadata endpoint".to_string(),
+                    ));
+                }
+                v4.is_loopback()
+            } else {
+                let segs = v6.segments();
+                if (segs[0] == 0xfd00 && segs[1] == 0x0ec2) || (segs[0] & 0xffc0) == 0xfe80 {
+                    return Err(AIError::ConfigError(
+                        "Blocked link-local / cloud metadata endpoint".to_string(),
+                    ));
+                }
+                v6.is_loopback()
+            }
+        }
+        Some(url::Host::Domain(domain)) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            if matches!(
+                host.as_str(),
+                "metadata.google.internal"
+                    | "metadata.goog"
+                    | "metadata.azure.internal"
+                    | "metadata"
+                    | "instance-data"
+            ) {
+                return Err(AIError::ConfigError(
+                    "Blocked cloud metadata endpoint".to_string(),
+                ));
+            }
+            host == "localhost" || host.ends_with(".localhost")
+        }
+        None => {
+            return Err(AIError::ConfigError(
+                "API base URL must include a host".to_string(),
+            ));
+        }
+    };
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback => {}
+        "http" => {
+            return Err(AIError::ConfigError(
+                "Remote AI API endpoints must use https:// (http:// is allowed for localhost only)"
+                    .to_string(),
+            ));
+        }
+        other => {
+            return Err(AIError::ConfigError(format!(
+                "Unsupported API URL scheme: {}",
+                other
+            )));
+        }
+    }
+
+    if is_loopback && parsed.port_or_known_default() == Some(38470) {
+        return Err(AIError::ConfigError(
+            "Blocked internal Qollect MCP loopback port".to_string(),
+        ));
+    }
+
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<String>, Vec<String>) {
+    let normalized_lines: Vec<&str> = raw_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let first_is_lang = normalized_lines
+        .first()
+        .and_then(|line| strip_prefixed_value(line, "LANG:"))
+        .is_some();
+
+    let code_language = if first_is_lang {
+        normalize_optional_text(strip_prefixed_value(normalized_lines[0], "LANG:"))
+            .map(|lang| lang.to_lowercase())
+    } else {
+        None
+    };
+
+    let mut ai_title: Option<String> = None;
+    let mut ai_queries: Vec<String> = Vec::new();
+    let mut tag_lines: Vec<String> = Vec::new();
+
+    let start_idx = if first_is_lang { 1 } else { 0 };
+    for line in normalized_lines.iter().skip(start_idx) {
+        if ai_title.is_none() {
+            if let Some(title) = normalize_optional_text(strip_prefixed_value(line, "TITLE:")) {
+                ai_title = Some(title);
+                continue;
+            }
+        }
+
+        if let Some(queries_part) = strip_prefixed_value(line, "QUERIES:") {
+            let clean = queries_part.trim();
+            if !clean.is_empty() && !clean.eq_ignore_ascii_case("none") {
+                ai_queries = clean
+                    .split(&['|', ';', '；', '\n'][..])
+                    .map(|s| {
+                        s.trim()
+                            .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '-'))
+                            .to_string()
+                    })
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                    .collect();
+            }
+            continue;
+        }
+
+        if let Some(tags_part) = strip_prefixed_value(line, "TAGS:") {
+            if !tags_part.is_empty() {
+                tag_lines.push(tags_part.to_string());
+            }
+            continue;
+        }
+
+        if strip_prefixed_value(line, "LANG:").is_some()
+            || strip_prefixed_value(line, "TITLE:").is_some()
+            || strip_prefixed_value(line, "QUERIES:").is_some()
+        {
+            continue;
+        }
+
+        tag_lines.push((*line).to_string());
+    }
+
+    let tags_text: String = tag_lines.join("\n");
+    let mut seen = HashSet::new();
+    let tags: Vec<String> = tags_text
+        .split(&[',', '\u{ff0c}', '\n'][..])
+        .map(|s| {
+            s.trim()
+                .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '-'))
+                .to_string()
+        })
+        .filter(|s| {
+            !s.is_empty()
+                && strip_prefixed_value(s, "LANG:").is_none()
+                && strip_prefixed_value(s, "TITLE:").is_none()
+                && strip_prefixed_value(s, "QUERIES:").is_none()
+                && strip_prefixed_value(s, "TAGS:").is_none()
+        })
+        .filter(|s| seen.insert(s.to_lowercase()))
+        .take(MAX_AI_TAGS)
+        .collect();
+
+    (tags, code_language, ai_title, ai_queries)
+}
 
 #[derive(Debug, Deserialize)]
 struct SystemPrompts {
@@ -351,9 +545,10 @@ struct ModelEntry {
 
 /// Fetch available models from a provider's /models endpoint (OpenAI-compatible).
 pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, AIError> {
+    let validated_base = validate_ai_base_url(base_url)?;
     let client = crate::http_client::client();
 
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let url = format!("{}/models", validated_base);
     println!("[AI] Fetching models from: {}", url);
 
     let response = client
@@ -363,12 +558,14 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, 
         .await?;
 
     if !response.status().is_success() {
-        let error_text = response.text().await?;
-        println!("[AI] Fetch models error: {}", error_text);
+        let status = response.status();
+        let error_text = crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
+        eprintln!("[AI] Fetch models failed with status {}", status);
         return Err(AIError::ApiError(error_text));
     }
 
-    let body = response.text().await?;
+    let body =
+        crate::http_client::read_response_text_bounded(response, MAX_AI_RESPONSE_BYTES).await?;
     let models_resp: ModelsResponse = serde_json::from_str(&body)
         .map_err(|e| AIError::ApiError(format!("Failed to parse models response: {}", e)))?;
 
@@ -449,10 +646,8 @@ impl AIService {
             temperature: 0.7,
         };
 
-        let url = format!(
-            "{}/chat/completions",
-            self.config.current_provider.base_url()
-        );
+        let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
+        let url = format!("{}/chat/completions", validated_base);
 
         println!(
             "[AI] request: model={}, language={}, prompt_len={}",
@@ -494,12 +689,15 @@ impl AIService {
         println!("[AI] response status: {}", status);
 
         if !status.is_success() {
-            let error_text = response.text().await?;
+            let error_text =
+                crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
             eprintln!("[AI] request failed with status {}", status);
             return Err(AIError::ApiError(error_text));
         }
 
-        let response_text = response.text().await?;
+        let response_text =
+            crate::http_client::read_response_text_bounded(response, MAX_AI_RESPONSE_BYTES)
+                .await?;
         println!("[AI] response size: {} bytes", response_text.len());
 
         // First try to parse as error response
@@ -521,95 +719,68 @@ impl AIService {
             let raw_text = choice.message.content.trim();
             println!("[AI] generated response length: {}", raw_text.len());
 
-            let normalized_lines: Vec<&str> = raw_text
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect();
-            let first_line = normalized_lines.first().copied().unwrap_or("");
-
-            let code_language = normalize_optional_text(strip_prefixed_value(first_line, "LANG:"))
-                .map(|lang| lang.to_lowercase());
-
-            let mut ai_title: Option<String> = None;
-            let mut ai_queries: Vec<String> = Vec::new();
-            let mut tag_lines: Vec<String> = Vec::new();
-
-            for line in normalized_lines.iter().skip(1) {
-                if ai_title.is_none() {
-                    if let Some(title) =
-                        normalize_optional_text(strip_prefixed_value(line, "TITLE:"))
-                    {
-                        ai_title = Some(title);
-                        continue;
-                    }
-                }
-
-                if let Some(queries_part) = strip_prefixed_value(line, "QUERIES:") {
-                    let clean = queries_part.trim();
-                    if !clean.is_empty() && !clean.eq_ignore_ascii_case("none") {
-                        ai_queries = clean
-                            .split(&['|', ';', '；', '\n'][..])
-                            .map(|s| {
-                                s.trim()
-                                    .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '-'))
-                                    .to_string()
-                            })
-                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-                            .collect();
-                    }
-                    continue;
-                }
-
-                if let Some(tags_part) = strip_prefixed_value(line, "TAGS:") {
-                    if !tags_part.is_empty() {
-                        tag_lines.push(tags_part.to_string());
-                    }
-                    continue;
-                }
-
-                if strip_prefixed_value(line, "LANG:").is_some()
-                    || strip_prefixed_value(line, "TITLE:").is_some()
-                    || strip_prefixed_value(line, "QUERIES:").is_some()
-                {
-                    continue;
-                }
-
-                tag_lines.push((*line).to_string());
-            }
-
-            // Backward compatibility: old prompt uses second line as plain tags without TAGS:.
-            let tags_text: String = tag_lines.join("\n");
-            let mut seen = HashSet::new();
-            let tags: Vec<String> = tags_text
-                .split(&[',', '\u{ff0c}', '\n'][..])
-                .map(|s| {
-                    s.trim()
-                        .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '-'))
-                        .to_string()
-                })
-                .filter(|s| {
-                    !s.is_empty()
-                        && strip_prefixed_value(s, "LANG:").is_none()
-                        && strip_prefixed_value(s, "TITLE:").is_none()
-                        && strip_prefixed_value(s, "QUERIES:").is_none()
-                        && strip_prefixed_value(s, "TAGS:").is_none()
-                })
-                .filter(|s| seen.insert(s.to_lowercase()))
-                .take(MAX_AI_TAGS) // Keep order, but hard-cap to avoid runaway output
-                .collect();
+            let (tags, code_language, ai_title, ai_queries) = parse_ai_tag_output(raw_text);
 
             println!(
-                "[AI] parsed tags count={}, code_language={:?}, title={:?}, queries={:?}",
+                "[AI] parsed tags count={}, code_language={:?}, has_title={}, queries_count={}",
                 tags.len(),
                 code_language,
-                ai_title,
-                ai_queries
+                ai_title.is_some(),
+                ai_queries.len()
             );
             Ok((tags, code_language, ai_title, ai_queries))
         } else {
             Ok((Vec::new(), None, None, Vec::new()))
         }
+    }
+
+    /// Perform a live connectivity probe regardless of `config.enabled` so Settings can
+    /// verify credentials before the user flips the enable toggle.
+    pub async fn test_connection(&self) -> Result<(), AIError> {
+        let api_key = self.config.get_current_api_key();
+        if api_key.trim().is_empty() {
+            return Err(AIError::ConfigError("API key is empty".to_string()));
+        }
+        let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
+        let url = format!("{}/chat/completions", validated_base);
+        let request = ChatRequest {
+            model: self.config.get_current_model(),
+            messages: vec![ChatMessage {
+                role: "user".to_string(),
+                content: "Reply OK".to_string(),
+            }],
+            max_tokens: 8,
+            temperature: 0.0,
+        };
+        let response = self
+            .client
+            .post(&url)
+            .header("Authorization", format!("Bearer {}", api_key))
+            .header("Content-Type", "application/json")
+            .json(&request)
+            .send()
+            .await?;
+
+        let status = response.status();
+        let body =
+            crate::http_client::read_response_text_bounded(response, 256 * 1024).await?;
+        if !status.is_success() {
+            return Err(AIError::ApiError(format!("HTTP {}: {}", status, body)));
+        }
+        if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&body) {
+            if let Some(code) = error_response.code {
+                return Err(AIError::ApiError(format!(
+                    "API error code {}: {}",
+                    code, error_response.message
+                )));
+            }
+        }
+        let chat_response: ChatResponse = serde_json::from_str(&body)
+            .map_err(|e| AIError::ApiError(format!("Failed to parse response: {}", e)))?;
+        if chat_response.choices.is_empty() {
+            return Err(AIError::ApiError("Empty choices from model".to_string()));
+        }
+        Ok(())
     }
 
     pub async fn generate_structured_text(
@@ -645,10 +816,8 @@ impl AIService {
             temperature: temperature.clamp(0.0, 1.2),
         };
 
-        let url = format!(
-            "{}/chat/completions",
-            self.config.current_provider.base_url()
-        );
+        let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
+        let url = format!("{}/chat/completions", validated_base);
 
         let response = self
             .client
@@ -660,11 +829,14 @@ impl AIService {
             .await?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await?;
+            let error_text =
+                crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
             return Err(AIError::ApiError(error_text));
         }
 
-        let response_text = response.text().await?;
+        let response_text =
+            crate::http_client::read_response_text_bounded(response, MAX_AI_RESPONSE_BYTES)
+                .await?;
         if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&response_text) {
             if let Some(code) = error_response.code {
                 let detail = error_response
@@ -715,9 +887,9 @@ impl AIService {
             return Err(AIError::ConfigError("API key is empty".to_string()));
         }
 
-        // Build timeline data summary
+        // Build timeline data summary (bounded & credential-filtered)
         let mut timeline_data = String::new();
-        for item in items {
+        for item in items.iter().take(MAX_TIMELINE_SUMMARY_ITEMS) {
             let timestamp = item.updated_at;
             let hour = Local
                 .timestamp_opt(timestamp, 0)
@@ -726,6 +898,9 @@ impl AIService {
                 .unwrap_or(0);
 
             let content = item.content.as_deref().unwrap_or("");
+            if crate::core::content_policy::is_sensitive_credential_candidate(content) {
+                continue;
+            }
 
             // Safely truncate content at char boundary
             let content_preview = if content.chars().count() > 100 {
@@ -763,10 +938,8 @@ impl AIService {
             temperature: 0.7,
         };
 
-        let url = format!(
-            "{}/chat/completions",
-            self.config.current_provider.base_url()
-        );
+        let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
+        let url = format!("{}/chat/completions", validated_base);
 
         println!("[Timeline AI] Sending request to: {}", url);
 
@@ -783,12 +956,15 @@ impl AIService {
         println!("[Timeline AI] Response status: {}", status);
 
         if !status.is_success() {
-            let error_text = response.text().await?;
+            let error_text =
+                crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
             eprintln!("[Timeline AI] request failed with status {}", status);
             return Err(AIError::ApiError(error_text));
         }
 
-        let response_text = response.text().await?;
+        let response_text =
+            crate::http_client::read_response_text_bounded(response, MAX_AI_RESPONSE_BYTES)
+                .await?;
         println!(
             "[Timeline AI] Response received, length: {} chars",
             response_text.len()
@@ -851,8 +1027,47 @@ impl AIService {
             source_display, target_display
         );
 
-        let max_tokens = ((content.chars().count() as u32) * 2).clamp(128, 2048);
-        self.generate_structured_text(&system_prompt, content, max_tokens, 0.3)
+        let bounded_input: String = content.chars().take(MAX_TRANSLATE_INPUT_CHARS).collect();
+        let char_count = bounded_input.chars().count().min(u32::MAX as usize) as u32;
+        let max_tokens = char_count.saturating_mul(2).clamp(128, 2048);
+        self.generate_structured_text(&system_prompt, &bounded_input, max_tokens, 0.3)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_ai_base_url_against_ssrf_and_fragment_injection() {
+        assert_eq!(
+            validate_ai_base_url("https://api.openai.com/v1/").unwrap(),
+            "https://api.openai.com/v1"
+        );
+        assert_eq!(
+            validate_ai_base_url("http://127.0.0.1:11434/v1").unwrap(),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert!(validate_ai_base_url("http://example.com/v1").is_err());
+        assert!(validate_ai_base_url("https://api.openai.com/v1#evil").is_err());
+        assert!(validate_ai_base_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_ai_base_url("http://127.0.0.1:38470").is_err());
+    }
+
+    #[test]
+    fn parse_ai_tag_output_preserves_first_line_when_lang_omitted() {
+        let (tags, lang, title, queries) =
+            parse_ai_tag_output("TITLE: Deploy Script\nTAGS: rust, ci\nQUERIES: deploy|build");
+        assert_eq!(lang, None);
+        assert_eq!(title.as_deref(), Some("Deploy Script"));
+        assert_eq!(tags, vec!["rust", "ci"]);
+        assert_eq!(queries, vec!["deploy", "build"]);
+
+        let (tags2, lang2, title2, _) =
+            parse_ai_tag_output("LANG: rust\nTITLE: Safe Helper\nTAGS: safety");
+        assert_eq!(lang2.as_deref(), Some("rust"));
+        assert_eq!(title2.as_deref(), Some("Safe Helper"));
+        assert_eq!(tags2, vec!["safety"]);
     }
 }

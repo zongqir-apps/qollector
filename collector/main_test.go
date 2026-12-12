@@ -267,3 +267,27 @@ func TestContextSnapshotRejectsInvalidImageFormatAndSaturatedWorkerPool(t *testi
 		t.Fatalf("expected 503 when snapshot pool saturated, got %d", satRec.Code)
 	}
 }
+
+func TestValidateAIBaseURLAndPlaceholderToken(t *testing.T) {
+	if !isInsecurePlaceholderToken("change-me") {
+		t.Fatal("expected change-me to be flagged as insecure placeholder")
+	}
+	if isInsecurePlaceholderToken("a-real-random-token-9f8e7d6c5b4a") {
+		t.Fatal("unexpected rejection of real token")
+	}
+	if err := validateAIBaseURL("https://api.siliconflow.cn/v1"); err != nil {
+		t.Fatalf("expected valid https URL, got %v", err)
+	}
+	if err := validateAIBaseURL("http://127.0.0.1:11434/v1"); err != nil {
+		t.Fatalf("expected loopback http URL to be allowed, got %v", err)
+	}
+	if err := validateAIBaseURL("http://example.com/v1"); err == nil {
+		t.Fatal("expected remote http URL to be rejected")
+	}
+	if err := validateAIBaseURL("http://169.254.169.254/latest/meta-data"); err == nil {
+		t.Fatal("expected link-local metadata IP to be rejected")
+	}
+	if got := sanitizeLogValue("WeChat\r\nFAKE LOG ENTRY\t!"); strings.ContainsAny(got, "\r\n\t") {
+		t.Fatalf("sanitizeLogValue failed to strip control characters: %q", got)
+	}
+}

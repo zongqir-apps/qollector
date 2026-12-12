@@ -722,31 +722,41 @@ pub async fn reveal_in_folder(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Item not found".to_string())?;
 
-    let target_path = match item.type_.as_str() {
-        "file" => first_file_target(
-            item.content
-                .as_deref()
-                .ok_or_else(|| "File path is empty".to_string())?,
-        )?,
-        "image" => image_source_path(&item)?,
+    let canonical = match item.type_.as_str() {
+        "file" => {
+            let target_path = first_file_target(
+                item.content
+                    .as_deref()
+                    .ok_or_else(|| "File path is empty".to_string())?,
+            )?;
+            crate::core::safe_open::canonicalize_non_unc_path(&target_path)?
+        }
+        "image" => {
+            let target_path = image_source_path(&item)?;
+            let canonical = crate::core::safe_open::canonicalize_non_unc_path(&target_path)?;
+            if !crate::core::safe_open::is_path_within_dir(&canonical, manager.image_dir()) {
+                return Err("Image path outside managed image directory".to_string());
+            }
+            canonical
+        }
         _ => return Err("Only file and image types can be revealed".to_string()),
     };
 
-    let path = Path::new(&target_path);
-    if !path.exists() {
-        return Err("Target file does not exist".to_string());
-    }
-
-    reveal_path_in_explorer(path)?;
+    reveal_path_in_explorer(&canonical)?;
     Ok(())
 }
 
 fn reveal_path_in_explorer(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        let path_str = path.to_string_lossy();
+        let clean = path_str.strip_prefix("\\\\?\\").unwrap_or(&path_str);
+        if clean.contains('"') || clean.chars().any(|c| c.is_control()) {
+            return Err("Invalid characters in file path".to_string());
+        }
         std::process::Command::new("explorer")
-            .arg("/select,")
-            .arg(path)
+            .raw_arg(format!("/select,\"{}\"", clean))
             .spawn()
             .map_err(|e| format!("Failed to reveal in folder: {}", e))?;
     }
@@ -842,12 +852,9 @@ pub async fn preview_file(
 
     let path_for_io = trimmed.clone();
     let (data, allow_asset_path) = tokio::task::spawn_blocking(move || -> Result<(FilePreviewData, Option<std::path::PathBuf>), String> {
-        let path = Path::new(&path_for_io);
-        let canonical = std::fs::canonicalize(path)
-            .map_err(|e| format!("Cannot read file: {}", e))?;
-        let canonical_str = canonical.to_string_lossy();
-        if canonical_str.starts_with("\\\\?\\UNC\\") {
-            return Err("Previewing remote UNC/network paths is blocked for security".to_string());
+        let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path_for_io)?;
+        if crate::core::safe_open::is_sensitive_app_data_path(&canonical) {
+            return Err("Previewing internal application data files is blocked for security".to_string());
         }
 
         let file_name = canonical
@@ -860,6 +867,9 @@ pub async fn preview_file(
             .map_err(|e| format!("Cannot read file: {}", e))?;
         let file_size = metadata.len();
         let is_directory = metadata.is_dir();
+        if !is_directory && !metadata.is_file() {
+            return Err("Previewing special device or pipe files is not supported".to_string());
+        }
 
         let mut asset_path_to_allow: Option<std::path::PathBuf> = None;
 
@@ -964,20 +974,8 @@ pub async fn open_file_path(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn reveal_file_path(path: String) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("File path is empty".to_string());
-    }
-    if crate::core::safe_open::is_unc_or_network_path(trimmed) {
-        return Err("Revealing remote UNC/network paths is blocked for security".to_string());
-    }
-
-    let path = Path::new(trimmed);
-    if !path.exists() {
-        return Err("File does not exist".to_string());
-    }
-
-    reveal_path_in_explorer(path)
+    let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path)?;
+    reveal_path_in_explorer(&canonical)
 }
 
 #[tauri::command]

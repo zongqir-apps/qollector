@@ -21,6 +21,12 @@ pub async fn update_collector_config(
     mut config: CollectorConfig,
 ) -> Result<(), String> {
     config.validate();
+    if !config.endpoint.is_empty() && !collector::is_allowed_collector_endpoint(&config.endpoint) {
+        return Err(
+            "Collector 服务器地址必须使用 https://（仅本机调试允许 http://localhost 或 http://127.0.0.1）"
+                .to_string(),
+        );
+    }
     state
         .config_repo
         .save_collector_config(&config)

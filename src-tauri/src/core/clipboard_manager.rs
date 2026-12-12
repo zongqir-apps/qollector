@@ -685,8 +685,8 @@ impl ClipboardManager {
 
                 if general_config.filter_noise_digits_enabled && Self::is_disposable_micro_noise(text) {
                     println!(
-                        "[Clipboard] Skip capture for disposable micro noise/digits: '{}'",
-                        text.trim()
+                        "[Clipboard] Skip capture for disposable micro noise/digits (len={} chars)",
+                        text.trim().chars().count()
                     );
                     return Ok(());
                 }
@@ -1016,7 +1016,9 @@ impl ClipboardManager {
                             }
                         }
 
-                        if !ocr_text.is_empty() {
+                        if !ocr_text.is_empty()
+                            && !Self::is_sensitive_credential_candidate(&ocr_text)
+                        {
                             let ai_config = ai_config_clone.lock().clone();
                             if ai_config.enabled && !ai_config.get_current_api_key().is_empty() {
                                 let Ok(_permit) = ai_semaphore_clone.acquire().await else {
@@ -1648,7 +1650,23 @@ impl ClipboardManager {
                         image_paths_str.clone()
                     };
 
-                let data = std::fs::read(&image_path).map_err(|e| {
+                let canonical_img =
+                    crate::core::safe_open::canonicalize_non_unc_path(&image_path)
+                        .map_err(ClipboardError::PlatformError)?;
+                if !crate::core::safe_open::is_path_within_dir(&canonical_img, &self.image_dir) {
+                    return Err(ClipboardError::PlatformError(
+                        "Image path outside managed image directory".to_string(),
+                    ));
+                }
+                let meta = tokio::fs::metadata(&canonical_img).await.map_err(|e| {
+                    ClipboardError::PlatformError(format!("Failed to inspect image: {}", e))
+                })?;
+                if !meta.is_file() || meta.len() > 50 * 1024 * 1024 {
+                    return Err(ClipboardError::PlatformError(
+                        "Image file is invalid or exceeds 50MB limit".to_string(),
+                    ));
+                }
+                let data = tokio::fs::read(&canonical_img).await.map_err(|e| {
                     ClipboardError::PlatformError(format!("Failed to read image: {}", e))
                 })?;
                 ClipboardContent::Image(data)
@@ -2160,8 +2178,15 @@ impl ClipboardManager {
             return Ok(None);
         };
 
-        let source_path = Path::new(path_str);
-        if !source_path.is_file() {
+        let Ok(canonical_source) = crate::core::safe_open::canonicalize_non_unc_path(path_str)
+        else {
+            return Ok(None);
+        };
+        let source_path = canonical_source.as_path();
+        let Ok(meta) = std::fs::metadata(source_path) else {
+            return Ok(None);
+        };
+        if !meta.is_file() || meta.len() > 50 * 1024 * 1024 {
             return Ok(None);
         }
 

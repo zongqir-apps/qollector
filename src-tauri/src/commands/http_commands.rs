@@ -2,6 +2,7 @@ use crate::commands::mcp_commands::McpState;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -74,6 +75,51 @@ fn is_loopback_host(parsed: &url::Url) -> bool {
     }
 }
 
+fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_link_local();
+            }
+            let segs = v6.segments();
+            (segs[0] == 0xfd00 && segs[1] == 0x0ec2) || (segs[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn is_loopback_or_unspecified_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() || v6.is_unspecified() {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_loopback() || v4.is_unspecified();
+            }
+            false
+        }
+    }
+}
+
+pub fn validate_resolved_ip(
+    ip: IpAddr,
+    port: u16,
+    blocked_loopback_ports: &[u16],
+) -> Result<(), String> {
+    if is_cloud_metadata_ip(ip) {
+        return Err("Blocked request to cloud metadata / link-local endpoint".to_string());
+    }
+    if is_loopback_or_unspecified_ip(ip) && blocked_loopback_ports.contains(&port) {
+        return Err(format!(
+            "Blocked request to internal Qollect MCP loopback port {}",
+            port
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_http_request_target(
     parsed: &url::Url,
     blocked_loopback_ports: &[u16],
@@ -110,12 +156,12 @@ async fn send_http_request_with_policy(
         return Err("URL must start with http:// or https://".to_string());
     }
 
-    let parsed_url =
+    let mut current_url =
         url::Url::parse(raw_url).map_err(|e| format!("Invalid URL: {}", e))?;
-    validate_http_request_target(&parsed_url, &blocked_loopback_ports)?;
+    validate_http_request_target(&current_url, &blocked_loopback_ports)?;
 
     let normalized_method = request.method.trim().to_uppercase();
-    let method = match normalized_method.as_str() {
+    let mut current_method = match normalized_method.as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
         "PUT" => Method::PUT,
@@ -133,30 +179,7 @@ async fn send_http_request_with_policy(
             .clamp(100, 120_000),
     );
 
-    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            return attempt.stop();
-        }
-        if let Err(msg) = validate_http_request_target(attempt.url(), &blocked_loopback_ports) {
-            return attempt.error(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                msg,
-            ));
-        }
-        attempt.follow()
-    });
-
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent("Qollect/1.0")
-        .redirect(redirect_policy)
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-
-    let mut req_builder = client.request(method.clone(), parsed_url).timeout(timeout);
-
-    let mut header_map = HeaderMap::new();
+    let mut current_headers = HeaderMap::new();
     if let Some(headers) = request.headers {
         for (k, v) in headers {
             let trimmed_k = k.trim();
@@ -167,23 +190,110 @@ async fn send_http_request_with_policy(
                 HeaderName::from_str(trimmed_k),
                 HeaderValue::from_str(&v),
             ) {
-                header_map.insert(name, val);
+                current_headers.insert(name, val);
             }
         }
     }
-    req_builder = req_builder.headers(header_map);
-
-    if let Some(body_text) = request.body {
-        if !body_text.is_empty() && method != Method::GET && method != Method::HEAD {
-            req_builder = req_builder.body(body_text);
-        }
-    }
+    let mut current_body = request.body.filter(|b| !b.is_empty());
 
     let start_time = Instant::now();
-    let mut response = req_builder
-        .send()
-        .await
-        .map_err(|e| format!("Request failed: {}", e))?;
+    let mut response = {
+        let mut hop_resp = None;
+        for hop in 0..=MAX_REDIRECTS {
+            validate_http_request_target(&current_url, &blocked_loopback_ports)?;
+            let host_str = current_url
+                .host_str()
+                .ok_or_else(|| "URL must include a host".to_string())?
+                .to_string();
+            let port = current_url
+                .port_or_known_default()
+                .ok_or_else(|| "URL must include a valid port".to_string())?;
+
+            // Resolve DNS up-front and validate EVERY returned IP against link-local/metadata
+            // and MCP loopback port bans, then pin the validated addrs into reqwest so DNS
+            // rebinding or wildcard DNS (e.g. *.nip.io) cannot bypass SSRF checks.
+            let resolved_addrs: Vec<SocketAddr> = match current_url.host() {
+                Some(Host::Ipv4(v4)) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
+                Some(Host::Ipv6(v6)) => vec![SocketAddr::new(IpAddr::V6(v6), port)],
+                Some(Host::Domain(domain)) => tokio::net::lookup_host((domain, port))
+                    .await
+                    .map_err(|e| format!("DNS resolution failed for {}: {}", domain, e))?
+                    .collect(),
+                None => return Err("URL must include a host".to_string()),
+            };
+            if resolved_addrs.is_empty() {
+                return Err(format!("No IP addresses resolved for {}", host_str));
+            }
+            for addr in &resolved_addrs {
+                validate_resolved_ip(addr.ip(), port, &blocked_loopback_ports)?;
+            }
+
+            let mut client_builder = reqwest::Client::builder()
+                .timeout(timeout)
+                .connect_timeout(Duration::from_secs(10))
+                .user_agent("Qollect/1.0")
+                .redirect(reqwest::redirect::Policy::none());
+            if matches!(current_url.host(), Some(Host::Domain(_))) {
+                client_builder = client_builder.resolve_to_addrs(&host_str, &resolved_addrs);
+            }
+            let client = client_builder
+                .build()
+                .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+            let mut req_builder = client
+                .request(current_method.clone(), current_url.clone())
+                .timeout(timeout)
+                .headers(current_headers.clone());
+
+            if let Some(ref body_text) = current_body {
+                if current_method != Method::GET && current_method != Method::HEAD {
+                    req_builder = req_builder.body(body_text.clone());
+                }
+            }
+
+            let resp = req_builder
+                .send()
+                .await
+                .map_err(|e| format!("Request failed: {}", e))?;
+
+            if resp.status().is_redirection() && hop < MAX_REDIRECTS {
+                if let Some(location) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    let next_url = current_url
+                        .join(location)
+                        .map_err(|e| format!("Invalid redirect URL: {}", e))?;
+                    let origin_changed = next_url.scheme() != current_url.scheme()
+                        || next_url.host_str() != current_url.host_str()
+                        || next_url.port_or_known_default()
+                            != current_url.port_or_known_default();
+                    if origin_changed {
+                        current_headers.remove(reqwest::header::AUTHORIZATION);
+                        current_headers.remove(reqwest::header::COOKIE);
+                        current_headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+                    }
+                    let status_u16 = resp.status().as_u16();
+                    if matches!(status_u16, 301 | 302 | 303)
+                        && current_method != Method::GET
+                        && current_method != Method::HEAD
+                    {
+                        current_method = Method::GET;
+                        current_body = None;
+                        current_headers.remove(reqwest::header::CONTENT_LENGTH);
+                        current_headers.remove(reqwest::header::CONTENT_TYPE);
+                    }
+                    current_url = next_url;
+                    continue;
+                }
+            }
+
+            hop_resp = Some(resp);
+            break;
+        }
+        hop_resp.ok_or_else(|| "Too many redirects".to_string())?
+    };
 
     let elapsed_ms = start_time.elapsed().as_millis() as u64;
 

@@ -17,6 +17,10 @@ services:
       QOLLECT_AI_MODEL: ${QOLLECT_AI_MODEL:-Qwen/Qwen3-VL-32B-Instruct}
     volumes:
       - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 30s

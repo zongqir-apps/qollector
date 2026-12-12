@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -198,6 +199,9 @@ func loadConfig() (config, error) {
 	if token == "" {
 		return config{}, errors.New("QOLLECT_TOKEN is required")
 	}
+	if isInsecurePlaceholderToken(token) {
+		return config{}, errors.New("QOLLECT_TOKEN must not use an example placeholder value")
+	}
 
 	retentionDays, err := envInt("QOLLECT_RETENTION_DAYS", defaultRetentionDays, 1, 3650)
 	if err != nil {
@@ -223,6 +227,9 @@ func loadConfig() (config, error) {
 
 	aiAPIKey := strings.TrimSpace(os.Getenv("QOLLECT_AI_API_KEY"))
 	aiBaseURL := envString("QOLLECT_AI_BASE_URL", "https://api.siliconflow.cn/v1")
+	if err := validateAIBaseURL(aiBaseURL); err != nil {
+		return config{}, fmt.Errorf("invalid QOLLECT_AI_BASE_URL: %w", err)
+	}
 	aiModel := envString("QOLLECT_AI_MODEL", "Qwen/Qwen3-VL-32B-Instruct")
 
 	return config{
@@ -239,6 +246,57 @@ func loadConfig() (config, error) {
 		AIBaseURL:      aiBaseURL,
 		AIModel:        aiModel,
 	}, nil
+}
+
+func isInsecurePlaceholderToken(token string) bool {
+	lower := strings.ToLower(strings.TrimSpace(token))
+	switch lower {
+	case "change-me", "changeme", "replace-me", "replace-with-a-long-random-token", "your-token-here":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateAIBaseURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return errors.New("must be a valid URL with host")
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "metadata.google.internal" || host == "metadata.goog" || host == "metadata.azure.internal" || host == "metadata" || host == "instance-data" {
+		return errors.New("cloud metadata host is blocked")
+	}
+	isLoopback := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return errors.New("link-local / metadata IP is blocked")
+		}
+		isLoopback = ip.IsLoopback()
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopback {
+			return nil
+		}
+		return errors.New("remote AI base URL must use https://")
+	default:
+		return fmt.Errorf("unsupported scheme %q", parsed.Scheme)
+	}
+}
+
+func sanitizeLogValue(s string) string {
+	r := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
+	out := strings.TrimSpace(r.Replace(s))
+	if len(out) > 160 {
+		runes := []rune(out)
+		if len(runes) > 160 {
+			return string(runes[:160]) + "..."
+		}
+	}
+	return out
 }
 
 func envString(name, fallback string) string {
@@ -387,7 +445,7 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 				Model:       modelName,
 				Messages:    req.Messages,
 			}
-			log.Printf("Received %d local OCR messages for %s (%s)", len(req.Messages), req.SourceApp, req.WindowTitle)
+			log.Printf("Received %d local OCR messages for %s (%s)", len(req.Messages), sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
 			if appendErr := c.appendContext(record); appendErr != nil {
 				log.Printf("Failed to append context snapshot: %v", appendErr)
 			}
@@ -395,7 +453,7 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		}
 
 		if isLikelyNonChatWindow(req.WindowTitle) {
-			log.Printf("Skipping Vision AI for non-chat window: %s (%s)", req.SourceApp, req.WindowTitle)
+			log.Printf("Skipping Vision AI for non-chat window: %s (%s)", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
 			record := storedContextSnapshot{
 				CapturedAt:  req.CapturedAt,
 				ReceivedAt:  time.Now().UTC().Format(time.RFC3339Nano),
@@ -427,10 +485,10 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 			Messages:    msgs,
 		}
 		if err != nil {
-			log.Printf("Vision AI error for %s (%s): %v", req.SourceApp, req.WindowTitle, err)
-			record.Error = err.Error()
+			log.Printf("Vision AI error for %s (%s): %s", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle), sanitizeLogValue(err.Error()))
+			record.Error = sanitizeLogValue(err.Error())
 		} else {
-			log.Printf("Vision AI parsed %d messages for %s (%s)", len(msgs), req.SourceApp, req.WindowTitle)
+			log.Printf("Vision AI parsed %d messages for %s (%s)", len(msgs), sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
 		}
 		if appendErr := c.appendContext(record); appendErr != nil {
 			log.Printf("Failed to append context snapshot: %v", appendErr)
@@ -518,7 +576,12 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 	}
 
 	endpoint := strings.TrimRight(c.cfg.AIBaseURL, "/") + "/chat/completions"
-	client := &http.Client{Timeout: 120 * time.Second}
+	client := &http.Client{
+		Timeout: 120 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	var resp *http.Response
 	var lastErr error
@@ -527,7 +590,7 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			time.Sleep(1500 * time.Millisecond)
-			log.Printf("Retrying Vision AI request (attempt %d) for %s (%s)...", attempt+1, snapshot.SourceApp, snapshot.WindowTitle)
+			log.Printf("Retrying Vision AI request (attempt %d) for %s (%s)...", attempt+1, sanitizeLogValue(snapshot.SourceApp), sanitizeLogValue(snapshot.WindowTitle))
 		}
 
 		httpReq, reqErr := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
@@ -549,14 +612,14 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxVisionErrorBodyBytes))
 		resp.Body.Close()
-		lastErr = fmt.Errorf("AI API returned status %d: %s", resp.StatusCode, string(respBytes))
+		lastErr = fmt.Errorf("AI API returned status %d", resp.StatusCode)
 
 		// Only retry for server busy (503), internal server error (500), bad gateway (502) or rate limit (429)
 		if resp.StatusCode != http.StatusServiceUnavailable &&
 			resp.StatusCode != http.StatusInternalServerError &&
 			resp.StatusCode != http.StatusBadGateway &&
 			resp.StatusCode != http.StatusTooManyRequests {
-			return nil, string(respBytes), lastErr
+			return nil, sanitizeLogValue(string(respBytes)), lastErr
 		}
 	}
 
@@ -925,6 +988,6 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		next.ServeHTTP(w, r)
-		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(started).Round(time.Millisecond))
+		log.Printf("%s %s (%s)", r.Method, sanitizeLogValue(r.URL.Path), time.Since(started).Round(time.Millisecond))
 	})
 }

@@ -1,11 +1,28 @@
 use crate::core::models::ClipboardItem;
 use crate::email::config::EmailRelayConfig;
 use lettre::message::header::ContentType;
-use lettre::message::{Attachment, MultiPart, SinglePart};
+use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use std::path::Path;
+
+const MAX_EMAIL_ATTACHMENTS: usize = 10;
+const MAX_EMAIL_SINGLE_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_EMAIL_TOTAL_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+
+fn build_from_mailbox(config: &EmailRelayConfig) -> Result<Mailbox, String> {
+    let addr: Address = config
+        .from_address
+        .trim()
+        .parse()
+        .map_err(|e| format!("发件人邮箱格式无效: {}", e))?;
+    let display = config.from_name.trim();
+    Ok(Mailbox::new(
+        (!display.is_empty()).then(|| display.to_string()),
+        addr,
+    ))
+}
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -65,17 +82,19 @@ pub struct EmailService;
 
 impl EmailService {
     fn build_transport(config: &EmailRelayConfig) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
+        let enc_mode = config.encryption.trim().to_ascii_lowercase();
         let effective_port = if config.smtp_port > 0 {
             config.smtp_port
         } else {
-            match config.encryption.to_lowercase().as_str() {
+            match enc_mode.as_str() {
                 "tls" => 465,
                 "starttls" => 587,
-                _ => 25,
+                "none" | "" => 25,
+                other => return Err(format!("不支持的 SMTP 加密模式: {}", other)),
             }
         };
 
-        let builder = match config.encryption.to_lowercase().as_str() {
+        let builder = match enc_mode.as_str() {
             "tls" => {
                 let tls_params = TlsParameters::builder(config.smtp_host.clone())
                     .dangerous_accept_invalid_certs(config.allow_insecure_certs)
@@ -96,10 +115,16 @@ impl EmailService {
                     .port(effective_port)
                     .tls(Tls::Required(tls_params))
             }
-            _ => {
+            "none" | "" => {
                 // 明文连接 (内网默认端口 25)
                 AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.smtp_host)
                     .port(effective_port)
+            }
+            other => {
+                return Err(format!(
+                    "不支持的 SMTP 加密模式 '{}'（仅允许 tls / starttls / none）",
+                    other
+                ));
             }
         };
 
@@ -132,9 +157,7 @@ impl EmailService {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| config.from_address.clone());
 
-        let from_header = format!("{} <{}>", config.from_name, config.from_address)
-            .parse()
-            .map_err(|e| format!("发件人邮箱格式无效: {}", e))?;
+        let from_header = build_from_mailbox(config)?;
 
         let to_header = recipient_str
             .parse()
@@ -167,6 +190,7 @@ impl EmailService {
     pub async fn send_item(
         config: &EmailRelayConfig,
         item: &ClipboardItem,
+        image_dir: &Path,
         target_recipients: Vec<String>,
         custom_subject: Option<String>,
         body_note: Option<String>,
@@ -191,44 +215,58 @@ impl EmailService {
             return Err("未指定收件人邮箱".into());
         }
 
-        let from_header = format!("{} <{}>", config.from_name, config.from_address)
-            .parse()
-            .map_err(|e| format!("发件人邮箱格式无效: {}", e))?;
+        let from_header = build_from_mailbox(config)?;
 
         let timestamp_str = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
         let text_content = item.content.as_deref().unwrap_or("");
 
-        // 提取并预处理内嵌图片资产与文件附件
+        // 提取并预处理内嵌图片资产与文件附件（强制路径边界、防 UNC/敏感目录泄漏及总大小上限）
         let mut inline_images: Vec<EmailInlineImage> = Vec::new();
         let mut file_attachments: Vec<EmailAttachment> = Vec::new();
+        let mut total_attachment_bytes: usize = 0;
 
         if item.type_ == "image" {
             if let Some(ref paths_str) = item.image_paths {
                 if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
-                    let original_path = paths.get("original").and_then(|v| v.as_str());
-                    let thumb_path = paths.get("thumbnail").and_then(|v| v.as_str());
-                    let chosen_path = match (original_path, thumb_path) {
-                        (Some(orig), _) if Path::new(orig).exists() => Some(orig),
-                        (_, Some(thumb)) if Path::new(thumb).exists() => Some(thumb),
-                        (Some(orig), _) => Some(orig),
-                        (None, Some(thumb)) => Some(thumb),
-                        _ => None,
-                    };
+                    let candidates = [
+                        paths.get("original").and_then(|v| v.as_str()),
+                        paths.get("thumbnail").and_then(|v| v.as_str()),
+                    ];
+                    let chosen_canonical = candidates.into_iter().flatten().find_map(|p| {
+                        let canonical = crate::core::safe_open::canonicalize_non_unc_path(p).ok()?;
+                        if crate::core::safe_open::is_path_within_dir(&canonical, image_dir) {
+                            Some(canonical)
+                        } else {
+                            None
+                        }
+                    });
 
-                    if let Some(img_path_str) = chosen_path {
-                        if let Ok(raw_bytes) = tokio::fs::read(img_path_str).await {
-                            let ext = Path::new(img_path_str)
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .unwrap_or("png");
-                            let (bytes, safe_ext, mime) = convert_to_web_friendly_image(raw_bytes, ext);
-                            let filename = format!("qollect_img_{}.{}", timestamp_str, safe_ext);
-                            inline_images.push(EmailInlineImage {
-                                cid: "qollect_img_0".to_string(),
-                                filename,
-                                mime_type: mime,
-                                bytes,
-                            });
+                    if let Some(img_path) = chosen_canonical {
+                        if let Ok(meta) = tokio::fs::metadata(&img_path).await {
+                            if meta.is_file() && meta.len() <= MAX_EMAIL_SINGLE_FILE_BYTES {
+                                if let Ok(raw_bytes) = tokio::fs::read(&img_path).await {
+                                    let ext = img_path
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or("png")
+                                        .to_string();
+                                    let (bytes, safe_ext, mime) = tokio::task::spawn_blocking(move || {
+                                        convert_to_web_friendly_image(raw_bytes, &ext)
+                                    })
+                                    .await
+                                    .map_err(|e| format!("图片转码失败: {}", e))?;
+                                    if bytes.len() <= MAX_EMAIL_TOTAL_ATTACHMENT_BYTES {
+                                        let filename =
+                                            format!("qollect_img_{}.{}", timestamp_str, safe_ext);
+                                        inline_images.push(EmailInlineImage {
+                                            cid: "qollect_img_0".to_string(),
+                                            filename,
+                                            mime_type: mime,
+                                            bytes,
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -238,25 +276,50 @@ impl EmailService {
                 .lines()
                 .map(|l| l.trim())
                 .filter(|l| !l.is_empty())
+                .take(MAX_EMAIL_ATTACHMENTS)
                 .collect();
 
             for path_str in paths {
-                let file_path = Path::new(path_str);
-                if let Ok(metadata) = tokio::fs::metadata(file_path).await {
-                    if metadata.is_file() && metadata.len() <= 20 * 1024 * 1024 {
-                        if let Ok(raw_bytes) = tokio::fs::read(file_path).await {
-                            let ext = file_path
+                let Ok(canonical) = crate::core::safe_open::canonicalize_non_unc_path(path_str)
+                else {
+                    continue;
+                };
+                if crate::core::safe_open::is_sensitive_app_data_path(&canonical) {
+                    continue;
+                }
+                if let Ok(metadata) = tokio::fs::metadata(&canonical).await {
+                    if metadata.is_file() && metadata.len() <= MAX_EMAIL_SINGLE_FILE_BYTES {
+                        if total_attachment_bytes.saturating_add(metadata.len() as usize)
+                            > MAX_EMAIL_TOTAL_ATTACHMENT_BYTES
+                        {
+                            break;
+                        }
+                        if let Ok(raw_bytes) = tokio::fs::read(&canonical).await {
+                            let ext = canonical
                                 .extension()
                                 .and_then(|e| e.to_str())
-                                .unwrap_or("");
-                            let original_name = file_path
+                                .unwrap_or("")
+                                .to_string();
+                            let original_name = canonical
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("attachment")
                                 .to_string();
 
-                            if is_image_extension(ext) {
-                                let (bytes, safe_ext, mime) = convert_to_web_friendly_image(raw_bytes, ext);
+                            if is_image_extension(&ext) {
+                                let ext_for_convert = ext.clone();
+                                let (bytes, safe_ext, mime) = tokio::task::spawn_blocking(move || {
+                                    convert_to_web_friendly_image(raw_bytes, &ext_for_convert)
+                                })
+                                .await
+                                .map_err(|e| format!("图片转码失败: {}", e))?;
+                                if total_attachment_bytes.saturating_add(bytes.len())
+                                    > MAX_EMAIL_TOTAL_ATTACHMENT_BYTES
+                                {
+                                    continue;
+                                }
+                                total_attachment_bytes =
+                                    total_attachment_bytes.saturating_add(bytes.len());
                                 let final_filename = if safe_ext != ext.to_lowercase() {
                                     let stem = Path::new(&original_name)
                                         .file_stem()
@@ -273,6 +336,8 @@ impl EmailService {
                                     bytes,
                                 });
                             } else {
+                                total_attachment_bytes =
+                                    total_attachment_bytes.saturating_add(raw_bytes.len());
                                 file_attachments.push(EmailAttachment {
                                     filename: original_name,
                                     mime_type: "application/octet-stream".to_string(),

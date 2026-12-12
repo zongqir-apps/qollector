@@ -10,6 +10,9 @@ const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const SETTLE_DELAY: Duration = Duration::from_millis(3000);
 const MAX_SETTLE_DELAY: Duration = Duration::from_millis(8000);
 
+static SNAPSHOT_DISPATCH_SEMAPHORE: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+
 pub struct ChatContextCaptureState {
     enabled: AtomicBool,
     mode: parking_lot::RwLock<String>,
@@ -93,17 +96,19 @@ mod platform_impl {
         }
     }
 
-    pub fn is_chat_target(source_app: &str, window_title: &str) -> bool {
-        let app = source_app.to_lowercase();
-        let title = window_title.to_lowercase();
-
+    pub fn is_chat_target(source_app: &str, _window_title: &str) -> bool {
+        let app = source_app.trim().to_lowercase();
+        if app.is_empty() {
+            return false;
+        }
+        // Strictly match verified messaging client app/process names so browser tabs or
+        // arbitrary windows mentioning "微信" in their title are never screenshotted/uploaded.
         app.contains("微信")
             || app.contains("wechat")
+            || app.contains("weixin")
             || app.contains("企业微信")
             || app.contains("wxwork")
             || app.contains("wecom")
-            || title.contains("微信")
-            || title.contains("企业微信")
     }
 
     pub fn capture_window(hwnd_val: isize) -> Option<WindowCaptureResult> {
@@ -230,6 +235,12 @@ async fn send_context_snapshot_to_collector(
     token: &str,
     payload: &ContextSnapshotPayload<'_>,
 ) -> Result<(), String> {
+    if !crate::collector::is_allowed_collector_endpoint(endpoint) {
+        return Err(
+            "Collector endpoint must use https:// (or http://localhost/127.0.0.1 for local testing)"
+                .to_string(),
+        );
+    }
     let url = format!("{}/v1/context-snapshots", endpoint.trim_end_matches('/'));
     let response = crate::http_client::client()
         .post(url)
@@ -258,11 +269,16 @@ async fn dispatch_chat_snapshot(
     if !upload_breaker.allow_attempt() {
         return;
     }
+    let Ok(permit) = SNAPSHOT_DISPATCH_SEMAPHORE.clone().try_acquire_owned() else {
+        println!("[ChatContextCapture] Dropping snapshot: upload concurrency cap reached");
+        return;
+    };
     let collector_cfg = manager.config_repo().load_collector_config().await.ok().flatten();
     if let Some(cfg) = collector_cfg {
         if cfg.enabled && !cfg.endpoint.is_empty() && !cfg.token.is_empty() {
             let current_mode = state.mode();
             tauri::async_runtime::spawn(async move {
+                let _permit = permit;
                 if current_mode == "local_ocr" {
                     let ocr = NativeOcr::new();
                     match ocr.recognize_bytes(&jpeg_data).await {
@@ -270,7 +286,11 @@ async fn dispatch_chat_snapshot(
                             let mut messages = Vec::new();
                             for line in res.text.lines() {
                                 let trimmed = line.trim();
-                                if trimmed.is_empty() {
+                                if trimmed.is_empty()
+                                    || crate::core::content_policy::is_sensitive_credential_candidate(
+                                        trimmed,
+                                    )
+                                {
                                     continue;
                                 }
                                 messages.push(StoredDialogueMessage {
@@ -298,7 +318,7 @@ async fn dispatch_chat_snapshot(
                                     upload_breaker.record_failure(&e);
                                 } else {
                                     upload_breaker.record_success();
-                                    println!("[ChatContextCapture] Successfully uploaded local OCR snapshot for {app_name} - {title}");
+                                    println!("[ChatContextCapture] Successfully uploaded local OCR snapshot for {app_name}");
                                 }
                             }
                         }
@@ -328,15 +348,14 @@ async fn dispatch_chat_snapshot(
                         upload_breaker.record_failure(&e);
                     } else {
                         upload_breaker.record_success();
-                        println!("[ChatContextCapture] Successfully uploaded snapshot for {app_name} - {title}");
+                        println!("[ChatContextCapture] Successfully uploaded snapshot for {app_name}");
                     }
                 }
             });
         } else {
             println!(
-                "[ChatContextCapture] Settled snapshot captured for {} ({}), size {} KB (Collector not active)",
+                "[ChatContextCapture] Settled snapshot captured for {}, size {} KB (Collector not active)",
                 app_name,
-                title,
                 jpeg_data.len() / 1024
             );
         }
@@ -588,6 +607,25 @@ pub async fn probe_and_send_chat_context(
         };
 
         let is_target = platform_impl::is_chat_target(&metadata.source_app, &metadata.window_title);
+        if !is_target {
+            return Ok(ChatContextProbeResult {
+                is_chat_target: false,
+                source_app: metadata.source_app,
+                window_title: metadata.window_title,
+                window_width: 0,
+                window_height: 0,
+                captured: false,
+                image_size_bytes: 0,
+                image_preview_base64: None,
+                engine: state.mode(),
+                collector_ready: false,
+                collector_endpoint: None,
+                uploaded: false,
+                message_count: 0,
+                messages_preview: Vec::new(),
+                error: Some("Active window is not a supported chat application; capture skipped for privacy".to_string()),
+            });
+        }
         let hwnd_val = match platform_impl::get_foreground_hwnd() {
             Some(v) => v,
             None => {
@@ -698,7 +736,11 @@ pub async fn probe_and_send_chat_context(
                     let mut previews = Vec::new();
                     for line in res.text.lines() {
                         let trimmed = line.trim();
-                        if !trimmed.is_empty() {
+                        if !trimmed.is_empty()
+                            && !crate::core::content_policy::is_sensitive_credential_candidate(
+                                trimmed,
+                            )
+                        {
                             messages.push(StoredDialogueMessage {
                                 speaker: "chat".to_string(),
                                 role: "user".to_string(),

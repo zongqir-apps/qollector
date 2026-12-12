@@ -17,6 +17,10 @@ services:
       QOLLECT_AI_MODEL: ${QOLLECT_AI_MODEL:-Qwen/Qwen3-VL-32B-Instruct}
     volumes:
       - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       - collector
     healthcheck:

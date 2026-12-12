@@ -364,13 +364,18 @@ pub async fn import_data(
     let file_path_for_io = file_path.clone();
     let password_for_io = password.clone();
     let zip_data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
-        let file_meta = std::fs::metadata(&file_path_for_io)
+        let path_str = file_path_for_io.to_string_lossy().to_string();
+        let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path_str)?;
+        let file_meta = std::fs::metadata(&canonical)
             .map_err(|e| format!("读取文件信息失败: {}", e))?;
+        if !file_meta.is_file() {
+            return Err("导入目标必须是普通文件".to_string());
+        }
         if file_meta.len() > MAX_IMPORT_ARCHIVE_BYTES {
             return Err("导入文件超过 256MB 安全上限".to_string());
         }
         let raw_data =
-            std::fs::read(&file_path_for_io).map_err(|e| format!("读取文件失败: {}", e))?;
+            std::fs::read(&canonical).map_err(|e| format!("读取文件失败: {}", e))?;
 
         // 检测是否加密
         if is_encrypted(&raw_data) {

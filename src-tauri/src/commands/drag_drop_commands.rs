@@ -251,12 +251,19 @@ pub async fn add_image_file(
     let image_dir_for_write = image_dir.clone();
 
     let (filename, image_paths_json, image_hash) = tokio::task::spawn_blocking(move || -> Result<(String, String, String), String> {
-        let meta = std::fs::metadata(&path_for_read)
+        let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path_for_read)?;
+        if crate::core::safe_open::is_sensitive_app_data_path(&canonical) {
+            return Err("不允许导入应用内部敏感数据目录中的文件".to_string());
+        }
+        let meta = std::fs::metadata(&canonical)
             .map_err(|e| format!("读取图片文件失败: {}", e))?;
+        if !meta.is_file() {
+            return Err("目标路径不是普通文件".to_string());
+        }
         if meta.len() > 50 * 1024 * 1024 {
             return Err("图片文件超过 50MB 限制".to_string());
         }
-        let image_data = std::fs::read(&path_for_read)
+        let image_data = std::fs::read(&canonical)
             .map_err(|e| format!("读取图片文件失败: {}", e))?;
         let img = image::load_from_memory(&image_data)
             .map_err(|e| format!("文件不是有效的图片格式: {}", e))?;
