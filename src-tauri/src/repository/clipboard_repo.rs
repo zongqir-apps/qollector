@@ -854,10 +854,11 @@ impl ClipboardRepository {
     }
 
     pub async fn get_recent(&self, limit: i32) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+        let safe_limit = limit.clamp(1, 5000);
         let items = sqlx::query_as::<_, ClipboardItem>(
             "SELECT * FROM clipboard_items WHERE is_deleted = 0 ORDER BY updated_at DESC LIMIT ?",
         )
-        .bind(limit)
+        .bind(safe_limit)
         .fetch_all(&self.pool)
         .await?;
 

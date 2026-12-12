@@ -1,21 +1,78 @@
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};
-use warp::Filter;
+use warp::http::StatusCode;
+use warp::{Filter, Reply};
 
 use super::config::{McpConfig, McpMode};
 use super::lock_file::LockFile;
-use super::port_manager::PortManager;
 use super::protocol::{McpRequest, McpResponse};
 use super::tools::ClipboardTools;
+use crate::core::app_lock::AppLockState;
 use crate::core::clipboard_manager::ClipboardManager;
-use std::path::PathBuf;
+
+const MCP_MAX_BODY_BYTES: u64 = 1024 * 1024; // 1 MiB cap against localhost memory exhaustion
+
+/// Validate that the HTTP `Host` header strictly targets loopback on the active MCP port
+/// (prevents DNS rebinding attacks from browser pages).
+pub(crate) fn is_allowed_host_header(host: Option<&str>, port: u16) -> bool {
+    let Some(raw) = host else {
+        return false;
+    };
+    let normalized = raw.trim().to_ascii_lowercase();
+    normalized == format!("127.0.0.1:{}", port) || normalized == format!("localhost:{}", port)
+}
+
+/// Reject any non-empty `Origin` header so web pages cannot invoke or probe the local MCP server.
+pub(crate) fn is_forbidden_origin(origin: Option<&str>) -> bool {
+    origin.map(|o| !o.trim().is_empty()).unwrap_or(false)
+}
+
+/// Constant-time comparison of `Authorization: Bearer <token>` against the configured MCP token.
+pub(crate) fn verify_bearer_token(auth_header: Option<&str>, expected_token: &str) -> bool {
+    let expected = expected_token.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    let Some(header) = auth_header else {
+        return false;
+    };
+    let trimmed = header.trim();
+    let Some(prefix_end) = trimmed.get(..7) else {
+        return false;
+    };
+    if !prefix_end.eq_ignore_ascii_case("bearer ") {
+        return false;
+    }
+    let provided = trimmed[7..].trim();
+    if provided.is_empty() {
+        return false;
+    }
+    // Hash both inputs with BLAKE3 (fixed 32 bytes) and XOR-fold so neither length nor prefix leaks.
+    let provided_hash = blake3::hash(provided.as_bytes());
+    let expected_hash = blake3::hash(expected.as_bytes());
+    let mut diff = 0u8;
+    for (a, b) in provided_hash
+        .as_bytes()
+        .iter()
+        .zip(expected_hash.as_bytes().iter())
+    {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn json_status_reply(status: StatusCode, payload: &impl serde::Serialize) -> warp::reply::Response {
+    warp::reply::with_status(warp::reply::json(payload), status).into_response()
+}
 
 /// MCP 服务器
 pub struct McpServer {
     config: Arc<Mutex<McpConfig>>,
-    clipboard_manager: Arc<ClipboardManager>,
+    _clipboard_manager: Arc<ClipboardManager>,
+    app_lock_state: Arc<AppLockState>,
     tools: ClipboardTools,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     current_port: Arc<Mutex<Option<u16>>>,
@@ -27,12 +84,14 @@ impl McpServer {
     pub fn new(
         config: Arc<Mutex<McpConfig>>,
         clipboard_manager: Arc<ClipboardManager>,
+        app_lock_state: Arc<AppLockState>,
         app_dir: PathBuf,
     ) -> Self {
         let tools = ClipboardTools::new(clipboard_manager.clone());
         Self {
             config,
-            clipboard_manager,
+            _clipboard_manager: clipboard_manager,
+            app_lock_state,
             tools,
             shutdown_tx: Arc::new(Mutex::new(None)),
             current_port: Arc::new(Mutex::new(None)),
@@ -54,25 +113,19 @@ impl McpServer {
 
         match mode {
             McpMode::Http => {
-                let port_manager = PortManager::new("qollect");
-                let mut attempts = 0;
-                let max_attempts = 5;
+                let mut attempts = 0usize;
+                let max_attempts = 5usize;
 
                 loop {
                     println!("[MCP] 尝试启动 HTTP 服务器 (端口: {})", port);
 
-                    // 使用智能端口管理器
-                    match port_manager.bind_port(port).await {
-                        Ok(listener) => {
-                            // 端口绑定成功，关闭测试监听器
-                            drop(listener);
+                    match self.try_start_http_server(port).await {
+                        Ok(()) => {
+                            {
+                                let mut cfg = self.config.lock().await;
+                                cfg.port = Some(port);
+                            }
 
-                            // 更新配置中的端口
-                            let mut config = self.config.lock().await;
-                            config.port = Some(port);
-                            drop(config);
-
-                            // 创建锁文件
                             match LockFile::new(&self.app_dir, port) {
                                 Ok(lock) => {
                                     let mut lock_file = self.lock_file.lock().await;
@@ -83,17 +136,18 @@ impl McpServer {
                                 }
                             }
 
-                            // 启动实际的 HTTP 服务器
-                            if let Err(e) = self.start_http_server(port).await {
-                                return Err(format!("启动 HTTP 服务器失败: {}", e));
-                            }
-
                             println!("[MCP] HTTP 服务器成功启动在端口: {}", port);
                             return Ok(());
                         }
                         Err(e) if attempts < max_attempts => {
-                            println!("[MCP] 端口 {} 处理失败: {}，尝试下一个端口...", port, e);
-                            port += 1;
+                            println!("[MCP] 端口 {} 绑定失败: {}，尝试下一个端口...", port, e);
+                            let Some(next_port) = port.checked_add(1) else {
+                                return Err(format!(
+                                    "无法启动 MCP 服务器: 端口 {} 已达上限 ({})",
+                                    port, e
+                                ));
+                            };
+                            port = next_port;
                             attempts += 1;
                         }
                         Err(e) => {
@@ -106,59 +160,127 @@ impl McpServer {
         }
     }
 
-    /// 启动 HTTP 服务器（实际的 warp 服务）
-    async fn start_http_server(&self, port: u16) -> Result<(), String> {
+    /// Atomically bind and spawn the HTTP server via `try_bind_with_graceful_shutdown`
+    /// (zero TOCTOU race and zero panic on bind errors).
+    async fn try_start_http_server(&self, port: u16) -> Result<(), String> {
         let tools = self.tools.clone();
+        let config_for_auth = self.config.clone();
+        let app_lock_for_mcp = self.app_lock_state.clone();
 
-        // 创建关闭信号通道
+        // POST /mcp - authenticated JSON-RPC endpoint
+        let mcp_route = warp::path("mcp")
+            .and(warp::post())
+            .and(warp::header::optional::<String>("host"))
+            .and(warp::header::optional::<String>("origin"))
+            .and(warp::header::optional::<String>("authorization"))
+            .and(warp::body::content_length_limit(MCP_MAX_BODY_BYTES))
+            .and(warp::body::json())
+            .and_then(
+                move |host: Option<String>,
+                      origin: Option<String>,
+                      auth: Option<String>,
+                      request: McpRequest| {
+                    let tools = tools.clone();
+                    let config_for_auth = config_for_auth.clone();
+                    let app_lock = app_lock_for_mcp.clone();
+                    async move {
+                        if !is_allowed_host_header(host.as_deref(), port) {
+                            let err = McpResponse::error(
+                                request.id,
+                                -32003,
+                                "Forbidden Host header".to_string(),
+                            );
+                            return Ok::<_, warp::Rejection>(json_status_reply(
+                                StatusCode::FORBIDDEN,
+                                &err,
+                            ));
+                        }
+                        if is_forbidden_origin(origin.as_deref()) {
+                            let err = McpResponse::error(
+                                request.id,
+                                -32003,
+                                "Cross-origin requests are not allowed".to_string(),
+                            );
+                            return Ok(json_status_reply(StatusCode::FORBIDDEN, &err));
+                        }
+
+                        let expected_token = {
+                            let cfg = config_for_auth.lock().await;
+                            cfg.auth_token.clone()
+                        };
+                        if !verify_bearer_token(auth.as_deref(), &expected_token) {
+                            let err = McpResponse::error(
+                                request.id,
+                                -32001,
+                                "Unauthorized: valid Bearer token required".to_string(),
+                            );
+                            return Ok(json_status_reply(StatusCode::UNAUTHORIZED, &err));
+                        }
+
+                        if app_lock.is_locked() {
+                            let err = McpResponse::error(
+                                request.id,
+                                -32002,
+                                "Application is locked".to_string(),
+                            );
+                            return Ok(json_status_reply(StatusCode::LOCKED, &err));
+                        }
+
+                        match Self::handle_request_static(request, tools).await {
+                            Ok(response) => Ok(json_status_reply(StatusCode::OK, &response)),
+                            Err(e) => {
+                                let error_response = McpResponse::error(None, -32603, e);
+                                Ok(json_status_reply(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    &error_response,
+                                ))
+                            }
+                        }
+                    }
+                },
+            );
+
+        // GET /health - Host + Origin restricted local health check
+        let health_route = warp::path("health")
+            .and(warp::get())
+            .and(warp::header::optional::<String>("host"))
+            .and(warp::header::optional::<String>("origin"))
+            .map(move |host: Option<String>, origin: Option<String>| {
+                if !is_allowed_host_header(host.as_deref(), port)
+                    || is_forbidden_origin(origin.as_deref())
+                {
+                    return json_status_reply(
+                        StatusCode::FORBIDDEN,
+                        &json!({ "error": "forbidden" }),
+                    );
+                }
+                json_status_reply(StatusCode::OK, &json!({ "status": "ok" }))
+            });
+
+        let routes = mcp_route.or(health_route);
+        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
-        // 保存关闭句柄
+        let (_bound_addr, server) = warp::serve(routes)
+            .try_bind_with_graceful_shutdown(addr, async {
+                shutdown_rx.await.ok();
+                println!("[MCP] 收到关闭信号，正在优雅关闭服务器...");
+            })
+            .map_err(|e| e.to_string())?;
+
+        // Store shutdown handle & port ONLY after bind succeeded
         {
             let mut tx = self.shutdown_tx.lock().await;
             *tx = Some(shutdown_tx);
         }
-
-        // 保存当前端口
         {
             let mut port_lock = self.current_port.lock().await;
             *port_lock = Some(port);
         }
 
-        // POST /mcp - 处理 MCP 请求
-        let mcp_route = warp::path("mcp")
-            .and(warp::post())
-            .and(warp::body::json())
-            .and_then(move |request: McpRequest| {
-                let tools = tools.clone();
-                async move {
-                    match Self::handle_request_static(request, tools).await {
-                        Ok(response) => Ok::<_, warp::Rejection>(warp::reply::json(&response)),
-                        Err(e) => {
-                            let error_response = McpResponse::error(None, -32603, e);
-                            Ok(warp::reply::json(&error_response))
-                        }
-                    }
-                }
-            });
-
-        // GET /health - 健康检查
-        let health_route = warp::path("health")
-            .and(warp::get())
-            .map(|| warp::reply::json(&json!({ "status": "ok" })));
-
-        let routes = mcp_route.or(health_route);
-        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-
         println!("[MCP] HTTP 服务器监听: http://{}", addr);
 
-        // 启动服务器，支持优雅关闭
         tokio::spawn(async move {
-            let (_, server) = warp::serve(routes).bind_with_graceful_shutdown(addr, async {
-                shutdown_rx.await.ok();
-                println!("[MCP] 收到关闭信号，正在优雅关闭服务器...");
-            });
-
             server.await;
             println!("[MCP] 服务器已完全关闭");
         });
@@ -170,9 +292,12 @@ impl McpServer {
     pub async fn shutdown(&self) {
         println!("[MCP] 开始关闭 MCP 服务器...");
 
-        // 发送关闭信号
-        let mut tx = self.shutdown_tx.lock().await;
-        if let Some(sender) = tx.take() {
+        // Take and fire shutdown handle, then release lock BEFORE sleeping.
+        let sender = {
+            let mut tx = self.shutdown_tx.lock().await;
+            tx.take()
+        };
+        if let Some(sender) = sender {
             let _ = sender.send(());
             println!("[MCP] 已发送关闭信号");
         }
@@ -227,7 +352,7 @@ impl McpServer {
             },
             "serverInfo": {
                 "name": "qollect-mcp",
-                "version": "0.1.0"
+                "version": env!("CARGO_PKG_VERSION")
             }
         });
         Ok(McpResponse::success(id, result))
@@ -264,7 +389,32 @@ impl McpServer {
 impl Drop for McpServer {
     fn drop(&mut self) {
         println!("[MCP] McpServer 正在销毁，触发清理逻辑...");
-        // 注意：Drop 中不能使用 async，但我们可以尝试发送关闭信号
-        // 实际的优雅关闭应该在 main.rs 中显式调用
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_host_origin_and_bearer_token_checks() {
+        assert!(is_allowed_host_header(Some("127.0.0.1:38470"), 38470));
+        assert!(is_allowed_host_header(Some("LOCALHOST:38470"), 38470));
+        assert!(!is_allowed_host_header(Some("evil.example:38470"), 38470));
+        assert!(!is_allowed_host_header(Some("127.0.0.1:9999"), 38470));
+        assert!(!is_allowed_host_header(None, 38470));
+
+        assert!(!is_forbidden_origin(None));
+        assert!(!is_forbidden_origin(Some("   ")));
+        assert!(is_forbidden_origin(Some("https://evil.example")));
+        assert!(is_forbidden_origin(Some("http://localhost:3000")));
+
+        let token = "a".repeat(64);
+        assert!(verify_bearer_token(Some(&format!("Bearer {}", token)), &token));
+        assert!(verify_bearer_token(Some(&format!("bearer  {} ", token)), &token));
+        assert!(!verify_bearer_token(Some("Bearer wrong"), &token));
+        assert!(!verify_bearer_token(Some(&token), &token));
+        assert!(!verify_bearer_token(None, &token));
+        assert!(!verify_bearer_token(Some("Bearer anything"), ""));
     }
 }

@@ -176,7 +176,7 @@ impl ConfigRepository {
 
     /// 保存 MCP 配置
     pub async fn save_mcp_config(&self, config: &McpConfig) -> Result<(), sqlx::Error> {
-        let value = encode_config_value(config, false)?;
+        let value = encode_config_value(config, true)?;
         let now = chrono::Utc::now().timestamp();
 
         sqlx::query(
@@ -204,7 +204,7 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, false)?;
+            let decoded_value = decode_config_value(&value, true)?;
             let config: McpConfig = serde_json::from_str(&decoded_value)
                 .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
             Ok(Some(config))

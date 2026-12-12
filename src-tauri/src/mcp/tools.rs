@@ -5,6 +5,28 @@ use thiserror::Error;
 use super::protocol::McpTool;
 use crate::core::clipboard_manager::ClipboardManager;
 
+const MCP_MAX_QUERY_LIMIT: i64 = 200;
+
+fn parse_bounded_limit(args: &Value, default_limit: usize) -> Result<usize, ToolError> {
+    let Some(raw) = args.get("limit") else {
+        return Ok(default_limit);
+    };
+    if raw.is_null() {
+        return Ok(default_limit);
+    }
+    let Some(val) = raw.as_i64() else {
+        return Err(ToolError::InvalidArguments(
+            "limit 必须为正整数".to_string(),
+        ));
+    };
+    if val < 1 {
+        return Err(ToolError::InvalidArguments(
+            "limit 必须大于等于 1".to_string(),
+        ));
+    }
+    Ok(val.min(MCP_MAX_QUERY_LIMIT) as usize)
+}
+
 #[derive(Error, Debug)]
 pub enum ToolError {
     #[error("工具未找到: {0}")]
@@ -138,7 +160,7 @@ impl ClipboardTools {
         let query = args["query"]
             .as_str()
             .ok_or_else(|| ToolError::InvalidArguments("缺少 query 参数".to_string()))?;
-        let limit = args["limit"].as_i64().unwrap_or(20) as usize;
+        let limit = parse_bounded_limit(&args, 20)?;
 
         match self.clipboard_manager.search_items(query, limit).await {
             Ok(items) => Ok(json!({
@@ -151,7 +173,7 @@ impl ClipboardTools {
 
     /// 获取最近记录
     async fn recent(&self, args: Value) -> Result<Value, ToolError> {
-        let limit = args["limit"].as_i64().unwrap_or(10) as usize;
+        let limit = parse_bounded_limit(&args, 10)?;
 
         match self.clipboard_manager.get_recent_items(limit).await {
             Ok(items) => Ok(json!({
@@ -212,5 +234,20 @@ impl ClipboardTools {
             Ok(stats) => Ok(json!(stats)),
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_and_validates_mcp_query_limits() {
+        assert_eq!(parse_bounded_limit(&json!({}), 20).unwrap(), 20);
+        assert_eq!(parse_bounded_limit(&json!({ "limit": 15 }), 20).unwrap(), 15);
+        assert_eq!(parse_bounded_limit(&json!({ "limit": 9999 }), 20).unwrap(), 200);
+        assert!(parse_bounded_limit(&json!({ "limit": 0 }), 20).is_err());
+        assert!(parse_bounded_limit(&json!({ "limit": -1 }), 20).is_err());
+        assert!(parse_bounded_limit(&json!({ "limit": "all" }), 20).is_err());
     }
 }

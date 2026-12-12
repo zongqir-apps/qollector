@@ -1108,20 +1108,26 @@ function IntegrationsCoreSection({
 {`{
   "mcpServers": {
     "qollect": {
-      "url": "http://localhost:${actualMcpPort}/mcp"
+      "url": "http://localhost:${actualMcpPort}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${mcpConfig.auth_token || ''}"
+      }
     }
   }
 }`}
                   </pre>
                   <button
                     onClick={() => {
-                      const config = `{
-  "mcpServers": {
-    "qollect": {
-      "url": "http://localhost:${actualMcpPort}/mcp"
-    }
-  }
-}`;
+                      const config = JSON.stringify({
+                        mcpServers: {
+                          qollect: {
+                            url: `http://localhost:${actualMcpPort}/mcp`,
+                            headers: {
+                              Authorization: `Bearer ${mcpConfig.auth_token || ''}`,
+                            },
+                          },
+                        },
+                      }, null, 2);
                       navigator.clipboard.writeText(config);
                       setCopySuccess(true);
                       setTimeout(() => setCopySuccess(false), 2000);

@@ -29,10 +29,17 @@ pub async fn get_mcp_port(state: State<'_, McpState>) -> Result<u16, String> {
 /// 更新 MCP 配置
 #[tauri::command]
 pub async fn update_mcp_config(
-    config: McpConfig,
+    mut config: McpConfig,
     state: State<'_, McpState>,
 ) -> Result<(), String> {
     let mut current_config = state.config.lock().await;
+    if config.auth_token.trim().len() < 32 {
+        if current_config.auth_token.trim().len() >= 32 {
+            config.auth_token = current_config.auth_token.clone();
+        } else {
+            config.ensure_auth_token();
+        }
+    }
     *current_config = config.clone();
     drop(current_config);
 

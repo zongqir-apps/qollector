@@ -500,8 +500,21 @@ fn main() {
                     config_repo: config_repo.clone(),
                 };
 
+                let app_lock_state = Arc::new(core::app_lock::AppLockState::new(
+                    general_config.lock_password_hash.is_some(),
+                ));
+
                 // MCP config.
-                let mcp_config = mcp_config_opt.unwrap_or_default();
+                let mut mcp_config = mcp_config_opt.unwrap_or_default();
+                let generated_mcp_token = mcp_config.ensure_auth_token();
+                if generated_mcp_token {
+                    if let Err(error) = config_repo.save_mcp_config(&mcp_config).await {
+                        eprintln!(
+                            "[MCP] failed to persist auto-generated auth token: {}",
+                            error
+                        );
+                    }
+                }
                 println!("MCP config loaded: enabled={}", mcp_config.enabled);
 
                 let mcp_config_arc = Arc::new(TokioMutex::new(mcp_config.clone()));
@@ -527,6 +540,7 @@ fn main() {
                     let mcp_server = Arc::new(mcp::McpServer::new(
                         mcp_config_arc.clone(),
                         manager.clone(),
+                        app_lock_state.clone(),
                         app_dir_for_mcp,
                     ));
 
@@ -579,9 +593,6 @@ fn main() {
                 }
 
                 app.manage(manager.clone());
-                let app_lock_state = Arc::new(core::app_lock::AppLockState::new(
-                    general_config.lock_password_hash.is_some(),
-                ));
                 app.manage(app_lock_state);
                 let input_capture_state = Arc::new(InputCaptureState::new(
                     general_config.input_capture_enabled,
