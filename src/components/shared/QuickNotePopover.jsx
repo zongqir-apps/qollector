@@ -64,6 +64,19 @@ function QuickNotePopover({
   }, [handleSaveAndClose, onClose]);
 
   useEffect(() => {
+    const handleWindowKeyDown = (event) => {
+      if (event.isComposing || event.nativeEvent?.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
+  }, [onClose]);
+
+  useEffect(() => {
     const handleClickOutside = (event) => {
       if (popoverRef.current && !popoverRef.current.contains(event.target)) {
         onClose();

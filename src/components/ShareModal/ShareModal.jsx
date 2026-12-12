@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Share2, Copy, Check, RefreshCw, X, ShieldCheck, Upload, Mail } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../store/useAppStore';
 import { sendClipboardItemViaEmail } from '../../services/emailRelayService';
 import './ShareModal.css';
@@ -16,6 +17,25 @@ function ShareModal({
   const emailRelayConfig = useAppStore((s) => s.emailRelayConfig);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailSentResult, setEmailSentResult] = useState(null);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key !== 'Escape' || shareLoading) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose?.();
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [onClose, shareLoading]);
 
   const handleSendViaEmail = async () => {
     if (!item?.id || isSendingEmail) return;
@@ -40,9 +60,15 @@ function ShareModal({
   const handleCopyLink = async () => {
     if (!shareResult?.url) return;
     try {
-      await navigator.clipboard.writeText(shareResult.url);
+      await invoke('copy_plain_text', { text: shareResult.url });
       setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2000);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setLinkCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
     } catch (err) {
       console.error('copy link failed:', err);
     }

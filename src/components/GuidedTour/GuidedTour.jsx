@@ -9,16 +9,16 @@ import './GuidedTour.css';
 const NORMAL_SIZE = { width: 800, height: 600 };
 
 const TOUR_STEPS = [
-  { selector: '.titlebar-btn.mini-btn', placement: 'bottom', titleKey: 'tour.step2Title', descKey: 'tour.step2Desc', action: 'exitMini' },
+  { selector: '.titlebar-mini-flow-btn', placement: 'bottom', titleKey: 'tour.step2Title', descKey: 'tour.step2Desc', action: 'exitMini' },
   { selector: null, placement: 'center', titleKey: 'tour.stepShowPanelTitle', descKey: 'tour.stepShowPanelDesc', action: 'showPanel' },
   { selector: '.polymorphic-panel', placement: 'left', titleKey: 'tour.step1Title', descKey: 'tour.step1Desc' },
-  { selector: '.titlebar-btn.panel-btn', placement: 'bottom', titleKey: 'tour.step3Title', descKey: 'tour.step3Desc' },
+  { selector: '.titlebar-layout-btn', placement: 'bottom', titleKey: 'tour.step3Title', descKey: 'tour.step3Desc' },
   { selector: '.titlebar', placement: 'bottom', titleKey: 'tour.step4Title', descKey: 'tour.step4Desc' },
   { selector: '.titlebar-btn.pin-btn', placement: 'bottom', titleKey: 'tour.step5Title', descKey: 'tour.step5Desc' },
   { selector: '.titlebar-btn.quick-add-btn', placement: 'bottom', titleKey: 'tour.step6Title', descKey: 'tour.step6Desc' },
   { selector: null, placement: 'center', titleKey: 'tour.step7Title', descKey: 'tour.step7Desc' },
-  { selector: null, placement: 'center', titleKey: 'tour.step8Title', descKey: 'tour.step8Desc' },
-  { selector: null, placement: 'center', titleKey: 'tour.step9Title', descKey: 'tour.step9Desc' },
+  { selector: null, placement: 'center', titleKey: 'tour.step8Title', descKey: 'tour.step8Desc', showSettingsCta: true },
+  { selector: null, placement: 'center', titleKey: 'tour.step9Title', descKey: 'tour.step9Desc', showSettingsCta: true },
 ];
 
 const SPOTLIGHT_PAD = 8;
@@ -62,11 +62,15 @@ function calcTooltipPos(rect, placement, tooltipEl) {
   }
 }
 
-function clampPos(pos) {
+function clampPos(pos, tooltipEl) {
   const margin = 8;
+  const tw = tooltipEl?.offsetWidth || 0;
+  const th = tooltipEl?.offsetHeight || 0;
+  const maxTop = Math.max(margin, window.innerHeight - th - margin);
+  const maxLeft = Math.max(margin, window.innerWidth - tw - margin);
   return {
-    top: Math.max(margin, Math.min(pos.top, window.innerHeight - margin)),
-    left: Math.max(margin, Math.min(pos.left, window.innerWidth - margin)),
+    top: Math.max(margin, Math.min(pos.top, maxTop)),
+    left: Math.max(margin, Math.min(pos.left, maxLeft)),
   };
 }
 
@@ -139,7 +143,7 @@ function GuidedTour() {
     setSpotlightRect(sr);
     if (tooltipRef.current) {
       const pos = calcTooltipPos(rect, step.placement, tooltipRef.current);
-      setTooltipPos(clampPos(pos));
+      setTooltipPos(clampPos(pos, tooltipRef.current));
     }
     setTooltipReady(true);
   }, [step, isCenterStep]);
@@ -197,16 +201,22 @@ function GuidedTour() {
   useEffect(() => {
     const handleKey = (e) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         completeTour();
       } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
         handleNext();
       } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
         prevTourStep();
       }
     };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isLastStep, completeTour, nextTourStep, prevTourStep]);
+    window.addEventListener('keydown', handleKey, true);
+    return () => window.removeEventListener('keydown', handleKey, true);
+  }, [handleNext, completeTour, prevTourStep]);
 
   const handleGoSettings = () => {
     completeTour();
@@ -257,17 +267,19 @@ function GuidedTour() {
     <div className="tour-mask-panel" style={{ inset: 0 }} />
   );
 
-  // Center card for the last step
-  if (isCenterStep) {
+  // Center card for centered steps or spotlight steps whose target is not currently mounted
+  if (isCenterStep || (tooltipReady && !spotlightRect)) {
     return (
       <div className="tour-overlay">
         <div className="tour-mask-panel" style={{ inset: 0 }} />
         <div className="tour-tooltip-center" onClick={(e) => e.stopPropagation()}>
           <div className="tour-tooltip-title">{t(step.titleKey)}</div>
           <div className="tour-tooltip-desc">{t(step.descKey)}</div>
-          <button className="tour-go-settings-btn" onClick={handleGoSettings}>
-            {t('tour.step4GoSettings')}
-          </button>
+          {step.showSettingsCta && (
+            <button className="tour-go-settings-btn" onClick={handleGoSettings}>
+              {t('tour.step4GoSettings')}
+            </button>
+          )}
           {navButtons}
         </div>
       </div>

@@ -27,6 +27,7 @@ function ItemTags({
   const sourceDisplay = sourceTag ? getSourceDisplay(item.metadata) : '';
   const isAdding = addingTagItemId === item.id;
   const suggestionsRef = useRef(null);
+  const blurCancelTimerRef = useRef(null);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
   const suggestionCandidates = useMemo(() => filteredUserTags.slice(0, 8), [filteredUserTags]);
   const activeSuggestion =
@@ -42,6 +43,19 @@ function ItemTags({
       current >= suggestionCandidates.length ? suggestionCandidates.length - 1 : current
     ));
   }, [isAdding, suggestionCandidates.length]);
+
+  useEffect(() => {
+    if (!isAdding && blurCancelTimerRef.current) {
+      clearTimeout(blurCancelTimerRef.current);
+      blurCancelTimerRef.current = null;
+    }
+    return () => {
+      if (blurCancelTimerRef.current) {
+        clearTimeout(blurCancelTimerRef.current);
+        blurCancelTimerRef.current = null;
+      }
+    };
+  }, [isAdding]);
 
   useEffect(() => {
     if (!isAdding || activeSuggestionIndex < 0) return;
@@ -146,8 +160,16 @@ function ItemTags({
         className="add-tag-input"
         autoFocus
         onBlur={(e) => {
-          if (!e.relatedTarget || !e.relatedTarget.closest('.add-tag-input-wrapper')) {
-            setTimeout(() => onCancelAddTag(), 150);
+          const nextTarget = e.relatedTarget;
+          const staysInside = nextTarget instanceof Element && Boolean(nextTarget.closest('.add-tag-input-wrapper'));
+          if (!staysInside) {
+            if (blurCancelTimerRef.current) {
+              clearTimeout(blurCancelTimerRef.current);
+            }
+            blurCancelTimerRef.current = setTimeout(() => {
+              blurCancelTimerRef.current = null;
+              onCancelAddTag();
+            }, 150);
           }
         }}
       />

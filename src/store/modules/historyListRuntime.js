@@ -40,7 +40,10 @@ const summarizeItemsForMemory = (items) => {
   };
 };
 
+const isDevRuntime = () => Boolean(/** @type {{ env?: { DEV?: boolean } }} */ (import.meta).env?.DEV);
+
 export const logItemsMemoryProbe = (stage, items, extra = {}) => {
+  if (!isDevRuntime()) return;
   console.log(`${MEMORY_PROBE_PREFIX} ${stage}`, {
     ...summarizeItemsForMemory(items),
     ...extra,

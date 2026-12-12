@@ -9,6 +9,7 @@ import { QUICK_NOTE_DRAFT_STORAGE_KEY } from '../constants/storageKeys';
 const DRAFT_KEY = QUICK_NOTE_DRAFT_STORAGE_KEY;
 const NOTE_COLOR_KEY = 'qollect-quick-note-color-v1';
 const GLASS_STORAGE_KEY = 'qollect-glass-opacity';
+const GLASS_OPACITY_EVENT = 'qollect:glass-opacity-changed';
 const GLASS_DEFAULT = 1.0;
 const GLASS_MIN = 0.05;
 const GLASS_MAX = 1.0;
@@ -151,6 +152,17 @@ function QuickNoteOverlay({
     localStorage.setItem(GLASS_STORAGE_KEY, String(glassOpacity));
   }, [glassOpacity]);
 
+  useEffect(() => {
+    const handleGlassSync = (event) => {
+      const nextValue = Number(event?.detail);
+      if (!Number.isFinite(nextValue)) return;
+      const clamped = clampGlassOpacity(nextValue);
+      setGlassOpacity((prev) => (prev === clamped ? prev : clamped));
+    };
+    window.addEventListener(GLASS_OPACITY_EVENT, handleGlassSync);
+    return () => window.removeEventListener(GLASS_OPACITY_EVENT, handleGlassSync);
+  }, []);
+
   useEffect(() => () => {
     clearTimeout(hideTimerRef.current);
   }, []);
@@ -174,11 +186,12 @@ function QuickNoteOverlay({
     const handleWindowKeyDown = (event) => {
       if (event.key !== 'Escape' || saving) return;
       event.preventDefault();
+      event.stopPropagation();
       onClose?.();
     };
 
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
   }, [isOpen, onClose, saving]);
 
   const activeColor = useMemo(
@@ -222,6 +235,7 @@ function QuickNoteOverlay({
     }
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       if (!saving) {
         onClose?.();
       }
@@ -248,7 +262,9 @@ function QuickNoteOverlay({
     event.preventDefault();
     setGlassOpacity((prev) => {
       const delta = event.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
-      return clampGlassOpacity(prev + delta);
+      const next = clampGlassOpacity(prev + delta);
+      window.dispatchEvent(new CustomEvent(GLASS_OPACITY_EVENT, { detail: next }));
+      return next;
     });
     setShowGlassIndicator(true);
     clearTimeout(hideTimerRef.current);

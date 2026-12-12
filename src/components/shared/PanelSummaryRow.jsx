@@ -26,9 +26,15 @@ export function PanelSummaryText({ className = '', children }) {
   );
 }
 
-export function PanelSummaryFeedback({ className = '', children, role, ariaLive }) {
+export function PanelSummaryFeedback({ className = '', children, role, ariaLive, title, ...restProps }) {
   return (
-    <span className={joinClassNames('panel-summary-feedback', className)} role={role} aria-live={ariaLive}>
+    <span
+      className={joinClassNames('panel-summary-feedback', className)}
+      role={role}
+      aria-live={ariaLive}
+      title={title}
+      {...restProps}
+    >
       {children}
     </span>
   );

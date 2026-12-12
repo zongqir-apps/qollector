@@ -55,19 +55,19 @@ export function splitTextIntoChunks(text, maxChunkSize = DEFAULT_CHUNK_THRESHOLD
     const idealEnd = currentStart + limit;
     let breakPoint = -1;
 
-    // 1. 优先寻找自然换行符 \n（回溯最多 800 字符）
+    // 1. 优先寻找自然换行符 \n（回溯最多 800 字符），保证 breakPoint <= idealEnd
     const searchBackWindow = Math.min(800, limit - 100);
     const lineSearchStart = Math.max(currentStart, idealEnd - searchBackWindow);
-    const lastNewline = text.lastIndexOf('\n', idealEnd);
+    const lastNewline = text.lastIndexOf('\n', idealEnd - 1);
     if (lastNewline >= lineSearchStart) {
       // 在换行符之后断开，包含换行符本身
       breakPoint = lastNewline + 1;
     }
 
-    // 2. 次级寻找句子标点或代码分号/逗号（回溯最多 400 字符）
+    // 2. 次级寻找句子标点或代码分号/逗号（回溯最多 400 字符），保证 breakPoint <= idealEnd
     if (breakPoint === -1) {
       const punctSearchStart = Math.max(currentStart, idealEnd - 400);
-      for (let i = idealEnd; i >= punctSearchStart; i--) {
+      for (let i = idealEnd - 1; i >= punctSearchStart; i--) {
         const char = text[i];
         if (char === ';' || char === '；' || char === '。' || char === '.' || char === ',' || char === '，' || char === ' ') {
           breakPoint = i + 1;

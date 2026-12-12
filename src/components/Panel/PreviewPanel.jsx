@@ -8,7 +8,6 @@ import {
 import useAppStore from '../../store/useAppStore';
 import { buildItemDerivations } from '../../store/modules/itemsIndex';
 import {
-  getContentPreview,
   isContentOverRenderThreshold,
   getRenderTruncatedContent,
   getFileList,
@@ -122,7 +121,6 @@ function PreviewPanelContent({ item }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isToolbarCompact, setIsToolbarCompact] = useState(false);
   const [showSecondaryTools, setShowSecondaryTools] = useState(false);
-  const [panelMetrics, setPanelMetrics] = useState({ width: 0, height: 0 });
   const [openFeedback, setOpenFeedback] = useState(null); // 'open' | 'reveal'
   const [lightboxSrc, setLightboxSrc] = useState(null);
   const [previewToast, setPreviewToast] = useState('');
@@ -136,6 +134,8 @@ function PreviewPanelContent({ item }) {
   const toolbarRef = useRef(null);
   const toolbarCopyTimerRef = useRef(null);
   const previewToastTimerRef = useRef(null);
+  const deleteConfirmTimerRef = useRef(null);
+  const openFeedbackTimerRef = useRef(null);
   const panelRef = useRef(null);
   const contentSelectableRef = useRef(null);
 
@@ -273,33 +273,10 @@ function PreviewPanelContent({ item }) {
     return true;
   }, []);
 
-  useEffect(() => {
-    const panelEl = panelRef.current;
-    if (!panelEl) return undefined;
-
-    const updatePanelMetrics = () => {
-      const rect = panelEl.getBoundingClientRect();
-      setPanelMetrics({
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-      });
-    };
-
-    updatePanelMetrics();
-
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', updatePanelMetrics);
-      return () => window.removeEventListener('resize', updatePanelMetrics);
-    }
-
-    const observer = new ResizeObserver(updatePanelMetrics);
-    observer.observe(panelEl);
-    return () => observer.disconnect();
-  }, []);
-
   // Check if toolbar needs compact mode (when buttons would wrap to multiple lines)
   useEffect(() => {
-    if (!toolbarRef.current) return;
+    const toolbarEl = toolbarRef.current;
+    if (!toolbarEl) return undefined;
 
     let timeoutId = null;
 
@@ -308,7 +285,8 @@ function PreviewPanelContent({ item }) {
 
       timeoutId = setTimeout(() => {
         const toolbar = toolbarRef.current;
-        if (!toolbar) return;
+        const parentEl = toolbar?.parentElement;
+        if (!toolbar || !parentEl) return;
 
         // Create a temporary clone to measure full width
         const clone = toolbar.cloneNode(true);
@@ -319,14 +297,14 @@ function PreviewPanelContent({ item }) {
         clone.style.flexWrap = 'nowrap';
         clone.classList.remove('compact');
 
-        toolbar.parentElement.appendChild(clone);
+        parentEl.appendChild(clone);
 
         // Measure the natural width needed
         const naturalWidth = clone.scrollWidth;
         const availableWidth = toolbar.clientWidth;
 
         // Clean up
-        toolbar.parentElement.removeChild(clone);
+        parentEl.removeChild(clone);
 
         // Add buffer for safety
         const needsCompact = naturalWidth > (availableWidth - 10);
@@ -336,8 +314,16 @@ function PreviewPanelContent({ item }) {
     };
 
     checkToolbarWidth();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', checkToolbarWidth);
+      return () => {
+        if (timeoutId) clearTimeout(timeoutId);
+        window.removeEventListener('resize', checkToolbarWidth);
+      };
+    }
+
     const resizeObserver = new ResizeObserver(checkToolbarWidth);
-    resizeObserver.observe(toolbarRef.current);
+    resizeObserver.observe(toolbarEl);
 
     return () => {
       if (timeoutId) clearTimeout(timeoutId);
@@ -395,11 +381,28 @@ function PreviewPanelContent({ item }) {
       if (previewToastTimerRef.current) {
         clearTimeout(previewToastTimerRef.current);
       }
+      if (deleteConfirmTimerRef.current) {
+        clearTimeout(deleteConfirmTimerRef.current);
+      }
+      if (openFeedbackTimerRef.current) {
+        clearTimeout(openFeedbackTimerRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
     setCopiedToolbarAction(null);
+    setShowDeleteConfirm(false);
+    setLightboxSrc(null);
+    setOpenFeedback(null);
+    if (deleteConfirmTimerRef.current) {
+      clearTimeout(deleteConfirmTimerRef.current);
+      deleteConfirmTimerRef.current = null;
+    }
+    if (openFeedbackTimerRef.current) {
+      clearTimeout(openFeedbackTimerRef.current);
+      openFeedbackTimerRef.current = null;
+    }
   }, [item.id]);
 
   useEffect(() => {
@@ -470,14 +473,25 @@ function PreviewPanelContent({ item }) {
     }
   };
 
-  // 鍒犻櫎鎸夐挳鐐瑰嚮
+  // 删除按钮点击
   const handleDeleteClick = () => {
     if (showDeleteConfirm) {
+      if (deleteConfirmTimerRef.current) {
+        clearTimeout(deleteConfirmTimerRef.current);
+        deleteConfirmTimerRef.current = null;
+      }
+      setShowDeleteConfirm(false);
       deleteItem(item);
     } else {
       setShowDeleteConfirm(true);
       showPreviewToast(t('item.confirmDelete'));
-      setTimeout(() => setShowDeleteConfirm(false), 3000);
+      if (deleteConfirmTimerRef.current) {
+        clearTimeout(deleteConfirmTimerRef.current);
+      }
+      deleteConfirmTimerRef.current = setTimeout(() => {
+        setShowDeleteConfirm(false);
+        deleteConfirmTimerRef.current = null;
+      }, 3000);
     }
   };
 
@@ -581,6 +595,9 @@ function PreviewPanelContent({ item }) {
   }, [newTagInput]);
 
   useEffect(() => {
+    if (addingTagItemId !== item.id) {
+      return undefined;
+    }
     let cancelled = false;
     getUserTagsSvc(debouncedTagSuggestionQuery, 120)
       .then((tags) => {
@@ -607,7 +624,7 @@ function PreviewPanelContent({ item }) {
     return () => {
       cancelled = true;
     };
-  }, [debouncedTagSuggestionQuery, itemsRevision]);
+  }, [addingTagItemId, item.id, debouncedTagSuggestionQuery, itemsRevision]);
 
   const filteredUserTags = useMemo(() => {
     const query = newTagInput.trim().toLowerCase();
@@ -696,22 +713,49 @@ function PreviewPanelContent({ item }) {
   ]);
 
   useEffect(() => {
+    const ACTIVE_OVERLAY_SELECTOR = [
+      '.settings-overlay',
+      '.edit-modal-overlay',
+      '.edit-modal-mini-fullscreen',
+      '.share-modal-overlay',
+      '.shortcut-help-overlay',
+      '.quick-note-popover-portal',
+      '.quick-tag-popover-portal',
+      '.quick-note-overlay',
+      '.tour-overlay',
+      '.release-notes-overlay',
+      '.lock-screen',
+      '[role="dialog"]',
+    ].join(', ');
+
     const handleGlobalEscape = (e) => {
-      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      if (typeof document !== 'undefined' && document.querySelector(ACTIVE_OVERLAY_SELECTOR)) return;
       if (lightboxSrc) return;
       if (isEditingContent) return;
       if (editingNoteId) return;
       if (addingTagItemId) return;
+      if (showAIAssistant) {
+        e.preventDefault();
+        setShowAIAssistant(false);
+        return;
+      }
       backFromPreview();
     };
     window.addEventListener('keydown', handleGlobalEscape);
     return () => window.removeEventListener('keydown', handleGlobalEscape);
-  }, [lightboxSrc, isEditingContent, editingNoteId, addingTagItemId, backFromPreview]);
+  }, [lightboxSrc, isEditingContent, editingNoteId, addingTagItemId, showAIAssistant, backFromPreview]);
 
   const handleOpen = useCallback(() => {
     if (openFeedback === 'open') return;
     setOpenFeedback('open');
-    setTimeout(() => setOpenFeedback(null), 1500);
+    if (openFeedbackTimerRef.current) {
+      clearTimeout(openFeedbackTimerRef.current);
+    }
+    openFeedbackTimerRef.current = setTimeout(() => {
+      setOpenFeedback(null);
+      openFeedbackTimerRef.current = null;
+    }, 1500);
     if (item.type_ === 'link' || item.type_ === 'file') {
       handleOpenItem(item);
       return;
@@ -730,7 +774,13 @@ function PreviewPanelContent({ item }) {
   const handleReveal = useCallback(() => {
     if (openFeedback === 'reveal') return;
     setOpenFeedback('reveal');
-    setTimeout(() => setOpenFeedback(null), 1500);
+    if (openFeedbackTimerRef.current) {
+      clearTimeout(openFeedbackTimerRef.current);
+    }
+    openFeedbackTimerRef.current = setTimeout(() => {
+      setOpenFeedback(null);
+      openFeedbackTimerRef.current = null;
+    }, 1500);
     if (item.type_ === 'file' || item.type_ === 'image') {
       handleRevealInFolder(item);
       return;
@@ -968,7 +1018,7 @@ function PreviewPanelContent({ item }) {
                   className="preview-ocr-copy-btn"
                   onClick={(e) => {
                     e.stopPropagation();
-                    navigator.clipboard.writeText(item.ocr_text);
+                    void handleCopyPlainText(item.ocr_text, 'preview');
                     showPreviewToast(t('item.ocrCopied', '识别文本已复制'));
                   }}
                   title={t('item.copyRecognizedText', '复制识别文本')}
@@ -1068,7 +1118,7 @@ function PreviewPanelContent({ item }) {
           tabIndex={0}
           title={item.type_ === 'file' ? t('item.doubleClickToOpen') : t('item.doubleClickToCopy')}
         >
-          {getContentPreview(safeContentToRender)}
+          {safeContentToRender}
         </div>
         {renderTruncationNotice()}
         {translation && (
@@ -1083,9 +1133,8 @@ function PreviewPanelContent({ item }) {
                 type="button"
                 className="preview-trans-copy-btn"
                 onClick={() => {
-                  navigator.clipboard.writeText(translation.text);
-                  setPreviewToast(t('item.translationCopied'));
-                  setTimeout(() => setPreviewToast(''), 1500);
+                  void handleCopyPlainText(translation.text, 'preview');
+                  showPreviewToast(t('item.translationCopied'), 1500);
                 }}
                 style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-primary)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               >

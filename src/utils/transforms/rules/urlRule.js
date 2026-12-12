@@ -2,6 +2,23 @@ import { ExternalLink } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const PERCENT_ENCODED_RE = /%[0-9a-fA-F]{2}/;
+const PERCENT_RUN_RE = /(?:%[0-9a-fA-F]{2})+/g;
+
+const decodeUrlPartially = (text) => (
+  text.replace(PERCENT_RUN_RE, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%[0-9a-fA-F]{2}/g, (byte) => {
+        try {
+          return decodeURIComponent(byte);
+        } catch {
+          return byte;
+        }
+      });
+    }
+  })
+);
 
 export const urlRule = {
   id: 'url_decode',
@@ -19,15 +36,8 @@ export const urlRule = {
       const decoded = decodeURIComponent(text);
       return decoded !== text;
     } catch {
-      // 若全局 decodeURIComponent 因单点孤立 % 失败，尝试局部正则替换看是否能产生有效变化
-      const partiallyDecoded = text.replace(/%[0-9a-fA-F]{2}/g, (match) => {
-        try {
-          return decodeURIComponent(match);
-        } catch {
-          return match;
-        }
-      });
-      return partiallyDecoded !== text;
+      // 若全局 decodeURIComponent 因单点孤立 % 失败，按连续多字节 UTF-8 序列局部解码
+      return decodeUrlPartially(text) !== text;
     }
   },
 
@@ -36,13 +46,7 @@ export const urlRule = {
     try {
       return decodeURIComponent(text);
     } catch {
-      return text.replace(/%[0-9a-fA-F]{2}/g, (match) => {
-        try {
-          return decodeURIComponent(match);
-        } catch {
-          return match;
-        }
-      });
+      return decodeUrlPartially(text);
     }
   },
 };

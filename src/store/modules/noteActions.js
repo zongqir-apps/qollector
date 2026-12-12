@@ -9,18 +9,40 @@ export const createNoteActions = (set, get) => ({
   saveNote: async (item) => {
     try {
       const { editNote, loadItems } = get();
+      const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
-        ...item,
+        ...latestItem,
         user_note: editNote,
-        updated_at: Math.floor(Date.now() / 1000),
+        updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
+      set((state) => {
+        const nextItems = (state.items || []).map((candidate) => (
+          candidate.id === updatedItem.id
+            ? { ...candidate, user_note: editNote, updated_at: updatedAt }
+            : candidate
+        ));
+        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+          ? state.compareSourceItems.map((candidate) => (
+            candidate?.id === updatedItem.id
+              ? { ...candidate, user_note: editNote, updated_at: updatedAt }
+              : candidate
+          ))
+          : state.compareSourceItems;
+        return {
+          items: nextItems,
+          ...buildItemDerivations(nextItems),
+          compareSourceItems: nextCompareSourceItems,
+          itemsRevision: (state.itemsRevision || 0) + 1,
+          editingNoteId: null,
+          editNote: '',
+          previewItem: state.previewItem?.id === updatedItem.id
+            ? { ...state.previewItem, user_note: editNote, updated_at: updatedAt }
+            : state.previewItem,
+        };
+      });
       await loadItems();
-      set((state) => ({
-        editingNoteId: null,
-        editNote: '',
-        previewItem: state.previewItem?.id === item.id ? updatedItem : state.previewItem,
-      }));
     } catch (error) {
       console.error('保存备注失败:', error);
     }
@@ -47,9 +69,17 @@ export const createNoteActions = (set, get) => ({
             ? { ...candidate, user_note: updatedItem.user_note, updated_at: updatedAt }
             : candidate
         ));
+        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+          ? state.compareSourceItems.map((candidate) => (
+            candidate?.id === updatedItem.id
+              ? { ...candidate, user_note: updatedItem.user_note, updated_at: updatedAt }
+              : candidate
+          ))
+          : state.compareSourceItems;
         return {
           items: nextItems,
           ...buildItemDerivations(nextItems),
+          compareSourceItems: nextCompareSourceItems,
           itemsRevision: (state.itemsRevision || 0) + 1,
           previewItem: state.previewItem?.id === updatedItem.id
             ? { ...state.previewItem, user_note: updatedItem.user_note, updated_at: updatedAt }

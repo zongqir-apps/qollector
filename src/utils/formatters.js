@@ -94,10 +94,13 @@ export const getRenderTruncatedContent = (content, maxChars = RENDER_TRUNCATE_MA
   return content.slice(0, maxChars);
 };
 
-export const getContentPreview = (content, maxLength = RENDER_TRUNCATE_MAX_CHARS) => {
+export const getContentPreview = (content, maxLength) => {
   if (!content || typeof content !== 'string') return '';
+  if (typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0) {
+    return content.length > maxLength ? content.slice(0, maxLength) : content;
+  }
   if (content.length > RENDER_TRUNCATE_BYTE_THRESHOLD) {
-    return content.slice(0, maxLength);
+    return content.slice(0, RENDER_TRUNCATE_MAX_CHARS);
   }
   return content;
 };

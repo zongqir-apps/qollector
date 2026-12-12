@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useCallback } from 'react';
 import CompactCard from './CompactCard';
 
 function HistoryVirtualRow({
@@ -26,6 +26,14 @@ function HistoryVirtualRow({
   supportsNativeExternalDrag,
   onOpenQuickNote,
 }) {
+  const handleToggleMultiSelect = useCallback(() => {
+    onToggleMultiSelect?.(item, index);
+  }, [onToggleMultiSelect, item, index]);
+
+  const handleDoubleClick = useCallback((e) => {
+    onCardDoubleClick(item, e);
+  }, [onCardDoubleClick, item]);
+
   return (
     <div
       className="history-stream-row"
@@ -67,8 +75,8 @@ function HistoryVirtualRow({
         onRevealInFolder={onRevealInFolder}
         onSetCardBackground={onSetCardBackground}
         onTagClick={onTagClick}
-        onToggleMultiSelect={() => onToggleMultiSelect?.(item, index)}
-        onDoubleClick={(e) => onCardDoubleClick(item, e)}
+        onToggleMultiSelect={handleToggleMultiSelect}
+        onDoubleClick={handleDoubleClick}
         onOpenQuickNote={onOpenQuickNote}
       />
     </div>

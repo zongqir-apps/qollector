@@ -1,6 +1,24 @@
 import { SlidersHorizontal } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const coerceQueryValue = (value) => {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
+    const num = Number(value);
+    if (value.includes('.')) {
+      if (Number.isFinite(num) && value.length <= 15 && String(num) === value) {
+        return num;
+      }
+    } else if (Number.isSafeInteger(num) && String(num) === value) {
+      return num;
+    }
+  }
+  return value;
+};
+
 /**
  * 解析 URL Query 参数并转换为格式化 JSON
  * @param {string} text
@@ -9,12 +27,15 @@ import { TRANSFORM_CATEGORIES } from '../types.js';
 export function parseQueryToJson(text) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
+  if (!trimmed || trimmed.includes('\n')) return null;
   let queryString = '';
 
   const qIndex = trimmed.indexOf('?');
   if (qIndex !== -1) {
+    const beforeQuery = trimmed.slice(0, qIndex);
+    if (/\s/.test(beforeQuery)) return null;
     queryString = trimmed.slice(qIndex + 1);
-  } else if (trimmed.includes('&') && trimmed.includes('=') && !trimmed.includes('\n')) {
+  } else if (trimmed.includes('&') && trimmed.includes('=')) {
     queryString = trimmed;
   } else {
     return null;
@@ -24,20 +45,24 @@ export function parseQueryToJson(text) {
   if (hashIndex !== -1) {
     queryString = queryString.slice(0, hashIndex);
   }
+  if (!queryString.includes('=')) return null;
 
   try {
     const searchParams = new URLSearchParams(queryString);
-    const result = {};
+    const result = Object.create(null);
     let count = 0;
     for (const [key, value] of searchParams.entries()) {
-      if (!key) continue;
+      if (!key || FORBIDDEN_KEYS.has(key)) continue;
       count++;
-      if (value === 'true') result[key] = true;
-      else if (value === 'false') result[key] = false;
-      else if (/^-?\d+(\.\d+)?$/.test(value) && !/^0\d+/.test(value)) {
-        result[key] = Number(value);
+      const parsedValue = coerceQueryValue(value);
+      if (Object.prototype.hasOwnProperty.call(result, key)) {
+        if (Array.isArray(result[key])) {
+          result[key].push(parsedValue);
+        } else {
+          result[key] = [result[key], parsedValue];
+        }
       } else {
-        result[key] = value;
+        result[key] = parsedValue;
       }
     }
     return count >= 2 ? JSON.stringify(result, null, 2) : null;

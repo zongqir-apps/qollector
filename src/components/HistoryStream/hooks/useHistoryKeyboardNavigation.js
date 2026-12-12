@@ -128,10 +128,13 @@ export default function useHistoryKeyboardNavigation({
       '.edit-modal-overlay',
       '.edit-modal-mini-fullscreen',
       '.quick-add-floating',
+      '.quick-note-overlay',
       '.share-modal-overlay',
       '.shortcut-help-overlay',
       '.quick-note-popover-portal',
       '.quick-tag-popover-portal',
+      '.tour-overlay',
+      '.release-notes-overlay',
       '.lock-screen',
       '[role="dialog"]',
     ].join(', ');
@@ -145,7 +148,8 @@ export default function useHistoryKeyboardNavigation({
 
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
 
-      if (target?.closest('.workbench-panel') || document.activeElement?.closest?.('.workbench-panel')) return;
+      const PANEL_SELECTOR = '.polymorphic-panel, .workbench-panel';
+      if (target?.closest(PANEL_SELECTOR) || document.activeElement?.closest?.(PANEL_SELECTOR)) return;
 
       const isDownKey = e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'));
       const isUpKey = e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'));
@@ -256,6 +260,7 @@ export default function useHistoryKeyboardNavigation({
         e.preventDefault();
         copySelectedItemsMerged(bulkSelectableItems);
       } else if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         clearSelection();
         setFocusedIndex(-1);
       }

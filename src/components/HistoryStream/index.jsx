@@ -595,7 +595,10 @@ function HistoryStream({ style }) {
   useEffect(() => {
     if (showFavoritesOnly) {
       setBackendUserTags([]);
-      return;
+      return undefined;
+    }
+    if (!showTagFilter && !quickTagPopoverState) {
+      return undefined;
     }
 
     let cancelled = false;
@@ -616,7 +619,7 @@ function HistoryStream({ style }) {
     return () => {
       cancelled = true;
     };
-  }, [debouncedTagSearchQuery, showFavoritesOnly, itemsRevision]);
+  }, [debouncedTagSearchQuery, showFavoritesOnly, showTagFilter, quickTagPopoverState, itemsRevision]);
 
   const pureUserTags = useMemo(() => {
     const fallbackUserTags = new Set();
@@ -862,11 +865,8 @@ function HistoryStream({ style }) {
 
   const handleCloseQuickNote = useCallback(() => {
     setQuickNotePopoverState(null);
-    const searchInput = document.getElementById('search-input');
-    if (searchInput) {
-      searchInput.focus();
-    }
-  }, []);
+    focusSearchInput();
+  }, [focusSearchInput]);
 
   const handleSaveQuickNote = useCallback(async (item, note) => {
     if (!item?.id) return;
@@ -1381,6 +1381,7 @@ function HistoryStream({ style }) {
   });
 
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     const probe = filterProbeRef.current;
     if (!probe) return;
 
@@ -1561,13 +1562,23 @@ function HistoryStream({ style }) {
     Footer: HistoryListFooter,
   }), [HistoryListFooter]);
 
+  const searchExplainById = useMemo(() => {
+    const map = new Map();
+    if (searchTerms.length === 0) return map;
+    filteredItems.forEach((item) => {
+      if (!item?.id) return;
+      map.set(item.id, buildSearchExplain(item, searchTerms, t));
+    });
+    return map;
+  }, [filteredItems, searchTerms, t]);
+
   const buildRowViewModel = useCallback((index) => {
     const item = filteredItems[index];
     if (!item) return null;
     return {
       item,
       index,
-      searchExplain: buildSearchExplain(item, searchTerms, t),
+      searchExplain: searchTerms.length > 0 ? (searchExplainById.get(item.id) || null) : null,
       isSelected: panelMode === 'preview' && previewItem?.id === item.id,
       isSelectionMode: selectedCount > 0,
       isMultiSelected: selectedItemIdSet.has(item.id),
@@ -1575,8 +1586,8 @@ function HistoryStream({ style }) {
     };
   }, [
     filteredItems,
-    searchTerms,
-    t,
+    searchTerms.length,
+    searchExplainById,
     panelMode,
     previewItem?.id,
     selectedCount,

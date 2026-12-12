@@ -1,6 +1,12 @@
 import { Table } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
+const escapeMarkdownCell = (cell) => (
+  String(cell ?? '')
+    .trim()
+    .replace(/\|/g, '\\|')
+);
+
 /**
  * 诊断并将 TSV 表格数据转换为 Markdown 格式表格
  * @param {string} text
@@ -8,14 +14,18 @@ import { TRANSFORM_CATEGORIES } from '../types.js';
  */
 export function parseTsvToMarkdown(text) {
   if (typeof text !== 'string') return null;
-  const trimmed = text.trim();
-  if (trimmed.includes('| --- |') || trimmed.includes('|:---|')) return null;
+  if (text.includes('| --- |') || text.includes('|:---|')) return null;
 
-  const lines = trimmed.split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+  // Preserve leading/trailing tabs on each line so empty first/last columns are not lost.
+  const lines = text
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0);
   if (lines.length < 2) return null;
 
   // 必须每一行都含有制表符
-  const matrix = lines.map((line) => line.split('\t').map((c) => c.trim()));
+  if (lines.some((line) => !line.includes('\t'))) return null;
+
+  const matrix = lines.map((line) => line.split('\t').map(escapeMarkdownCell));
   const colCount = matrix[0].length;
   if (colCount < 2) return null;
 

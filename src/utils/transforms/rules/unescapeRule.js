@@ -2,6 +2,14 @@ import { Code2 } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const ESCAPE_PATTERN = /(\\"|\\n|\\r|\\t|\\\\|\\\/)/;
+const SINGLE_PASS_ESCAPE_MAP = {
+  '"': '"',
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  '/': '/',
+  '\\': '\\',
+};
 
 /**
  * 诊断并安全反转义字符串内容
@@ -18,27 +26,23 @@ export function safeUnescape(text) {
 
   try {
     let unescaped = trimmed;
+    let parsedByJson = false;
     // 若整体被双引号包裹，优先尝试按 JSON 字符串反序列化
     if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
       try {
         const parsed = JSON.parse(trimmed);
         if (typeof parsed === 'string') {
           unescaped = parsed;
+          parsedByJson = true;
         }
       } catch {
         // 容错继续
       }
     }
 
-    // 若仍有转义序列，进行标准反转义替换
-    if (ESCAPE_PATTERN.test(unescaped)) {
-      unescaped = unescaped
-        .replace(/\\"/g, '"')
-        .replace(/\\n/g, '\n')
-        .replace(/\\r/g, '\r')
-        .replace(/\\t/g, '\t')
-        .replace(/\\\//g, '/')
-        .replace(/\\\\/g, '\\');
+    // 仅在未被 JSON.parse 一次解码时执行单遍反转义，避免 \\n 被二次破坏为换行
+    if (!parsedByJson && ESCAPE_PATTERN.test(unescaped)) {
+      unescaped = unescaped.replace(/\\(["nrt/\\])/g, (_, ch) => SINGLE_PASS_ESCAPE_MAP[ch]);
     }
 
     // 去转义后若可解析为有效 JSON 结构，顺带输出格式化 JSON

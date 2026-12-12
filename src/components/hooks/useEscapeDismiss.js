@@ -5,7 +5,9 @@ function useEscapeDismiss(enabled, onDismiss) {
     if (!enabled || typeof onDismiss !== 'function') return undefined;
 
     const handleKeyDown = (event) => {
-      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
       onDismiss(event);
     };
 

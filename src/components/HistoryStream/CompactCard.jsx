@@ -100,12 +100,13 @@ function CompactCard({
 }) {
   const { t, i18n } = useTranslation();
   const isMiniMode = useAppStore(s => s.isMiniMode);
-  const setPanelMode = useAppStore(s => s.setPanelMode);
+  const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
   const [copiedTranslation, setCopiedTranslation] = useState(false);
   const [isContentExpanded, setIsContentExpanded] = useState(false);
   const colorPickerRef = useRef(null);
+  const copyTranslationTimerRef = useRef(null);
   const translation = useMemo(() => getTranslationFromMetadata(item.metadata), [item.metadata]);
   const timelineColor = getTimelineColor(item.updated_at);
   const timeLabel = formatHistoryCardTime(
@@ -114,11 +115,16 @@ function CompactCard({
     timeTick,
     t('item.justNow'),
   );
-  const sourceApp = getSourceApp(item.metadata);
-  const tags = getTags(item.tags);
-  const userTags = tags.filter(tag => !tag.startsWith('AI:'));
+  const sourceApp = useMemo(() => getSourceApp(item.metadata), [item.metadata]);
+  const userTags = useMemo(
+    () => getTags(item.tags).filter(tag => !tag.startsWith('AI:')),
+    [item.tags],
+  );
   const tagPreviewLimit = getCardTagPreviewLimit('history', { isMiniMode });
-  const visibleUserTags = userTags.slice(0, tagPreviewLimit);
+  const visibleUserTags = useMemo(
+    () => userTags.slice(0, tagPreviewLimit),
+    [userTags, tagPreviewLimit],
+  );
   const hiddenUserTagsCount = Math.max(userTags.length - tagPreviewLimit, 0);
   const isCurl = useMemo(() => {
     if (item.type_ !== 'text' || !item.content) return false;
@@ -145,6 +151,13 @@ function CompactCard({
   const searchSources = Array.isArray(searchExplain?.sources) ? searchExplain.sources : [];
   const searchSnippet = typeof searchExplain?.snippet === 'string' ? searchExplain.snippet : '';
   const searchHighlightTerm = typeof searchExplain?.highlightTerm === 'string' ? searchExplain.highlightTerm : '';
+
+  useEffect(() => () => {
+    if (copyTranslationTimerRef.current) {
+      clearTimeout(copyTranslationTimerRef.current);
+      copyTranslationTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!showColorPicker) return undefined;
@@ -409,7 +422,7 @@ function CompactCard({
         '--timeline-color': timelineColor,
         ...(hasCustomCardBackground ? { '--compact-card-accent': cardBackground.accent } : {}),
       }}
-      title={`${formatDate(item.updated_at, i18n.language)} - ${getSourceApp(item.metadata)}`}
+      title={`${formatDate(item.updated_at, i18n.language)} - ${sourceApp}`}
       onDoubleClick={onDoubleClick}
       draggable={!isSelectionMode}
       onDragStart={(e) => {
@@ -566,9 +579,15 @@ function CompactCard({
                 onDragStart={preventActionDrag}
                 onClick={(e) => {
                   stopActionClick(e);
-                  navigator.clipboard.writeText(translation.text);
+                  void handleCopyPlainText(translation.text, 'history');
                   setCopiedTranslation(true);
-                  setTimeout(() => setCopiedTranslation(false), 1500);
+                  if (copyTranslationTimerRef.current) {
+                    clearTimeout(copyTranslationTimerRef.current);
+                  }
+                  copyTranslationTimerRef.current = setTimeout(() => {
+                    setCopiedTranslation(false);
+                    copyTranslationTimerRef.current = null;
+                  }, 1500);
                 }}
                 title={t('item.copyTranslation')}
                 aria-label={t('item.copyTranslation')}
@@ -614,10 +633,13 @@ function CompactCard({
           {showColorPicker && (
             <div
               className="compact-card-color-picker"
+              data-longpress-ignore="true"
+              onPointerDown={stopActionPointerDown}
               onMouseDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
               }}
+              onDragStart={preventActionDrag}
               onClick={(e) => e.stopPropagation()}
             >
               {CARD_BACKGROUND_PRESETS.map((preset) => {
@@ -631,6 +653,11 @@ function CompactCard({
                     style={!isDefault ? { '--card-color-dot': preset.dot } : undefined}
                     title={t(preset.labelKey)}
                     aria-label={t(preset.labelKey)}
+                    draggable={false}
+                    data-longpress-ignore="true"
+                    onPointerDown={stopActionPointerDown}
+                    onMouseDown={stopActionPointerDown}
+                    onDragStart={preventActionDrag}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();

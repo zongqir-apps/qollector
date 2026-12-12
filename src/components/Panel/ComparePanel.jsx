@@ -151,6 +151,7 @@ function ComparePanel() {
   const [feedback, setFeedback] = useState(null);
   const [openSelectorSide, setOpenSelectorSide] = useState(null);
   const [selectorActiveIndex, setSelectorActiveIndex] = useState({ left: 0, right: 0 });
+  const [hydratedItemsById, setHydratedItemsById] = useState({});
   const feedbackTimerRef = useRef(null);
   const focusManagedRef = useRef(false);
   const historyVisibleBeforeFocusRef = useRef(true);
@@ -188,7 +189,61 @@ function ComparePanel() {
     return candidateItems.slice(0, 2);
   }, [activeCompareItems, candidateItems]);
 
-  const [leftItem, rightItem] = compareItems;
+  const [rawLeftItem, rawRightItem] = compareItems;
+
+  useEffect(() => {
+    const targets = [rawLeftItem, rawRightItem].filter(
+      (candidate) => candidate?.id && (candidate.content_truncated || candidate.ocr_truncated),
+    );
+    if (targets.length === 0) return undefined;
+
+    let cancelled = false;
+    hydrateItemsIfNeeded(targets)
+      .then((hydratedList) => {
+        if (cancelled || !Array.isArray(hydratedList) || hydratedList.length === 0) return;
+        setHydratedItemsById((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          hydratedList.forEach((fullItem) => {
+            if (!fullItem?.id) return;
+            const existing = next[fullItem.id];
+            if (
+              !existing
+              || existing.updated_at !== fullItem.updated_at
+              || existing.content !== fullItem.content
+              || existing.ocr_text !== fullItem.ocr_text
+            ) {
+              next[fullItem.id] = fullItem;
+              changed = true;
+            }
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch((error) => {
+        console.warn('[ComparePanel] hydrate compare items failed:', error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawLeftItem, rawRightItem]);
+
+  const mergeHydratedItem = useCallback((baseItem) => {
+    if (!baseItem?.id) return baseItem;
+    const hydrated = hydratedItemsById[baseItem.id];
+    if (!hydrated) return baseItem;
+    return {
+      ...baseItem,
+      content: baseItem.content_truncated && hydrated.content != null ? hydrated.content : baseItem.content,
+      ocr_text: baseItem.ocr_truncated && hydrated.ocr_text != null ? hydrated.ocr_text : baseItem.ocr_text,
+      content_truncated: baseItem.content_truncated && hydrated.content != null ? false : baseItem.content_truncated,
+      ocr_truncated: baseItem.ocr_truncated && hydrated.ocr_text != null ? false : baseItem.ocr_truncated,
+    };
+  }, [hydratedItemsById]);
+
+  const leftItem = useMemo(() => mergeHydratedItem(rawLeftItem), [mergeHydratedItem, rawLeftItem]);
+  const rightItem = useMemo(() => mergeHydratedItem(rawRightItem), [mergeHydratedItem, rawRightItem]);
   const canSwitchCandidate = candidateItems.length > 2 && leftItem && rightItem;
 
   const leftComparableText = useMemo(() => getComparableText(leftItem), [leftItem]);
@@ -235,6 +290,8 @@ function ComparePanel() {
 
     const handleKeyDown = (event) => {
       if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
       setOpenSelectorSide(null);
     };
 
@@ -467,14 +524,20 @@ function ComparePanel() {
       showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
       return;
     }
-    await toggleFavorite(item);
-    showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
+    const isNowFavorite = await toggleFavorite(item);
+    if (isNowFavorite) {
+      showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
+    }
   }, [toggleFavorite, showFeedback, t]);
 
   const handleCopyItem = useCallback(async (item, sideLabel) => {
     if (!item) return;
-    await handleCopy(item, 'preview');
-    showFeedback('success', t('panel.compareCopiedFeedback', { side: sideLabel }));
+    const copied = await handleCopy(item, 'preview');
+    if (copied) {
+      showFeedback('success', t('panel.compareCopiedFeedback', { side: sideLabel }));
+    } else {
+      showFeedback('warning', t('workbench.copySkippedQollectSource'));
+    }
   }, [handleCopy, showFeedback, t]);
 
   const handleCopyBoth = useCallback(async () => {

@@ -57,11 +57,22 @@ const buildItemUpdateFromAIResult = (item, aiTags, codeLanguage, aiTitle, aiQuer
   };
 };
 
+const fetchLatestItemForMerge = async (itemId) => {
+  if (!itemId) return null;
+  const fresh = await invoke('get_item_by_id', { id: itemId });
+  return fresh?.id ? fresh : null;
+};
+
 export const generateAITagsForItem = async (item) => {
-  if (!item.content) return null;
+  if (!item?.id || !item.content) return null;
 
   const [aiTags, codeLanguage, aiTitle, aiQueries] = await invoke('generate_ai_tags', { content: item.content });
-  const updateResult = buildItemUpdateFromAIResult(item, aiTags, codeLanguage, aiTitle, aiQueries);
+  // Re-fetch authoritative item after the slow LLM request so concurrent user edits
+  // (notes, tags, favorites, pins, metadata) or deletions are never clobbered.
+  const latestItem = await fetchLatestItemForMerge(item.id);
+  if (!latestItem) return null;
+
+  const updateResult = buildItemUpdateFromAIResult(latestItem, aiTags, codeLanguage, aiTitle, aiQueries);
   if (!updateResult) return null;
 
   await invoke('update_item', { item: updateResult.updatedItem });
@@ -95,8 +106,10 @@ export const autoGenerateAITags = async (items, processedItemIds, setProcessedIt
         processedCount++;
 
         invoke('generate_ai_tags', { content: item.content })
-          .then(([aiTags, codeLanguage, aiTitle]) => {
-            const updateResult = buildItemUpdateFromAIResult(item, aiTags, codeLanguage, aiTitle);
+          .then(async ([aiTags, codeLanguage, aiTitle, aiQueries]) => {
+            const latestItem = await fetchLatestItemForMerge(item.id);
+            if (!latestItem) return null;
+            const updateResult = buildItemUpdateFromAIResult(latestItem, aiTags, codeLanguage, aiTitle, aiQueries);
             if (updateResult) {
               return invoke('update_item', { item: updateResult.updatedItem });
             }

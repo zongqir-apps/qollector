@@ -1,5 +1,32 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getTags } from '../../utils/tagHelpers';
+import { buildItemDerivations } from './itemsIndex';
+
+const syncItemTagsInState = (set, itemId, serializedTags, updatedAt) => {
+  set((state) => {
+    const nextItems = (state.items || []).map((candidate) => (
+      candidate.id === itemId
+        ? { ...candidate, tags: serializedTags, updated_at: updatedAt }
+        : candidate
+    ));
+    const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+      ? state.compareSourceItems.map((candidate) => (
+        candidate?.id === itemId
+          ? { ...candidate, tags: serializedTags, updated_at: updatedAt }
+          : candidate
+      ))
+      : state.compareSourceItems;
+    return {
+      items: nextItems,
+      ...buildItemDerivations(nextItems),
+      compareSourceItems: nextCompareSourceItems,
+      previewItem: state.previewItem?.id === itemId
+        ? { ...state.previewItem, tags: serializedTags, updated_at: updatedAt }
+        : state.previewItem,
+      itemsRevision: (state.itemsRevision || 0) + 1,
+    };
+  });
+};
 
 export const createTagActions = (set, get) => ({
   startAddTag: (item) => {
@@ -24,12 +51,15 @@ export const createTagActions = (set, get) => ({
       const aiPrefixed = `AI:${normalizedTag}`;
       const filteredExisting = existingTags.filter(t => t !== aiPrefixed);
       const newTags = [...filteredExisting, normalizedTag];
+      const serializedTags = JSON.stringify(newTags);
+      const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...latestItem,
-        tags: JSON.stringify(newTags),
-        updated_at: Math.floor(Date.now() / 1000),
+        tags: serializedTags,
+        updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
+      syncItemTagsInState(set, updatedItem.id, serializedTags, updatedAt);
       await get().loadItems();
       get().cancelAddTag();
     } catch (error) {
@@ -42,12 +72,15 @@ export const createTagActions = (set, get) => ({
       const latestItem = get().items?.find((i) => i.id === item.id) || item;
       const existingTags = getTags(latestItem.tags);
       const newTags = existingTags.filter(t => t !== tagToRemove);
+      const serializedTags = JSON.stringify(newTags);
+      const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...latestItem,
-        tags: JSON.stringify(newTags),
-        updated_at: Math.floor(Date.now() / 1000),
+        tags: serializedTags,
+        updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
+      syncItemTagsInState(set, updatedItem.id, serializedTags, updatedAt);
       await get().loadItems();
     } catch (error) {
       console.error('移除标签失败:', error);
@@ -57,12 +90,15 @@ export const createTagActions = (set, get) => ({
   updateItemTags: async (item, newTags) => {
     try {
       const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const serializedTags = JSON.stringify(newTags);
+      const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...latestItem,
-        tags: JSON.stringify(newTags),
-        updated_at: Math.floor(Date.now() / 1000),
+        tags: serializedTags,
+        updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
+      syncItemTagsInState(set, updatedItem.id, serializedTags, updatedAt);
       await get().loadItems();
     } catch (error) {
       console.error('更新标签失败:', error);

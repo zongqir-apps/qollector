@@ -19,9 +19,15 @@ export const normalizeWorkbenchBucketId = (workbenchId, defaultWorkbenchId) => {
   return normalized;
 };
 
+export const parsePositiveOrder = (value) => {
+  if (value === null || value === undefined || value === '') return NaN;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : NaN;
+};
+
 const sortFavoriteItems = (left, right) => {
-  const leftOrder = Number(left?.favorite_order);
-  const rightOrder = Number(right?.favorite_order);
+  const leftOrder = parsePositiveOrder(left?.favorite_order);
+  const rightOrder = parsePositiveOrder(right?.favorite_order);
   const hasLeftOrder = Number.isFinite(leftOrder);
   const hasRightOrder = Number.isFinite(rightOrder);
 
@@ -38,8 +44,8 @@ const sortFavoriteItems = (left, right) => {
 };
 
 const sortPinnedItems = (left, right) => {
-  const leftOrder = Number(left?.pin_order);
-  const rightOrder = Number(right?.pin_order);
+  const leftOrder = parsePositiveOrder(left?.pin_order);
+  const rightOrder = parsePositiveOrder(right?.pin_order);
   const hasLeftOrder = Number.isFinite(leftOrder);
   const hasRightOrder = Number.isFinite(rightOrder);
 

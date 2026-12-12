@@ -14,7 +14,7 @@ import { isQollectManagedSource } from '../../utils/sourceConstants';
 import { SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK } from './platformSupport';
 import { pushCopyFeedback } from './copyFeedback';
 import { hydrateItemIfNeeded } from './itemHydration';
-import { buildItemDerivations } from './itemsIndex';
+import { buildItemDerivations, parsePositiveOrder } from './itemsIndex';
 import { mergeUniqueById } from './historyListRuntime';
 
 const shouldSkipInternalSourceCopy = (item, allowInternalCopy, options = {}) => {
@@ -30,7 +30,7 @@ const syncCopiedItemActivity = (state, itemId, updatedAt) => {
   }
   const targetItem = state.items.find((candidate) => candidate.id === itemId);
   const isTargetFavorite = Boolean(targetItem?.is_favorite);
-  const targetFavoriteOrder = Number(targetItem?.favorite_order);
+  const targetFavoriteOrder = parsePositiveOrder(targetItem?.favorite_order);
 
   let changed = false;
   const nextItems = state.items.map((candidate) => {
@@ -43,7 +43,7 @@ const syncCopiedItemActivity = (state, itemId, updatedAt) => {
       };
     }
     if (isTargetFavorite && candidate.is_favorite) {
-      const order = Number(candidate.favorite_order);
+      const order = parsePositiveOrder(candidate.favorite_order);
       if (Number.isFinite(targetFavoriteOrder) && targetFavoriteOrder > 1) {
         if (Number.isFinite(order) && order < targetFavoriteOrder) {
           changed = true;
@@ -52,11 +52,11 @@ const syncCopiedItemActivity = (state, itemId, updatedAt) => {
             favorite_order: order + 1,
           };
         }
-      } else if (!Number.isFinite(targetFavoriteOrder) || targetFavoriteOrder <= 0) {
+      } else if (!Number.isFinite(targetFavoriteOrder)) {
         changed = true;
         return {
           ...candidate,
-          favorite_order: Number.isFinite(order) && order > 0 ? order + 1 : 2,
+          favorite_order: Number.isFinite(order) ? order + 1 : 2,
         };
       }
     }
@@ -177,42 +177,39 @@ export const createItemActions = (set, get) => ({
 
   toggleFavorite: async (item) => {
     try {
-      await invoke('toggle_favorite_item', { id: item.id });
-      const newFavorite = !item.is_favorite;
+      const serverFavorite = await invoke('toggle_favorite_item', { id: item.id });
+      const newFavorite = typeof serverFavorite === 'boolean' ? serverFavorite : !item.is_favorite;
       set((state) => {
         const shiftFavoriteOrder = (candidate) => {
           if (!newFavorite || candidate?.id === item.id || !candidate?.is_favorite) {
             return candidate;
           }
-          const currentOrder = Number(candidate.favorite_order);
-          const nextOrder = Number.isFinite(currentOrder) && currentOrder > 0
+          const currentOrder = parsePositiveOrder(candidate.favorite_order);
+          const nextOrder = Number.isFinite(currentOrder)
             ? currentOrder + 1
             : 2;
           return { ...candidate, favorite_order: nextOrder };
         };
 
-        const nextItems = state.items.map((it) => {
-          if (it.id === item.id) {
-            return { ...it, is_favorite: newFavorite, favorite_order: newFavorite ? 1 : null };
+        const updateFavoriteCandidate = (candidate) => {
+          if (!candidate) return candidate;
+          if (candidate.id === item.id) {
+            return { ...candidate, is_favorite: newFavorite, favorite_order: newFavorite ? 1 : null };
           }
-          return shiftFavoriteOrder(it);
-        });
+          return shiftFavoriteOrder(candidate);
+        };
 
-        let nextPreviewItem = state.previewItem;
-        if (nextPreviewItem?.id === item.id) {
-          nextPreviewItem = {
-            ...nextPreviewItem,
-            is_favorite: newFavorite,
-            favorite_order: newFavorite ? 1 : null,
-          };
-        } else if (nextPreviewItem) {
-          nextPreviewItem = shiftFavoriteOrder(nextPreviewItem);
-        }
+        const nextItems = state.items.map(updateFavoriteCandidate);
+        const nextPreviewItem = updateFavoriteCandidate(state.previewItem);
+        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+          ? state.compareSourceItems.map(updateFavoriteCandidate)
+          : state.compareSourceItems;
 
         return {
           items: nextItems,
           ...buildItemDerivations(nextItems),
           previewItem: nextPreviewItem,
+          compareSourceItems: nextCompareSourceItems,
           editingItem: state.editingItem?.id === item.id
             ? {
               ...state.editingItem,
@@ -362,6 +359,9 @@ export const createItemActions = (set, get) => ({
         const deletedActivePreview = state.previewItem?.id === item.id;
         const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => id !== item.id);
         const nextCompareItems = (state.compareItemIds || []).filter((id) => id !== item.id);
+        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+          ? state.compareSourceItems.filter((candidate) => candidate?.id !== item.id)
+          : state.compareSourceItems;
         const compareCleared = state.panelMode === 'compare' && nextCompareItems.length < 2;
         return {
           items: nextItems,
@@ -372,6 +372,7 @@ export const createItemActions = (set, get) => ({
           previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,
           compareCandidateIds: nextCompareCandidates,
           compareItemIds: compareCleared ? [] : nextCompareItems,
+          compareSourceItems: compareCleared ? [] : nextCompareSourceItems,
           itemsRevision: state.itemsRevision + 1,
         };
       });

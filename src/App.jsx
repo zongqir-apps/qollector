@@ -26,7 +26,9 @@ import {
   WINDOW_NORMAL_SIZE_STORAGE_KEY,
 } from './constants/storageKeys';
 
-console.log('[Perf:App] Component definition loaded at', performance.now().toFixed(1), 'ms');
+if (import.meta.env.DEV) {
+  console.log('[Perf:App] Component definition loaded at', performance.now().toFixed(1), 'ms');
+}
 
 const Settings = lazy(() => import('./Settings'));
 const LockScreen = lazy(() => import('./LockScreen'));
@@ -369,10 +371,13 @@ function AppUiOverlayHost({
 }
 
 function App() {
-  console.log('[Perf:App] App() function called at', performance.now().toFixed(1), 'ms');
+  if (import.meta.env.DEV) {
+    console.log('[Perf:App] App() function called at', performance.now().toFixed(1), 'ms');
+  }
 
   const { t, i18n } = useTranslation();
   const appFeedbackTimerRef = useRef(null);
+  const updateUpToDateTimerRef = useRef(null);
 
   const [appFeedback, setAppFeedback] = useState(null);
 
@@ -403,7 +408,7 @@ function App() {
   const workbenchPanelEnabled = useAppStore(s => s.workbenchPanelEnabled);
   const historyStreamEnabled = useAppStore(s => s.historyStreamEnabled);
   const panelMode = useAppStore(s => s.panelMode);
-  const previewItem = useAppStore(s => s.previewItem);
+  const hasPreviewItem = useAppStore(s => Boolean(s.previewItem));
 
   // Store actions
   const loadItems = useAppStore(s => s.loadItems);
@@ -427,12 +432,15 @@ function App() {
 
   // 初始化
   useEffect(() => {
-    console.log('[Perf:App] Init useEffect START at', performance.now().toFixed(1), 'ms');
-
-    console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
+    if (import.meta.env.DEV) {
+      console.log('[Perf:App] Init useEffect START at', performance.now().toFixed(1), 'ms');
+      console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
+    }
     loadConfigs({ applyStartupView: true }).then((result) => {
       if (!result?.locked) {
-        console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
+        if (import.meta.env.DEV) {
+          console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
+        }
         loadItems();
       }
     });
@@ -452,7 +460,9 @@ function App() {
       return !state.lockStatusLoaded || (state.isLocked && state.hasPassword);
     };
 
-    console.log('[Perf:App] Setting up event listeners at', performance.now().toFixed(1), 'ms');
+    if (import.meta.env.DEV) {
+      console.log('[Perf:App] Setting up event listeners at', performance.now().toFixed(1), 'ms');
+    }
     const unlistenClipboardPromise = listen('clipboard-changed', async () => {
       if (isAppLocked()) return;
       loadItems();
@@ -482,15 +492,19 @@ function App() {
       setShowSettings(true);
     });
 
-    const handleWindowFocusOrVisible = () => {
+    let lastWindowRefreshAt = 0;
+    const refreshOnWindowActivate = () => {
       if (isAppLocked()) return;
+      const now = Date.now();
+      if (now - lastWindowRefreshAt < 250) return;
+      lastWindowRefreshAt = now;
       loadItems();
     };
-    window.addEventListener('focus', handleWindowFocusOrVisible);
+    window.addEventListener('focus', refreshOnWindowActivate);
 
     const handleVisibilityChange = () => {
-      if (!document.hidden && !isAppLocked()) {
-        loadItems();
+      if (!document.hidden) {
+        refreshOnWindowActivate();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -511,12 +525,18 @@ function App() {
       window.addEventListener('keydown', handleDevToolsShortcut);
     }
 
-    console.log('[Perf:App] Init useEffect COMPLETE at', performance.now().toFixed(1), 'ms');
+    if (import.meta.env.DEV) {
+      console.log('[Perf:App] Init useEffect COMPLETE at', performance.now().toFixed(1), 'ms');
+    }
 
-    // Auto-start guided tour for first-time users
+    // Auto-start guided tour for first-time users (never while locked)
     let tourTimer = null;
     if (!localStorage.getItem(TOUR_COMPLETED_STORAGE_KEY)) {
-      tourTimer = setTimeout(() => startTour(), 1500);
+      tourTimer = setTimeout(() => {
+        if (!isAppLocked()) {
+          startTour();
+        }
+      }, 1500);
     }
 
     return () => {
@@ -525,15 +545,15 @@ function App() {
       }
       if (prewarmTimer != null) clearTimeout(prewarmTimer);
       if (tourTimer) clearTimeout(tourTimer);
-      window.removeEventListener('focus', handleWindowFocusOrVisible);
+      window.removeEventListener('focus', refreshOnWindowActivate);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('keydown', handleDevToolsShortcut);
-      unlistenClipboardPromise.then(unlisten => unlisten());
-      unlistenChunkProgressPromise.then(unlisten => unlisten());
-      unlistenChunkCompletePromise.then(unlisten => unlisten());
-      unlistenChunkTimeoutPromise.then(unlisten => unlisten());
-      unlistenQuickInputPromise.then(unlisten => unlisten());
-      unlistenOpenSettingsPromise.then(unlisten => unlisten());
+      unlistenClipboardPromise.then(unlisten => unlisten()).catch(() => {});
+      unlistenChunkProgressPromise.then(unlisten => unlisten()).catch(() => {});
+      unlistenChunkCompletePromise.then(unlisten => unlisten()).catch(() => {});
+      unlistenChunkTimeoutPromise.then(unlisten => unlisten()).catch(() => {});
+      unlistenQuickInputPromise.then(unlisten => unlisten()).catch(() => {});
+      unlistenOpenSettingsPromise.then(unlisten => unlisten()).catch(() => {});
     };
   }, []);
 
@@ -636,7 +656,13 @@ function App() {
         // No update available — briefly show "up to date" then clear
         setUpdateInfo(null);
         setUpdateProgress('upToDate');
-        setTimeout(() => setUpdateProgress(null), 3000);
+        if (updateUpToDateTimerRef.current) {
+          clearTimeout(updateUpToDateTimerRef.current);
+        }
+        updateUpToDateTimerRef.current = setTimeout(() => {
+          setUpdateProgress(null);
+          updateUpToDateTimerRef.current = null;
+        }, 3000);
       }
     } catch (err) {
       console.warn('[Updater] check failed:', err);
@@ -712,6 +738,10 @@ function App() {
       clearTimeout(appFeedbackTimerRef.current);
       appFeedbackTimerRef.current = null;
     }
+    if (updateUpToDateTimerRef.current) {
+      clearTimeout(updateUpToDateTimerRef.current);
+      updateUpToDateTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -751,7 +781,7 @@ function App() {
     return clampHistoryWidth(widths[preset] ?? preferredAllWidth ?? fallback);
   });
   const leftWidthRef = useRef(leftWidth);
-  const isPreviewingItem = panelMode === 'preview' && Boolean(previewItem);
+  const isPreviewingItem = panelMode === 'preview' && hasPreviewItem;
   const hasActivePanelContent = isPreviewingItem || panelMode === 'compare' || panelMode === 'timeline';
   const showMiniPanel = isMiniMode && hasActivePanelContent && miniPrimaryContent === MINI_PRIMARY_CONTENT_PANEL;
   const showStandalonePanel = !isMiniMode

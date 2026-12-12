@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import DiagnosticsDoctorCard from './DiagnosticsDoctorCard';
 
@@ -34,6 +35,20 @@ function DataSecurityDataSection({
   setClearDataResult,
   clearDataResult,
 }) {
+  const [cleanupConfigError, setCleanupConfigError] = useState('');
+
+  const persistCleanupConfig = useCallback((updated) => {
+    const previous = generalConfig;
+    setCleanupConfigError('');
+    setGeneralConfig(updated);
+    invoke('update_general_config', { config: updated }).catch((err) => {
+      console.error('[DataSecurityDataSection] update_general_config failed:', err);
+      setGeneralConfig(previous);
+      const message = typeof err === 'string' ? err : (err?.message || String(err));
+      setCleanupConfigError(message);
+    });
+  }, [generalConfig, setGeneralConfig]);
+
   return (
     <div className="settings-content domain-section">
       <div className="domain-section-header">{t('settings.tabs.data')}</div>
@@ -45,9 +60,7 @@ function DataSecurityDataSection({
               type="checkbox"
               checked={generalConfig.auto_cleanup_enabled}
               onChange={(e) => {
-                const updated = { ...generalConfig, auto_cleanup_enabled: e.target.checked };
-                setGeneralConfig(updated);
-                invoke('update_general_config', { config: updated });
+                persistCleanupConfig({ ...generalConfig, auto_cleanup_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -65,10 +78,8 @@ function DataSecurityDataSection({
                 max={999999}
                 value={generalConfig.cleanup_max_items}
                 onChange={(e) => {
-                  const value = Math.max(100, Math.min(999999, parseInt(e.target.value) || 100));
-                  const updated = { ...generalConfig, cleanup_max_items: value };
-                  setGeneralConfig(updated);
-                  invoke('update_general_config', { config: updated });
+                  const value = Math.max(100, Math.min(999999, parseInt(e.target.value, 10) || 100));
+                  persistCleanupConfig({ ...generalConfig, cleanup_max_items: value });
                 }}
                 onWheel={(e) => {
                   e.preventDefault();
@@ -83,9 +94,7 @@ function DataSecurityDataSection({
                     deltaY: e.deltaY,
                   });
                   if (value === currentValue) return;
-                  const updated = { ...generalConfig, cleanup_max_items: value };
-                  setGeneralConfig(updated);
-                  invoke('update_general_config', { config: updated });
+                  persistCleanupConfig({ ...generalConfig, cleanup_max_items: value });
                 }}
                 className="setting-input compact"
               />
@@ -100,10 +109,8 @@ function DataSecurityDataSection({
                 max={3650}
                 value={generalConfig.cleanup_max_age_days}
                 onChange={(e) => {
-                  const value = Math.max(1, Math.min(3650, parseInt(e.target.value) || 90));
-                  const updated = { ...generalConfig, cleanup_max_age_days: value };
-                  setGeneralConfig(updated);
-                  invoke('update_general_config', { config: updated });
+                  const value = Math.max(1, Math.min(3650, parseInt(e.target.value, 10) || 90));
+                  persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: value });
                 }}
                 onWheel={(e) => {
                   e.preventDefault();
@@ -117,15 +124,18 @@ function DataSecurityDataSection({
                     deltaY: e.deltaY,
                   });
                   if (value === currentValue) return;
-                  const updated = { ...generalConfig, cleanup_max_age_days: value };
-                  setGeneralConfig(updated);
-                  invoke('update_general_config', { config: updated });
+                  persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: value });
                 }}
                 className="setting-input compact"
               />
             </div>
             <small className="setting-hint">{t('settings.general.cleanupMaxAgeDaysHint')}</small>
           </>
+        )}
+        {cleanupConfigError && (
+          <small className="setting-status error" role="alert">
+            {cleanupConfigError}
+          </small>
         )}
       </div>
 

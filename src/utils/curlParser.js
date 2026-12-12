@@ -99,7 +99,7 @@ export function parseCurl(curlText) {
   const headers = [];
   const bodyParts = [];
   let userAuth = '';
-  let cookieStr = '';
+  const cookieParts = [];
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -137,10 +137,12 @@ export function parseCurl(curlText) {
       }
     } else if (arg === '-b' || arg === '--cookie') {
       if (i + 1 < args.length) {
-        cookieStr = args[++i];
+        const nextCookie = args[++i].trim();
+        if (nextCookie) cookieParts.push(nextCookie);
       }
-    } else if (arg.startsWith('-b')) {
-      cookieStr = arg.slice(2);
+    } else if (arg.startsWith('-b') && arg.length > 2) {
+      const nextCookie = arg.slice(2).trim();
+      if (nextCookie) cookieParts.push(nextCookie);
     } else if (arg === '--url') {
       if (i + 1 < args.length) {
         url = args[++i];
@@ -235,14 +237,21 @@ export function parseCurl(curlText) {
     }
   }
 
-  // Extract Cookie if not set by -b
-  let cookie = cookieStr ? cookieStr.trim() : null;
-  if (!cookie) {
-    const cookieHeader = headers.find(h => h.name.toLowerCase() === 'cookie');
-    if (cookieHeader && cookieHeader.value) {
-      cookie = cookieHeader.value.trim();
+  // Extract Cookie and ensure -b/--cookie flags are materialized into headers
+  // so the runner, clean cURL, fetch(), and Python code all forward cookies.
+  const cookieStr = cookieParts.join('; ').trim();
+  const existingCookieHeader = headers.find(h => h.name.toLowerCase() === 'cookie');
+  if (cookieStr) {
+    if (existingCookieHeader) {
+      existingCookieHeader.value = existingCookieHeader.value
+        ? `${existingCookieHeader.value}; ${cookieStr}`
+        : cookieStr;
+    } else {
+      headers.push({ name: 'Cookie', value: cookieStr });
     }
   }
+  const finalCookieHeader = headers.find(h => h.name.toLowerCase() === 'cookie');
+  const cookie = finalCookieHeader?.value ? finalCookieHeader.value.trim() : null;
 
   return {
     raw: curlText,
@@ -261,6 +270,38 @@ export function parseCurl(curlText) {
   };
 }
 
+const shellSingleQuote = (value) => (
+  `'${String(value ?? '').replace(/'/g, "'\\''")}'`
+);
+
+const toPythonLiteral = (value, indent = 0) => {
+  if (value === null || value === undefined) return 'None';
+  if (value === true) return 'True';
+  if (value === false) return 'False';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : 'None';
+  }
+  if (typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  const pad = ' '.repeat(indent);
+  const childPad = ' '.repeat(indent + 2);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    const items = value.map((item) => `${childPad}${toPythonLiteral(item, indent + 2)}`);
+    return `[\n${items.join(',\n')}\n${pad}]`;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return '{}';
+    const props = entries.map(
+      ([k, v]) => `${childPad}${JSON.stringify(k)}: ${toPythonLiteral(v, indent + 2)}`,
+    );
+    return `{\n${props.join(',\n')}\n${pad}}`;
+  }
+  return JSON.stringify(String(value));
+};
+
 /**
  * Formats a parsed cURL object into a clean, multi-line cURL command.
  * @param {object} parsed
@@ -269,27 +310,18 @@ export function parseCurl(curlText) {
 export function formatAsCleanCurl(parsed) {
   if (!parsed || !parsed.url) return '';
 
-  const lines = [`curl -X ${parsed.method || 'GET'} '${parsed.url}'`];
+  const lines = [`curl -X ${parsed.method || 'GET'} ${shellSingleQuote(parsed.url)}`];
 
   if (Array.isArray(parsed.headers)) {
     parsed.headers.forEach(h => {
       if (h.name && h.value) {
-        lines.push(`  -H '${h.name}: ${h.value}'`);
+        lines.push(`  -H ${shellSingleQuote(`${h.name}: ${h.value}`)}`);
       }
     });
   }
 
   if (parsed.rawBody) {
-    if (parsed.isJsonBody && parsed.formattedJsonBody) {
-      // Indented JSON body
-      const indentedBody = parsed.formattedJsonBody
-        .split('\n')
-        .map(l => `  ${l}`)
-        .join('\n');
-      lines.push(`  --data-raw '${parsed.rawBody}'`);
-    } else {
-      lines.push(`  --data-raw '${parsed.rawBody}'`);
-    }
+    lines.push(`  --data-raw ${shellSingleQuote(parsed.rawBody)}`);
   }
 
   return lines.join(' \\\n');
@@ -320,7 +352,7 @@ export function generateFetchCode(parsed) {
 
   const optionsStr = JSON.stringify(options, null, 2);
 
-  return `fetch('${parsed.url}', ${optionsStr})\n  .then(res => res.json())\n  .then(data => console.log(data))\n  .catch(err => console.error(err));`;
+  return `fetch(${JSON.stringify(parsed.url)}, ${optionsStr})\n  .then(res => res.json())\n  .then(data => console.log(data))\n  .catch(err => console.error(err));`;
 }
 
 /**
@@ -332,14 +364,14 @@ export function generatePythonCode(parsed) {
   if (!parsed || !parsed.url) return '';
 
   const lines = ['import requests'];
-  lines.push(`url = '${parsed.url}'`);
+  lines.push(`url = ${JSON.stringify(parsed.url)}`);
 
   if (parsed.headers && parsed.headers.length > 0) {
     const headersObj = {};
     parsed.headers.forEach(h => {
       headersObj[h.name] = h.value;
     });
-    lines.push(`headers = ${JSON.stringify(headersObj, null, 2)}`);
+    lines.push(`headers = ${toPythonLiteral(headersObj)}`);
   } else {
     lines.push('headers = {}');
   }
@@ -348,10 +380,23 @@ export function generatePythonCode(parsed) {
 
   if (parsed.rawBody && !['get', 'head'].includes(method)) {
     if (parsed.isJsonBody) {
-      lines.push(`data = ${parsed.formattedJsonBody || parsed.rawBody}`);
-      lines.push(`response = requests.${method}(url, headers=headers, json=data)`);
+      let jsonVal = null;
+      let parsedOk = false;
+      try {
+        jsonVal = JSON.parse(parsed.rawBody);
+        parsedOk = true;
+      } catch {
+        parsedOk = false;
+      }
+      if (parsedOk) {
+        lines.push(`data = ${toPythonLiteral(jsonVal)}`);
+        lines.push(`response = requests.${method}(url, headers=headers, json=data)`);
+      } else {
+        lines.push(`data = ${JSON.stringify(parsed.rawBody)}`);
+        lines.push(`response = requests.${method}(url, headers=headers, data=data)`);
+      }
     } else {
-      lines.push(`data = '''${parsed.rawBody}'''`);
+      lines.push(`data = ${JSON.stringify(parsed.rawBody)}`);
       lines.push(`response = requests.${method}(url, headers=headers, data=data)`);
     }
   } else {

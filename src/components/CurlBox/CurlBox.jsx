@@ -78,8 +78,14 @@ export default function CurlBox({ item, onFeedback }) {
     resetToParsed();
   }, [resetToParsed]);
 
-  const showCopyToast = useCallback((actionKey, text) => {
-    navigator.clipboard.writeText(text);
+  const showCopyToast = useCallback(async (actionKey, text) => {
+    try {
+      await invoke('copy_plain_text', { text: String(text ?? '') });
+    } catch (err) {
+      console.error('[CurlBox] copy_plain_text failed:', err);
+      return;
+    }
+    if (!mountedRef.current) return;
     setCopiedAction(actionKey);
     if (onFeedback) {
       onFeedback(t(`curl.${actionKey}Success`));

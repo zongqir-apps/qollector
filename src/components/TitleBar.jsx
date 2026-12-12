@@ -14,6 +14,7 @@ import {
 import useAppStore from '../store/useAppStore';
 
 const GLASS_STORAGE_KEY = 'qollect-glass-opacity';
+const GLASS_OPACITY_EVENT = 'qollect:glass-opacity-changed';
 const GLASS_DEFAULT = 1.0;
 const GLASS_MIN = 0.05;
 const GLASS_MAX = 1.0;
@@ -54,6 +55,17 @@ function TitleBar({
     applyGlassOpacity(glassOpacity);
     localStorage.setItem(GLASS_STORAGE_KEY, String(glassOpacity));
   }, [glassOpacity]);
+
+  useEffect(() => {
+    const handleGlassSync = (event) => {
+      const nextValue = Number(event?.detail);
+      if (!Number.isFinite(nextValue)) return;
+      const clamped = clampGlassOpacity(nextValue);
+      setGlassOpacity((prev) => (prev === clamped ? prev : clamped));
+    };
+    window.addEventListener(GLASS_OPACITY_EVENT, handleGlassSync);
+    return () => window.removeEventListener(GLASS_OPACITY_EVENT, handleGlassSync);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -161,7 +173,9 @@ function TitleBar({
     e.preventDefault();
     setGlassOpacity(prev => {
       const delta = e.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
-      return clampGlassOpacity(prev + delta);
+      const next = clampGlassOpacity(prev + delta);
+      window.dispatchEvent(new CustomEvent(GLASS_OPACITY_EVENT, { detail: next }));
+      return next;
     });
     setShowIndicator(true);
     clearTimeout(hideTimerRef.current);
