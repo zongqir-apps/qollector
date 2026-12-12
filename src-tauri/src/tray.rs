@@ -358,6 +358,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
 }
 
 pub fn perform_shutdown(app: &tauri::AppHandle) {
+    crate::crash_log::record_lifecycle_event("SHUTDOWN_START", "perform_shutdown entered");
     crate::copy_on_select::stop_copy_on_select_monitor();
 
     println!("[Shutdown] Cleaning up tray icon");
@@ -374,10 +375,24 @@ pub fn perform_shutdown(app: &tauri::AppHandle) {
         }
     }
 
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .expect("Failed to get app data dir");
-    let db_path = app_dir.join("qollect.db");
-    crate::core::db_obfuscate::obfuscate_db(&db_path);
+    // Flush WAL and close all SQLite pool connections BEFORE obfuscating the DB header
+    // so we never corrupt or race with open SQLite file handles during shutdown.
+    if let Some(manager) = app.try_state::<Arc<ClipboardManager>>() {
+        let manager_clone = Arc::clone(&manager);
+        tauri::async_runtime::block_on(async move {
+            manager_clone.prepare_shutdown().await;
+        });
+    }
+
+    if let Ok(app_dir) = app.path().app_data_dir() {
+        let db_path = app_dir.join("qollect.db");
+        if let Err(err) = crate::core::db_obfuscate::obfuscate_db(&db_path) {
+            eprintln!("[Shutdown] DB obfuscation skipped: {}", err);
+            crate::crash_log::record_lifecycle_event("SHUTDOWN_DB_WARN", &err);
+        }
+    } else {
+        eprintln!("[Shutdown] Failed to resolve app data dir during shutdown");
+    }
+
+    crate::crash_log::record_lifecycle_event("SHUTDOWN_COMPLETE", "perform_shutdown finished cleanly");
 }

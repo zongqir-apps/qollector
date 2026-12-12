@@ -161,6 +161,13 @@ impl ClipboardManager {
         &self.config_repo
     }
 
+    /// Pause capture, checkpoint WAL, and close all SQLite connections cleanly prior to exit.
+    pub async fn prepare_shutdown(&self) {
+        self.pause();
+        let repo = self.repository.lock().await;
+        repo.close().await;
+    }
+
     /// Store a settled focused-input snapshot without modifying the system clipboard.
     pub async fn record_input_snapshot(
         &self,
@@ -861,7 +868,7 @@ impl ClipboardManager {
                     embedding: None,
                     tags: None,
                     user_note: None,
-                    metadata: Some(serde_json::to_string(&metadata).unwrap()),
+                    metadata: serde_json::to_string(&metadata).ok(),
                     is_pinned: false,
                     is_favorite: false,
                     is_deleted: false,
@@ -1113,7 +1120,9 @@ impl ClipboardManager {
                         if !ocr_text.is_empty() {
                             let ai_config = ai_config_clone.lock().clone();
                             if ai_config.enabled && !ai_config.get_current_api_key().is_empty() {
-                                let _permit = ai_semaphore_clone.acquire().await.unwrap();
+                                let Ok(_permit) = ai_semaphore_clone.acquire().await else {
+                                    return;
+                                };
                                 println!(
                                     "[AI] lock acquired for OCR text tags: item_id={}",
                                     item_id
@@ -1152,7 +1161,7 @@ impl ClipboardManager {
                                                     all_tags.extend(ai_tags);
 
                                                     item.tags =
-                                                        Some(serde_json::to_string(&all_tags).unwrap());
+                                                        serde_json::to_string(&all_tags).ok();
                                                 }
 
                                                 if let Some(ai_title) = title.as_deref() {
@@ -1201,7 +1210,9 @@ impl ClipboardManager {
                 } else if let Some(content) = item_content.as_ref() {
                     let ai_config = ai_config_clone.lock().clone();
                     if ai_config.enabled && !ai_config.get_current_api_key().is_empty() {
-                        let _permit = ai_semaphore_clone.acquire().await.unwrap();
+                        let Ok(_permit) = ai_semaphore_clone.acquire().await else {
+                            return;
+                        };
                         println!(
                             "[AI] lock acquired for content tags: item_id={}, type={}",
                             item_id, item_type
@@ -1286,7 +1297,7 @@ impl ClipboardManager {
                                                     .unwrap_or_default();
                                                 let mut all_tags = existing_tags;
                                                 all_tags.extend(ai_tags);
-                                                item.tags = Some(serde_json::to_string(&all_tags).unwrap());
+                                                item.tags = serde_json::to_string(&all_tags).ok();
                                             }
 
                                             if let Some(ai_language) = code_language.clone() {
@@ -2821,7 +2832,7 @@ impl ClipboardManager {
             embedding: None,
             tags: None,
             user_note: None,
-            metadata: Some(serde_json::to_string(metadata).unwrap()),
+            metadata: serde_json::to_string(metadata).ok(),
             is_pinned: false,
             is_favorite: false,
             is_deleted: false,

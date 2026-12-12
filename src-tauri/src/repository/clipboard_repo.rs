@@ -1,8 +1,12 @@
 use crate::core::models::{ClipboardItem, SearchFilters, Workbench};
 use crate::core::tokenizer;
-use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    SqlitePool,
+};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Lightweight struct returned by cleanup queries.
 pub struct CleanupTarget {
@@ -226,30 +230,36 @@ impl ClipboardRepository {
 
 impl ClipboardRepository {
     pub async fn new(db_path: PathBuf) -> Result<Self, sqlx::Error> {
-        let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+        // Apply per-connection PRAGMAs via SqliteConnectOptions so EVERY connection in the pool
+        // (not just 1 out of 5) enforces busy_timeout, foreign_keys, WAL, and synchronous mode.
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5))
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .pragma("cache_size", "-8000");
+
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
-            .connect(&db_url)
+            .connect_with(options)
             .await?;
-
-        // Performance & stability PRAGMAs
-        sqlx::query("PRAGMA journal_mode=WAL")
-            .execute(&pool)
-            .await?;
-        sqlx::query("PRAGMA busy_timeout=5000")
-            .execute(&pool)
-            .await?;
-        sqlx::query("PRAGMA synchronous=NORMAL")
-            .execute(&pool)
-            .await?;
-        sqlx::query("PRAGMA cache_size=-8000")
-            .execute(&pool)
-            .await?;
-        sqlx::query("PRAGMA foreign_keys=ON").execute(&pool).await?;
 
         let repo = Self { pool };
         repo.init_database().await?;
         Ok(repo)
+    }
+
+    /// Checkpoint WAL and close all SQLite pool connections cleanly before shutdown header obfuscation.
+    pub async fn close(&self) {
+        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.pool)
+            .await
+        {
+            eprintln!("[DB] WAL checkpoint on shutdown failed: {}", e);
+        }
+        self.pool.close().await;
     }
 
     /// Current schema version. Bump this when adding new migrations.
@@ -2593,21 +2603,23 @@ impl ClipboardRepository {
             })
             .collect();
 
-        // Hard delete in batches
+        // Hard delete atomically in a single transaction instead of N*3 separate fsyncs.
+        let mut tx = self.pool.begin().await?;
         for target in &targets {
-            // Delete FTS entry
-            self.delete_fts(&target.id).await;
-            // Delete raw formats
+            let _ = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await;
             let _ = sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
                 .bind(&target.id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await;
-            // Hard delete the item row
             let _ = sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
                 .bind(&target.id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await;
         }
+        tx.commit().await?;
 
         self.sync_user_tag_index_for_tags(&affected_user_tags)
             .await?;

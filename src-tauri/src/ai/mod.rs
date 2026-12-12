@@ -504,10 +504,10 @@ impl AIService {
 
         // First try to parse as error response
         if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&response_text) {
-            if error_response.code.is_some() {
+            if let Some(code) = error_response.code {
                 return Err(AIError::ApiError(format!(
                     "API error code {}: {}",
-                    error_response.code.unwrap(),
+                    code,
                     error_response.message
                 )));
             }

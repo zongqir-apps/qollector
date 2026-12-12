@@ -278,45 +278,35 @@ fn log_runtime_diagnostics(stage: &str, snapshot: &RuntimeDiagnosticsSnapshot) {
 
 fn main() {
     crash_log::install_panic_hook();
+    crash_log::record_lifecycle_event(
+        "STARTUP",
+        &format!(
+            "version={}, args={:?}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::args().skip(1).collect::<Vec<_>>()
+        ),
+    );
 
     let startup_metrics = Arc::new(StartupMetricsState::new());
     let startup_metrics_for_setup = startup_metrics.clone();
 
-    // WebView2 memory tuning via Chromium startup arguments.
-    // Qollect does not rely on most browser capabilities.
+    // Keep WebView2 flags strictly limited to safe background-noise reduction.
+    // Do NOT cap V8 heap to 64MB or force aggressive memory pressure / disable hang-monitor,
+    // which previously caused silent renderer OOM crashes during long-running / overnight sessions.
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", [
-        // === Process and memory ===
-        "--js-flags=--max-old-space-size=64 --lite-mode --optimize-for-size", // V8 heap cap + lite mode + smaller code
-        "--renderer-process-limit=1",            // Limit renderer process count
-        "--process-per-site",                    // Share renderer across same-origin pages
-        // === Memory pressure ===
-        "--enable-aggressive-domstorage-flushing", // Flush DOM storage sooner
-        "--memory-pressure-thresholds-mb=128:256", // Trigger GC earlier (moderate:critical)
-        // === Disable unneeded Chromium features ===
-        "--disable-features=RendererCodeIntegrity,MediaRouter,WebRtcHideLocalIpsWithMdns,SpareRendererForSitePerProcess,AutofillServerCommunication,InterestFeedContentSuggestions,Translate,OptimizationHints,ServiceWorkerPaymentApps,WebPayments,WebOTP,BackForwardCache,IdleDetection,WebUSB,WebBluetooth",
-        "--disable-background-networking",       // Background networking
-        "--disable-component-update",            // Component updater
-        "--disable-domain-reliability",          // Domain reliability
-        "--no-pings",                            // Hyperlink auditing
-        "--disable-breakpad",                    // Crash reporting
-        // === Disable unused Web APIs ===
-        "--disable-speech-api",                  // Speech APIs
-        "--disable-notifications",               // Browser notifications
-        "--disable-webgl",                       // WebGL
-        "--disable-webgl2",                      // WebGL2
-        "--disable-client-side-phishing-detection", // Phishing detection
-        "--disable-sync",                        // Account sync
-        "--disable-translate",                   // Translation
-        "--disable-default-apps",               // Default apps
-        "--disable-extensions",                  // Extension system
-        "--disable-hang-monitor",                // Hang monitor
-        "--disable-popup-blocking",              // Popup blocker
-        "--disable-prompt-on-repost",            // Repost prompts
-        // === GPU memory ===
-        "--disable-gpu-shader-disk-cache",       // Shader disk cache
-        "--gpu-disk-cache-size-kb=1",            // Minimal GPU disk cache
-        "--force-gpu-mem-available-mb=64",       // Limit GPU memory budget
-        "--disable-gpu-compositing",             // CPU compositing (saves GPU memory, OK for simple UI)
+        "--disable-features=MediaRouter,WebRtcHideLocalIpsWithMdns,AutofillServerCommunication,InterestFeedContentSuggestions,Translate,OptimizationHints,ServiceWorkerPaymentApps,WebPayments,WebOTP,IdleDetection,WebUSB,WebBluetooth",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-domain-reliability",
+        "--no-pings",
+        "--disable-speech-api",
+        "--disable-client-side-phishing-detection",
+        "--disable-sync",
+        "--disable-translate",
+        "--disable-default-apps",
+        "--disable-extensions",
+        "--disable-popup-blocking",
+        "--disable-prompt-on-repost",
     ].join(" "));
 
     tauri::Builder::default()
@@ -372,8 +362,11 @@ fn main() {
                 eprintln!("[Window] warning: failed to get main window in setup");
             }
 
-            // Restore database file header during startup.
-            core::db_obfuscate::deobfuscate_db(&db_path);
+            // Restore database file header during startup (with retry, never panic-abort).
+            if let Err(err) = core::db_obfuscate::deobfuscate_db(&db_path) {
+                eprintln!("[Startup] DB deobfuscate warning: {}", err);
+                crash_log::record_lifecycle_event("STARTUP_DB_DEOBFUSCATE_WARN", &err);
+            }
             setup_meter.mark("db_deobfuscate");
 
             let app_handle_for_shortcuts = app.app_handle().clone();
@@ -382,41 +375,95 @@ fn main() {
             let startup_metrics_for_core_init = startup_metrics_for_setup.clone();
             let startup_general_config = tauri::async_runtime::block_on(async move {
                 let mut init_meter = StartupMeter::new("core_init");
-                let repository = ClipboardRepository::new(db_path)
-                    .await
-                    .expect("Failed to initialize database");
+                // Retry DB open with backoff to survive transient boot/antivirus file locks.
+                let mut repo_result = None;
+                let mut last_db_err = String::new();
+                for attempt in 1..=6usize {
+                    match ClipboardRepository::new(db_path.clone()).await {
+                        Ok(repo) => {
+                            repo_result = Some(repo);
+                            break;
+                        }
+                        Err(e) => {
+                            last_db_err = e.to_string();
+                            eprintln!(
+                                "[Startup] Failed to open DB (attempt {}/6): {}",
+                                attempt, last_db_err
+                            );
+                            if attempt < 6 {
+                                tokio::time::sleep(std::time::Duration::from_millis(
+                                    250 * attempt as u64,
+                                ))
+                                .await;
+                            }
+                        }
+                    }
+                }
+                let repository = repo_result.unwrap_or_else(|| {
+                    crash_log::record_lifecycle_event("STARTUP_DB_FATAL", &last_db_err);
+                    panic!("Failed to initialize database after retries: {}", last_db_err)
+                });
                 init_meter.mark("open_repository");
 
                 println!("[DB] initialized");
 
                 // Initialize config repository.
                 let config_repo = Arc::new(ConfigRepository::new(repository.pool().clone()));
-                config_repo
-                    .init_table()
-                    .await
-                    .expect("Failed to initialize config table");
+                if let Err(e) = config_repo.init_table().await {
+                    let msg = format!("Failed to initialize config table: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_CONFIG_TABLE_FATAL", &msg);
+                    panic!("{}", msg);
+                }
                 println!("Config repository initialized");
                 init_meter.mark("init_config_repo");
 
-                let platform = platform::create_platform().expect("Failed to initialize clipboard");
+                let platform = platform::create_platform().unwrap_or_else(|e| {
+                    let msg = format!("Failed to initialize clipboard platform: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_PLATFORM_FATAL", &msg);
+                    panic!("{}", msg);
+                });
                 init_meter.mark("create_platform");
 
-                // Load startup AI/OCR/MCP/general/email configs.
+                // Load startup configs independently so a single corrupted config row degrades
+                // cleanly to defaults instead of crashing the entire process at startup.
                 let (
-                    ai_config_opt,
-                    ocr_config_opt,
-                    mcp_config_opt,
-                    general_config_opt,
-                    email_config_opt,
-                ) =
-                    tokio::try_join!(
-                        config_repo.load_ai_config(),
-                        config_repo.load_ocr_config(),
-                        config_repo.load_mcp_config(),
-                        config_repo.load_general_config(),
-                        config_repo.load_email_relay_config()
-                    )
-                    .expect("Failed to load startup configs");
+                    ai_config_res,
+                    ocr_config_res,
+                    mcp_config_res,
+                    general_config_res,
+                    email_config_res,
+                ) = tokio::join!(
+                    config_repo.load_ai_config(),
+                    config_repo.load_ocr_config(),
+                    config_repo.load_mcp_config(),
+                    config_repo.load_general_config(),
+                    config_repo.load_email_relay_config()
+                );
+                let ai_config_opt = ai_config_res.unwrap_or_else(|e| {
+                    eprintln!("[Startup] load_ai_config failed, using default: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("ai_config: {}", e));
+                    None
+                });
+                let ocr_config_opt = ocr_config_res.unwrap_or_else(|e| {
+                    eprintln!("[Startup] load_ocr_config failed, using default: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("ocr_config: {}", e));
+                    None
+                });
+                let mcp_config_opt = mcp_config_res.unwrap_or_else(|e| {
+                    eprintln!("[Startup] load_mcp_config failed, using default: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("mcp_config: {}", e));
+                    None
+                });
+                let general_config_opt = general_config_res.unwrap_or_else(|e| {
+                    eprintln!("[Startup] load_general_config failed, using default: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("general_config: {}", e));
+                    None
+                });
+                let email_config_opt = email_config_res.unwrap_or_else(|e| {
+                    eprintln!("[Startup] load_email_relay_config failed, using default: {}", e);
+                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("email_config: {}", e));
+                    None
+                });
                 init_meter.mark("load_startup_configs");
                 let is_first_run_general_config = general_config_opt.is_none();
                 let general_config = general_config_opt.unwrap_or_default();
@@ -814,10 +861,20 @@ fn main() {
                     if !user_requested_exit {
                         api.prevent_exit();
                         println!("[Shutdown] Exit requested without explicit quit, keeping app alive");
+                        crash_log::record_lifecycle_event(
+                            "EXIT_REQUESTED_PREVENTED",
+                            "RunEvent::ExitRequested arrived without explicit user quit; kept alive",
+                        );
+                    } else {
+                        crash_log::record_lifecycle_event(
+                            "EXIT_REQUESTED_ALLOWED",
+                            "User explicitly requested quit",
+                        );
                     }
                 }
                 tauri::RunEvent::Exit => {
                     println!("[Shutdown] Application exiting");
+                    crash_log::record_lifecycle_event("RUN_EVENT_EXIT", "Tauri RunEvent::Exit triggered");
                     tray::perform_shutdown(app);
                 }
                 _ => {}

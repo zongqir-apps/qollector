@@ -115,7 +115,8 @@ mod platform_impl {
             }
             let width = rect.right - rect.left;
             let height = rect.bottom - rect.top;
-            if width <= 100 || height <= 100 {
+            // Guard against minimized/abnormal/oversized dimensions (e.g. lock-screen or virtual desktop glitches)
+            if width <= 100 || height <= 100 || width > 7680 || height > 4320 {
                 return None;
             }
 
@@ -124,15 +125,26 @@ mod platform_impl {
                 return None;
             }
             let hdc_mem = CreateCompatibleDC(hdc_screen);
+            if hdc_mem.is_invalid() {
+                let _ = ReleaseDC(None, hdc_screen);
+                return None;
+            }
             let hbm = CreateCompatibleBitmap(hdc_screen, width, height);
+            if hbm.is_invalid() {
+                let _ = DeleteDC(hdc_mem);
+                let _ = ReleaseDC(None, hdc_screen);
+                return None;
+            }
             let old_obj = SelectObject(hdc_mem, hbm);
 
             // Try PrintWindow first (PW_RENDERFULLCONTENT = 2)
             let printed = PrintWindow(hwnd, hdc_mem, 2);
             if !printed.as_bool() {
                 let hdc_window = GetDC(hwnd);
-                let _ = BitBlt(hdc_mem, 0, 0, width, height, hdc_window, 0, 0, SRCCOPY);
-                let _ = ReleaseDC(hwnd, hdc_window);
+                if !hdc_window.is_invalid() {
+                    let _ = BitBlt(hdc_mem, 0, 0, width, height, hdc_window, 0, 0, SRCCOPY);
+                    let _ = ReleaseDC(hwnd, hdc_window);
+                }
             }
 
             let mut bi = BITMAPINFO {
@@ -632,8 +644,25 @@ pub async fn probe_and_send_chat_context(
             });
         }
 
-        let endpoint_str = endpoint.unwrap();
-        let token_str = token.unwrap();
+        let (Some(endpoint_str), Some(token_str)) = (endpoint, token) else {
+            return Ok(ChatContextProbeResult {
+                is_chat_target: is_target,
+                source_app: metadata.source_app,
+                window_title: metadata.window_title,
+                window_width: capture.width,
+                window_height: capture.height,
+                captured: true,
+                image_size_bytes: image_size,
+                image_preview_base64: Some(preview_b64),
+                engine: engine_mode,
+                collector_ready: false,
+                collector_endpoint: None,
+                uploaded: false,
+                message_count: 0,
+                messages_preview: Vec::new(),
+                error: Some("Collector endpoint or token is missing".to_string()),
+            });
+        };
 
         if engine_mode == "local_ocr" {
             let ocr = NativeOcr::new();

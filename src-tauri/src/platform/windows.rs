@@ -48,6 +48,27 @@ pub mod windows {
     unsafe impl Send for SendHwnd {}
     unsafe impl Sync for SendHwnd {}
 
+    /// RAII guard guaranteeing every successful `OpenClipboard` is paired with `CloseClipboard`,
+    /// eliminating system-wide clipboard deadlocks on any early error return.
+    struct ClipboardGuard;
+
+    impl ClipboardGuard {
+        unsafe fn open(hwnd: Option<HWND>) -> Result<Self, ClipboardError> {
+            OpenClipboard(hwnd).map_err(|e| {
+                ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
+            })?;
+            Ok(Self)
+        }
+    }
+
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
     pub struct WindowsClipboard {
         hwnd: SendHwnd,
         last_sequence: Arc<Mutex<u32>>,
@@ -199,11 +220,9 @@ pub mod windows {
             let last_sequence = self.last_sequence.clone();
             let skip_sequence = self.skip_sequence.clone();
 
-            // Create a tokio runtime for callbacks
-            let rt = tokio::runtime::Runtime::new().unwrap();
-
             // Event-driven clipboard worker woken immediately by WM_CLIPBOARDUPDATE,
             // with a low-frequency 3s fallback check for remote-desktop resilience.
+            // Reuses Tauri's global async runtime instead of spawning a redundant Tokio runtime.
             std::thread::spawn(move || {
                 println!("Clipboard event listener started...");
                 loop {
@@ -271,9 +290,9 @@ pub mod windows {
                                 *last = sequence;
                                 drop(last);
 
-                                // Spawn async callback so polling thread is not blocked
+                                // Spawn async callback on Tauri's shared runtime so listener thread is not blocked
                                 let fut = callback(content, metadata);
-                                rt.spawn(async move {
+                                tauri::async_runtime::spawn(async move {
                                     if let Err(e) = fut.await {
                                         eprintln!("Callback error: {:?}", e);
                                     }
@@ -368,14 +387,9 @@ pub mod windows {
 
         async fn clear(&self) -> Result<(), ClipboardError> {
             unsafe {
-                OpenClipboard(self.hwnd.0).map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
-                })?;
+                let _clip_guard = ClipboardGuard::open(Some(self.hwnd.0))?;
                 EmptyClipboard().map_err(|e| {
                     ClipboardError::AccessError(format!("Failed to empty clipboard: {}", e))
-                })?;
-                CloseClipboard().map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to close clipboard: {}", e))
                 })?;
             }
             Ok(())
@@ -542,9 +556,9 @@ pub mod windows {
 
             const CF_DIB: u32 = 8;
             unsafe {
-                if OpenClipboard(None).is_err() {
+                let Ok(clip_guard) = ClipboardGuard::open(None) else {
                     return None;
-                }
+                };
 
                 // 1) Try custom PNG formats first (often provides pristine alpha channel)
                 let mut png_bytes = None;
@@ -589,7 +603,8 @@ pub mod windows {
                     }
                 }
 
-                let _ = CloseClipboard();
+                // Release clipboard lock before running CPU-intensive image decoding.
+                drop(clip_guard);
 
                 // If PNG data was retrieved, validate and return
                 if let Some(png_data) = png_bytes {
@@ -628,10 +643,10 @@ pub mod windows {
             let mut results = Vec::new();
 
             unsafe {
-                if OpenClipboard(None).is_err() {
+                let Ok(_clip_guard) = ClipboardGuard::open(None) else {
                     println!("[RichFormat] Failed to open clipboard");
                     return results;
-                }
+                };
 
                 for name in &format_names {
                     let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
@@ -656,8 +671,6 @@ pub mod windows {
                         }
                     }
                 }
-
-                let _ = CloseClipboard();
             }
 
             results
@@ -1116,9 +1129,7 @@ pub mod windows {
             use windows::Win32::System::Memory::*;
 
             unsafe {
-                OpenClipboard(None).map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
-                })?;
+                let _clip_guard = ClipboardGuard::open(None)?;
                 let _ = EmptyClipboard();
 
                 // 1) Set CF_UNICODETEXT (13)
@@ -1135,13 +1146,20 @@ pub mod windows {
                             );
                             let _ = GlobalUnlock(hmem);
                             let handle = HANDLE(hmem.0 as isize as *mut _);
-                            let _ = SetClipboardData(13, handle); // CF_UNICODETEXT = 13
+                            if SetClipboardData(13, handle).is_err() {
+                                let _ = GlobalFree(hmem);
+                            }
+                        } else {
+                            let _ = GlobalFree(hmem);
                         }
                     }
                 }
 
                 // 2) Set each rich format
                 for (name, data) in formats {
+                    if data.is_empty() {
+                        continue;
+                    }
                     let wide_name: Vec<u16> =
                         OsStr::new(name).encode_wide().chain(Some(0)).collect();
                     let fmt = RegisterClipboardFormatW(windows::core::PCWSTR(wide_name.as_ptr()));
@@ -1159,12 +1177,14 @@ pub mod windows {
                             );
                             let _ = GlobalUnlock(hmem);
                             let handle = HANDLE(hmem.0 as isize as *mut _);
-                            let _ = SetClipboardData(fmt, handle);
+                            if SetClipboardData(fmt, handle).is_err() {
+                                let _ = GlobalFree(hmem);
+                            }
+                        } else {
+                            let _ = GlobalFree(hmem);
                         }
                     }
                 }
-
-                let _ = CloseClipboard();
             }
 
             Ok(())
@@ -1176,21 +1196,13 @@ pub mod windows {
             use windows::Win32::System::Memory::*;
 
             unsafe {
-                OpenClipboard(None).map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
-                })?;
+                let _clip_guard = ClipboardGuard::open(None)?;
 
                 // CF_HDROP format (15)
-                let hdrop_result = GetClipboardData(15);
-
-                if hdrop_result.is_err() {
-                    let _ = CloseClipboard();
+                let Ok(hdrop) = GetClipboardData(15) else {
                     return Err(ClipboardError::UnsupportedType);
-                }
-
-                let hdrop = hdrop_result.unwrap();
+                };
                 if hdrop.is_invalid() {
-                    let _ = CloseClipboard();
                     return Err(ClipboardError::UnsupportedType);
                 }
 
@@ -1198,7 +1210,6 @@ pub mod windows {
                 let hglobal = HGLOBAL(hdrop.0);
                 let hdrop_ptr = GlobalLock(hglobal);
                 if hdrop_ptr.is_null() {
-                    let _ = CloseClipboard();
                     return Err(ClipboardError::AccessError(
                         "Failed to lock memory".to_string(),
                     ));
@@ -1229,7 +1240,6 @@ pub mod windows {
                 }
 
                 let _ = GlobalUnlock(hglobal);
-                let _ = CloseClipboard();
 
                 Ok(files)
             }
@@ -1241,9 +1251,7 @@ pub mod windows {
             use windows::Win32::System::Memory::*;
 
             unsafe {
-                OpenClipboard(None).map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
-                })?;
+                let _clip_guard = ClipboardGuard::open(None)?;
 
                 let _ = EmptyClipboard();
 
@@ -1262,7 +1270,6 @@ pub mod windows {
                 let ptr = GlobalLock(hmem);
                 if ptr.is_null() {
                     let _ = GlobalFree(hmem);
-                    let _ = CloseClipboard();
                     return Err(ClipboardError::AccessError(
                         "Failed to lock memory".to_string(),
                     ));
@@ -1293,13 +1300,14 @@ pub mod windows {
                 let _ = GlobalUnlock(hmem);
 
                 // Set clipboard data (CF_HDROP = 15)
-                // HGLOBAL can be used directly as HANDLE
                 let handle = HANDLE(hmem.0 as isize as *mut _);
-                SetClipboardData(15, handle).map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to set clipboard data: {}", e))
-                })?;
-
-                let _ = CloseClipboard();
+                if let Err(e) = SetClipboardData(15, handle) {
+                    let _ = GlobalFree(hmem);
+                    return Err(ClipboardError::AccessError(format!(
+                        "Failed to set clipboard data: {}",
+                        e
+                    )));
+                }
 
                 Ok(())
             }
@@ -1310,8 +1318,10 @@ pub mod windows {
             use windows::Win32::System::Threading::*;
 
             unsafe {
+                // Request minimum required privilege (PROCESS_QUERY_LIMITED_INFORMATION) instead of
+                // PROCESS_VM_READ to avoid EDR/antivirus credential-theft false positives and work on elevated apps.
                 let handle = OpenProcess(
-                    PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+                    PROCESS_QUERY_LIMITED_INFORMATION,
                     false,
                     process_id,
                 )

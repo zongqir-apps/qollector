@@ -1,6 +1,10 @@
 use crate::share::ShareError;
 use reqwest::multipart;
 
+fn truncate_utf8_preview(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 /// Upload content to 0x0.st and return the download URL.
 /// 0x0.st is a free, no-registration file hosting service.
 /// Files under 256MB, retained for 30 days minimum.
@@ -40,7 +44,7 @@ pub async fn upload_to_file_hosting(content: &[u8], filename: &str) -> Result<St
         return Err(ShareError::Upload(format!(
             "Upload failed (status {}): {}",
             status,
-            &text[..text.len().min(200)]
+            truncate_utf8_preview(&text, 200)
         )));
     }
 
@@ -50,7 +54,7 @@ pub async fn upload_to_file_hosting(content: &[u8], filename: &str) -> Result<St
     } else {
         Err(ShareError::Upload(format!(
             "Unexpected response: {}",
-            &text[..text.len().min(200)]
+            truncate_utf8_preview(&text, 200)
         )))
     }
 }

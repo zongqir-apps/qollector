@@ -695,8 +695,9 @@ fn match_base64(text: &str) -> Option<QuickActionResult> {
         return None;
     }
 
-    let preview = if decoded_text.len() > 30 {
-        format!("{}...", &decoded_text[..30])
+    let preview = if decoded_text.chars().count() > 30 {
+        let truncated: String = decoded_text.chars().take(30).collect();
+        format!("{}...", truncated)
     } else {
         decoded_text.clone()
     };

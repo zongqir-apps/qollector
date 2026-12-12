@@ -73,7 +73,8 @@ impl OcrProvider for WindowsNativeOcr {
             .await
             .map_err(|e| OcrError::IoError(e))?;
 
-        let result = self.recognize(temp_file.to_str().unwrap()).await;
+        let temp_path_str = temp_file.to_string_lossy().to_string();
+        let result = self.recognize(&temp_path_str).await;
 
         let _ = tokio::fs::remove_file(&temp_file).await;
 

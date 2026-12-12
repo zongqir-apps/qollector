@@ -40,7 +40,7 @@ impl LocalOcr {
         // tesseract image.png output -l chi_sim+eng
         let output = Command::new("tesseract")
             .arg(image_path)
-            .arg(output_base.to_str().unwrap())
+            .arg(&output_base)
             .arg("-l")
             .arg(&self.language)
             .output()
@@ -97,7 +97,8 @@ impl OcrProvider for LocalOcr {
             .map_err(|e| OcrError::IoError(e))?;
 
         // 识别
-        let result = self.recognize(temp_file.to_str().unwrap()).await;
+        let temp_path_str = temp_file.to_string_lossy().to_string();
+        let result = self.recognize(&temp_path_str).await;
 
         // 删除临时文件
         let _ = tokio::fs::remove_file(&temp_file).await;
