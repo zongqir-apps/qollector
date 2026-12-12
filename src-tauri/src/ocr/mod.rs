@@ -2,12 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 
-pub mod deepseek;
 pub mod local;
 pub mod native;
+pub mod openai_compat;
 pub mod provider;
 pub mod service;
-pub mod siliconflow;
 
 pub use service::OcrService;
 

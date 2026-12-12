@@ -12,7 +12,6 @@ pub mod http_client;
 pub mod mcp;
 pub mod ocr;
 pub mod platform;
-pub mod quick_action;
 pub mod repository;
 pub mod share;
 pub mod shortcuts;

@@ -706,11 +706,6 @@ pub fn get_startup_metrics(
 }
 
 #[tauri::command]
-pub fn analyze_quick_action(text: String) -> Result<Option<crate::quick_action::QuickActionResult>, String> {
-    Ok(crate::quick_action::detect_quick_action(&text))
-}
-
-#[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     crate::core::safe_open::open_http_url(&url)
 }

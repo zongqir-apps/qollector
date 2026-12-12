@@ -2,7 +2,6 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::share::qr_generator::generate_qr_base64;
-use crate::share::s3_uploader::upload_to_s3;
 use crate::share::ShareError;
 
 const LOCAL_QR_TEXT_LIMIT: usize = 450;
@@ -154,75 +153,6 @@ pub fn prepare_share_data(
             content_type
         ))),
     }
-}
-
-/// S3 one-shot: read item, upload, generate QR, return result.
-pub async fn share_via_s3(
-    content_type: &str,
-    content: Option<&str>,
-    image_bytes: Option<Vec<u8>>,
-    image_ext: Option<&str>,
-    s3_config: &crate::share::config::S3Config,
-) -> Result<ShareResult, ShareError> {
-    // For short text, still do local QR
-    if matches!(content_type, "text" | "link" | "code") {
-        let text = content.unwrap_or("");
-        if should_use_local_qr_for_text(text) {
-            let qr = generate_qr_base64(text)?;
-            return Ok(ShareResult {
-                method: ShareMethod::LocalQr,
-                qr_code: Some(qr),
-                url: None,
-                text: Some(text.to_string()),
-                data_base64: None,
-                filename: None,
-            });
-        }
-    }
-
-    let (bytes, filename) = match content_type {
-        "text" | "link" | "code" => {
-            let text = content.unwrap_or("");
-            if text.is_empty() {
-                return Err(ShareError::InvalidConfig("No content to share".into()));
-            }
-            (text.as_bytes().to_vec(), "clipboard.txt".to_string())
-        }
-        "image" => {
-            let bytes =
-                image_bytes.ok_or_else(|| ShareError::InvalidConfig("No image data".into()))?;
-            let ext = image_ext.unwrap_or("png");
-            (bytes, format!("clipboard.{}", ext))
-        }
-        "file" => {
-            let paths_str = content.unwrap_or("");
-            let first_path = paths_str.lines().next().unwrap_or("").trim().to_string();
-            if first_path.is_empty() {
-                return Err(ShareError::InvalidConfig("No file paths".into()));
-            }
-            tokio::task::spawn_blocking(move || validate_and_read_share_file(&first_path))
-                .await
-                .map_err(|e| ShareError::InvalidConfig(format!("Share file task failed: {}", e)))??
-        }
-        _ => {
-            return Err(ShareError::InvalidConfig(format!(
-                "Unsupported content type: {}",
-                content_type
-            )));
-        }
-    };
-
-    s3_config.validate().map_err(ShareError::InvalidConfig)?;
-    let url = upload_to_s3(&bytes, &filename, s3_config).await?;
-    let qr = generate_qr_base64(&url)?;
-    Ok(ShareResult {
-        method: ShareMethod::CloudUpload,
-        qr_code: Some(qr),
-        url: Some(url),
-        text: None,
-        data_base64: None,
-        filename: None,
-    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
 pub mod config;
 pub mod qr_generator;
-pub mod s3_uploader;
 pub mod service;
 
 #[allow(unused_imports)]

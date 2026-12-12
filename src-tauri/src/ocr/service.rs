@@ -1,7 +1,6 @@
-use super::deepseek::DeepSeekOcr;
 use super::local::LocalOcr;
 use super::native::NativeOcr;
-use super::siliconflow::SiliconFlowOcr;
+use super::openai_compat::OpenAiCompatVisionOcr;
 use super::{provider::OcrProvider, OcrConfig, OcrError, OcrProviderType, OcrResult};
 use std::sync::Arc;
 
@@ -31,22 +30,22 @@ impl OcrService {
                     OcrError::ConfigError("硅基流动 API key is required".to_string())
                 })?;
 
-                Ok(Arc::new(SiliconFlowOcr::new(
+                Ok(Arc::new(OpenAiCompatVisionOcr::siliconflow(
                     api_key,
                     config.current_provider.base_url().map(|s| s.to_string()),
                     config.get_current_model(),
-                )))
+                )?))
             }
             OcrProviderType::DeepSeek => {
                 let api_key = config.get_current_api_key().ok_or_else(|| {
                     OcrError::ConfigError("DeepSeek API key is required".to_string())
                 })?;
 
-                Ok(Arc::new(DeepSeekOcr::new(
+                Ok(Arc::new(OpenAiCompatVisionOcr::deepseek(
                     api_key,
                     config.current_provider.base_url().map(|s| s.to_string()),
                     config.get_current_model(),
-                )))
+                )?))
             }
             OcrProviderType::Aliyun => {
                 // TODO: 实现阿里云 OCR
