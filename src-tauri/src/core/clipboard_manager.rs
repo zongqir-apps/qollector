@@ -1475,7 +1475,7 @@ impl ClipboardManager {
 
         // Delete image files for image-type items
         for target in &targets {
-            Self::cleanup_image_files(&target.type_, target.image_paths.as_deref());
+            Self::cleanup_image_files(&image_dir, &target.type_, target.image_paths.as_deref());
             // file type: never touch disk files
         }
 
@@ -1718,13 +1718,22 @@ impl ClipboardManager {
     }
 
     pub async fn delete_item(&self, id: &str) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
-        // Fetch item before deletion to get image paths
-        if let Ok(Some(item)) = repo.find_by_id(id).await {
-            Self::cleanup_image_files(&item.type_, item.image_paths.as_deref());
+        let image_info = {
+            let repo = self.repository.lock().await;
+            let info = repo
+                .find_by_id(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|item| (item.type_, item.image_paths));
+            repo.delete(id).await?;
+            let _ = repo.delete_raw_formats(id).await;
+            info
+        };
+        // Delete image files only AFTER DB deletion succeeds and repository lock is released.
+        if let Some((item_type, image_paths)) = image_info {
+            Self::cleanup_image_files(&self.image_dir, &item_type, image_paths.as_deref());
         }
-        repo.delete(id).await?;
-        let _ = repo.delete_raw_formats(id).await;
         Ok(())
     }
 
@@ -2095,7 +2104,7 @@ impl ClipboardManager {
         .await
         .unwrap_or_default();
         for item in &image_items {
-            Self::cleanup_image_files(&item.type_, item.image_paths.as_deref());
+            Self::cleanup_image_files(&self.image_dir, &item.type_, item.image_paths.as_deref());
         }
         sqlx::query("DELETE FROM clipboard_items")
             .execute(repo.pool())
@@ -2293,28 +2302,34 @@ impl ClipboardManager {
         content_policy::looks_like_code_fast(text)
     }
 
-    /// Resolve image storage paths.
-    /// Delete image files (original + thumbnail) using type and stored path payload.
-    fn cleanup_image_files(item_type: &str, image_paths: Option<&str>) {
+    /// Delete image files (original + thumbnail) strictly confined inside `image_dir`.
+    fn cleanup_image_files(image_dir: &Path, item_type: &str, image_paths: Option<&str>) {
         if item_type != "image" {
             return;
         }
+        let remove_if_contained = |candidate: &str| {
+            let path = Path::new(candidate);
+            if !crate::core::safe_open::is_path_within_dir(path, image_dir) {
+                return;
+            }
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[Delete] failed to delete {}: {}", candidate, e);
+                }
+            }
+        };
         if let Some(paths_str) = image_paths {
             if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
                 for key in &["original", "thumbnail"] {
                     if let Some(p) = paths[key].as_str() {
-                        if let Err(e) = std::fs::remove_file(p) {
-                            if e.kind() != std::io::ErrorKind::NotFound {
-                                eprintln!("[Delete] failed to delete {}: {}", p, e);
-                            }
-                        }
+                        remove_if_contained(p);
                     }
                 }
             } else {
                 // Legacy single-path format
-                let _ = std::fs::remove_file(paths_str);
+                remove_if_contained(paths_str);
                 let thumb = paths_str.replace(".png", "_thumb.png");
-                let _ = std::fs::remove_file(&thumb);
+                remove_if_contained(&thumb);
             }
         }
     }
@@ -2565,7 +2580,7 @@ impl ClipboardManager {
         drop(repo);
 
         for target in &targets {
-            Self::cleanup_image_files(&target.type_, target.image_paths.as_deref());
+            Self::cleanup_image_files(&self.image_dir, &target.type_, target.image_paths.as_deref());
         }
 
         Ok(targets.len())

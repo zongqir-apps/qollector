@@ -1470,7 +1470,7 @@ impl ClipboardRepository {
             r#"
             UPDATE clipboard_items SET
                 content = ?, original_content = ?, content_hash = ?, metadata = ?,
-                content_updated = 1, updated_at = ?
+                updated_at = ?
             WHERE id = ?
             "#,
         )
@@ -1506,7 +1506,7 @@ impl ClipboardRepository {
         sqlx::query(
             r#"
             UPDATE clipboard_items SET
-                content = ?, original_content = ?, content_updated = 1, updated_at = ?
+                content = ?, original_content = ?, updated_at = ?
             WHERE id = ?
             "#,
         )
@@ -2781,6 +2781,26 @@ mod tests {
             .unwrap();
         assert_eq!(tag_hits.len(), 1);
         assert_eq!(tag_hits[0].id, wildcard_item.id);
+
+        // Regression test: update_input_snapshot & update_duplicate_text_content must execute cleanly
+        // (previously failed with SQLite "no such column: content_updated").
+        repo.update_duplicate_text_content(&wildcard_item.id, "cleaned duplicate content")
+            .await
+            .expect("update_duplicate_text_content should succeed");
+        let after_dup = repo.find_by_id(&wildcard_item.id).await.unwrap().unwrap();
+        assert_eq!(after_dup.content.as_deref(), Some("cleaned duplicate content"));
+
+        repo.update_input_snapshot(
+            &wildcard_item.id,
+            "final IME text",
+            &ClipboardItem::calculate_text_hash("final IME text"),
+            &serde_json::to_string(&test_metadata("WeChat.exe")).unwrap(),
+            chrono::Utc::now().timestamp(),
+        )
+        .await
+        .expect("update_input_snapshot should succeed");
+        let after_ime = repo.find_by_id(&wildcard_item.id).await.unwrap().unwrap();
+        assert_eq!(after_ime.content.as_deref(), Some("final IME text"));
 
         // Clean shutdown checkpoints WAL and closes pool
         repo.close().await;

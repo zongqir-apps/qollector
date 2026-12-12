@@ -34,38 +34,12 @@ fn is_windows_shortcut(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".lnk")
 }
 
-#[cfg(target_os = "windows")]
 fn resolve_shortcut_target(path: &str) -> Option<String> {
     if !is_windows_shortcut(path) {
         return None;
     }
-
-    let escaped = path.replace('"', "`\"");
-    let script = format!(
-        "$p=\"{}\"; if (Test-Path $p) {{ $s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); if ($s.TargetPath) {{ Write-Output $s.TargetPath }} }}",
-        escaped
-    );
-
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let target = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if target.is_empty() {
-        None
-    } else {
-        Some(target)
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn resolve_shortcut_target(_path: &str) -> Option<String> {
-    None
+    crate::core::safe_open::resolve_windows_shortcut_target(std::path::Path::new(path))
+        .map(|p| p.to_string_lossy().to_string())
 }
 
 fn calculate_sha256(input: &str) -> String {
@@ -122,22 +96,27 @@ pub async fn add_clipboard_item_manual(
             };
 
             let content_paths = paths.join("\n");
-            let mut shortcut_targets: Vec<Value> = Vec::new();
-            let mut resolved_targets: Vec<String> = Vec::with_capacity(paths.len());
-
-            for path in &paths {
-                if is_windows_shortcut(path) {
-                    if let Some(target) = resolve_shortcut_target(path) {
-                        shortcut_targets.push(json!({
-                            "original": path,
-                            "target": target,
-                        }));
-                        resolved_targets.push(target);
-                        continue;
+            let paths_for_shortcuts = paths.clone();
+            let (shortcut_targets, resolved_targets) = tokio::task::spawn_blocking(move || {
+                let mut shortcut_targets: Vec<Value> = Vec::new();
+                let mut resolved_targets: Vec<String> = Vec::with_capacity(paths_for_shortcuts.len());
+                for path in &paths_for_shortcuts {
+                    if is_windows_shortcut(path) {
+                        if let Some(target) = resolve_shortcut_target(path) {
+                            shortcut_targets.push(json!({
+                                "original": path,
+                                "target": target,
+                            }));
+                            resolved_targets.push(target);
+                            continue;
+                        }
                     }
+                    resolved_targets.push(path.clone());
                 }
-                resolved_targets.push(path.clone());
-            }
+                (shortcut_targets, resolved_targets)
+            })
+            .await
+            .map_err(|e| format!("快捷方式解析失败: {}", e))?;
             let mut item = ClipboardItem::new_text(summary, metadata.clone());
             item.type_ = "file".to_string();
             item.content = Some(content_paths.clone());
@@ -158,6 +137,9 @@ pub async fn add_clipboard_item_manual(
                 .decode(&content)
                 .map_err(|e| format!("Base64 解码失败: {}", e))?;
 
+            let img = image::load_from_memory(&image_data)
+                .map_err(|e| format!("无效的图片数据: {}", e))?;
+
             let image_dir = app_dir.join("images");
             std::fs::create_dir_all(&image_dir).map_err(|e| format!("创建图片目录失败: {}", e))?;
 
@@ -165,22 +147,19 @@ pub async fn add_clipboard_item_manual(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| format!("获取时间戳失败: {}", e))?
                 .as_millis();
-            let filename = format!("{}.png", timestamp);
-            let thumb_filename = format!("{}_thumb.png", timestamp);
+            let unique_suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+            let filename = format!("{}_{}.png", timestamp, unique_suffix);
+            let thumb_filename = format!("{}_{}_thumb.png", timestamp, unique_suffix);
 
             let image_path = image_dir.join(&filename);
             let thumb_path = image_dir.join(&thumb_filename);
 
             std::fs::write(&image_path, &image_data).map_err(|e| format!("保存图片失败: {}", e))?;
 
-            if let Ok(img) = image::load_from_memory(&image_data) {
-                let thumbnail = crate::core::thumbnail::generate_thumbnail(&img, 300);
-                thumbnail
-                    .save(&thumb_path)
-                    .map_err(|e| format!("保存缩略图失败: {}", e))?;
-            } else {
-                std::fs::copy(&image_path, &thumb_path)
-                    .map_err(|e| format!("复制图片失败: {}", e))?;
+            let thumbnail = crate::core::thumbnail::generate_thumbnail(&img, 300);
+            if let Err(e) = thumbnail.save(&thumb_path) {
+                let _ = std::fs::remove_file(&image_path);
+                return Err(format!("保存缩略图失败: {}", e));
             }
             let image_paths_json = json!({
                 "original": image_path.to_string_lossy().to_string(),
@@ -192,10 +171,7 @@ pub async fn add_clipboard_item_manual(
                 ClipboardItem::new_text(format!("[Image: {}]", filename), metadata.clone());
             item.type_ = "image".to_string();
             item.image_paths = Some(image_paths_json);
-
-            if dedupe_by_hash.unwrap_or(false) {
-                item.content_hash = ClipboardItem::calculate_image_hash(&image_data);
-            }
+            item.content_hash = ClipboardItem::calculate_image_hash(&image_data);
 
             item
         }
@@ -209,19 +185,44 @@ pub async fn add_clipboard_item_manual(
     }
 
     if dedupe_by_hash.unwrap_or(false) {
-        let effective_id = manager
-            .insert_item_dedup_touch(&item)
-            .await
-            .map_err(|e| format!("save failed: {}", e))?;
-        return Ok(effective_id);
+        let save_res = manager.insert_item_dedup_touch(&item).await;
+        match save_res {
+            Ok(effective_id) => {
+                if effective_id != item.id && item.type_ == "image" {
+                    cleanup_written_image_json(item.image_paths.as_deref());
+                }
+                return Ok(effective_id);
+            }
+            Err(e) => {
+                if item.type_ == "image" {
+                    cleanup_written_image_json(item.image_paths.as_deref());
+                }
+                return Err(format!("save failed: {}", e));
+            }
+        }
     }
 
-    manager
-        .insert_item(&item)
-        .await
-        .map_err(|e| format!("保存失败: {}", e))?;
+    if let Err(e) = manager.insert_item(&item).await {
+        if item.type_ == "image" {
+            cleanup_written_image_json(item.image_paths.as_deref());
+        }
+        return Err(format!("保存失败: {}", e));
+    }
 
     Ok(item.id)
+}
+
+fn cleanup_written_image_json(image_paths: Option<&str>) {
+    let Some(raw) = image_paths else {
+        return;
+    };
+    if let Ok(val) = serde_json::from_str::<Value>(raw) {
+        for key in ["original", "thumbnail"] {
+            if let Some(p) = val[key].as_str() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -231,6 +232,9 @@ pub async fn add_image_file(
     file_path: String,
     dedupe_by_hash: Option<bool>,
 ) -> Result<String, String> {
+    if crate::core::safe_open::is_unc_or_network_path(&file_path) {
+        return Err("不允许直接导入远程 UNC 路径图片".to_string());
+    }
     let app_dir = app
         .path()
         .app_data_dir()
@@ -242,55 +246,79 @@ pub async fn add_image_file(
         is_self: false,
     };
 
-    let image_data = std::fs::read(&file_path).map_err(|e| format!("读取图片文件失败: {}", e))?;
-
     let image_dir = app_dir.join("images");
-    std::fs::create_dir_all(&image_dir).map_err(|e| format!("创建图片目录失败: {}", e))?;
+    let path_for_read = file_path.clone();
+    let image_dir_for_write = image_dir.clone();
 
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| format!("获取时间戳失败: {}", e))?
-        .as_millis();
-    let filename = format!("{}.png", timestamp);
-    let thumb_filename = format!("{}_thumb.png", timestamp);
+    let (filename, image_paths_json, image_hash) = tokio::task::spawn_blocking(move || -> Result<(String, String, String), String> {
+        let meta = std::fs::metadata(&path_for_read)
+            .map_err(|e| format!("读取图片文件失败: {}", e))?;
+        if meta.len() > 50 * 1024 * 1024 {
+            return Err("图片文件超过 50MB 限制".to_string());
+        }
+        let image_data = std::fs::read(&path_for_read)
+            .map_err(|e| format!("读取图片文件失败: {}", e))?;
+        let img = image::load_from_memory(&image_data)
+            .map_err(|e| format!("文件不是有效的图片格式: {}", e))?;
 
-    let image_path = image_dir.join(&filename);
-    let thumb_path = image_dir.join(&thumb_filename);
+        std::fs::create_dir_all(&image_dir_for_write)
+            .map_err(|e| format!("创建图片目录失败: {}", e))?;
 
-    std::fs::write(&image_path, &image_data).map_err(|e| format!("保存图片失败: {}", e))?;
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("获取时间戳失败: {}", e))?
+            .as_millis();
+        let unique_suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let filename = format!("{}_{}.png", timestamp, unique_suffix);
+        let thumb_filename = format!("{}_{}_thumb.png", timestamp, unique_suffix);
 
-    if let Ok(img) = image::load_from_memory(&image_data) {
+        let image_path = image_dir_for_write.join(&filename);
+        let thumb_path = image_dir_for_write.join(&thumb_filename);
+
+        std::fs::write(&image_path, &image_data)
+            .map_err(|e| format!("保存图片失败: {}", e))?;
+
         let thumbnail = img.thumbnail(300, 300);
-        thumbnail
-            .save(&thumb_path)
-            .map_err(|e| format!("保存缩略图失败: {}", e))?;
-    } else {
-        std::fs::copy(&image_path, &thumb_path).map_err(|e| format!("复制图片失败: {}", e))?;
-    }
+        if let Err(e) = thumbnail.save(&thumb_path) {
+            let _ = std::fs::remove_file(&image_path);
+            return Err(format!("保存缩略图失败: {}", e));
+        }
 
-    let image_paths_json = json!({
-        "original": image_path.to_string_lossy().to_string(),
-        "thumbnail": thumb_path.to_string_lossy().to_string(),
+        let image_paths_json = json!({
+            "original": image_path.to_string_lossy().to_string(),
+            "thumbnail": thumb_path.to_string_lossy().to_string(),
+        })
+        .to_string();
+        let image_hash = ClipboardItem::calculate_image_hash(&image_data);
+        Ok((filename, image_paths_json, image_hash))
     })
-    .to_string();
+    .await
+    .map_err(|e| format!("处理图片失败: {}", e))??;
 
     let mut item = ClipboardItem::new_text(format!("[Image: {}]", filename), metadata);
     item.type_ = "image".to_string();
     item.image_paths = Some(image_paths_json);
+    item.content_hash = image_hash;
 
     if dedupe_by_hash.unwrap_or(false) {
-        item.content_hash = ClipboardItem::calculate_image_hash(&image_data);
-        let effective_id = manager
-            .insert_item_dedup_touch(&item)
-            .await
-            .map_err(|e| format!("save failed: {}", e))?;
-        return Ok(effective_id);
+        match manager.insert_item_dedup_touch(&item).await {
+            Ok(effective_id) => {
+                if effective_id != item.id {
+                    cleanup_written_image_json(item.image_paths.as_deref());
+                }
+                return Ok(effective_id);
+            }
+            Err(e) => {
+                cleanup_written_image_json(item.image_paths.as_deref());
+                return Err(format!("save failed: {}", e));
+            }
+        }
     }
 
-    manager
-        .insert_item(&item)
-        .await
-        .map_err(|e| format!("保存失败: {}", e))?;
+    if let Err(e) = manager.insert_item(&item).await {
+        cleanup_written_image_json(item.image_paths.as_deref());
+        return Err(format!("保存失败: {}", e));
+    }
 
     Ok(item.id)
 }

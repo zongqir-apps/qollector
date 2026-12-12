@@ -45,7 +45,7 @@
     "updater": {
       "endpoints": [
         "https://dl.zongqir.com/latest.json",
-        "https://github.com/zongqir/qollector/releases/latest/download/latest.json"
+        "https://github.com/zongqir-apps/qollector/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYzMzA3QkI5ODI2RDIxNEEKUldSS0lXMkN1WHN3ODBZSEdpMzRRczdyYTgxSWkzWjlOak9EV0FBd2ZsZjBKVUk2SjMzOUV0RkwK"
     }
@@ -69,11 +69,12 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: blob: https: http:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* http://localhost:* https://*;",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost asset: http://asset.localhost https://asset.localhost http://127.0.0.1:* http://localhost:* https://*;",
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "**"
+          "$APPDATA/images/**",
+          "$APPDATA/**"
         ]
       },
       "capabilities": [
@@ -111,6 +112,7 @@
             "core:app:default",
             "core:tray:default",
             "core:menu:default",
+            "process:allow-restart",
             "updater:default"
           ]
         }

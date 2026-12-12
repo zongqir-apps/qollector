@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowLeft, Inbox, Star, Sparkles, Search, StickyNote,
-  ExternalLink, Check, FileText, Copy, Download, Trash2, FolderOpen, Braces, Share2, Edit2, Clock3, Palette, Bot, Lock, MoreHorizontal, Maximize2, Languages, Mail, RefreshCw, ScanText, X
+  ExternalLink, Check, FileText, Copy, Download, Trash2, FolderOpen, Braces, Share2, Edit2, Clock3, Palette, Bot, MoreHorizontal, Maximize2, Languages, Mail, RefreshCw, ScanText, X
 } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 import { buildItemDerivations } from '../../store/modules/itemsIndex';
@@ -42,57 +42,10 @@ import { isLikelyMarkdown } from '../../utils/markdownRenderer';
 const CodeBlock = lazy(() => import('../CodeBlock/CodeBlock'));
 
 function PreviewPanel() {
-  const { t, i18n } = useTranslation();
-  const [isEditingContent, setIsEditingContent] = useState(false);
-  const [editContent, setEditContent] = useState('');
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [isToolbarCompact, setIsToolbarCompact] = useState(false);
-  const [showSecondaryTools, setShowSecondaryTools] = useState(false);
-  const [panelMetrics, setPanelMetrics] = useState({ width: 0, height: 0 });
-  const [openFeedback, setOpenFeedback] = useState(null); // 'open' | 'reveal'
-  const [lightboxSrc, setLightboxSrc] = useState(null);
-  const [previewToast, setPreviewToast] = useState('');
-  const [copiedToolbarAction, setCopiedToolbarAction] = useState(null);
-  const [showDecodedView, setShowDecodedView] = useState(false);
-  const [showMarkdownRaw, setShowMarkdownRaw] = useState(false);
-  const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
-  const [showAIAssistant, setShowAIAssistant] = useState(false);
-  const [debouncedTagSuggestionQuery, setDebouncedTagSuggestionQuery] = useState('');
-  const [backendUserTags, setBackendUserTags] = useState([]);
-  const toolbarRef = useRef(null);
-  const toolbarCopyTimerRef = useRef(null);
-  const previewToastTimerRef = useRef(null);
-  const panelRef = useRef(null);
-  const contentSelectableRef = useRef(null);
-
+  const { t } = useTranslation();
   const previewItem = useAppStore(s => s.previewItem);
-  const switchToWorkbench = useAppStore(s => s.switchToWorkbench);
   const backFromPreview = useAppStore(s => s.backFromPreview);
-  const toggleFavorite = useAppStore(s => s.toggleFavorite);
-  const generateAITags = useAppStore(s => s.generateAITags);
-  const handleOCR = useAppStore(s => s.handleOCR);
-  const handleOpenItem = useAppStore(s => s.handleOpenItem);
-  const handleOpenUrl = useAppStore(s => s.handleOpenUrl);
-  const handleRevealInFolder = useAppStore(s => s.handleRevealInFolder);
-  const handleSaveImageAs = useAppStore(s => s.handleSaveImageAs);
-  const handleCopy = useAppStore(s => s.handleCopy);
-  const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
-  const deleteItem = useAppStore(s => s.deleteItem);
-  const copiedItemId = useAppStore(s => s.copiedItemId);
-  const copyFeedbackSource = useAppStore(s => s.copyFeedbackSource);
-  const generatingAI = useAppStore(s => s.generatingAI);
-  const aiEnabled = useAppStore(s => s.aiEnabled);
-  const ocrProcessing = useAppStore(s => s.ocrProcessing);
-  const ocrEnabled = useAppStore(s => s.ocrEnabled);
-  const isProUser = useAppStore(s => s.isProUser);
-  const itemsRevision = useAppStore(s => s.itemsRevision);
-  const openShareModal = useAppStore(s => s.openShareModal);
-  const historyTagShortcutEnabled = useAppStore(s => s.historyTagShortcutEnabled);
-  const selectedItemIds = useAppStore(s => s.selectedItemIds);
-  const emailRelayConfig = useAppStore(s => s.emailRelayConfig);
-  const textChunkSplitterEnabled = useAppStore(s => s.textChunkSplitterEnabled);
-  const emailRelayEnabled = useAppStore(s => s.emailRelayEnabled);
-  const [isSendingEmail, setIsSendingEmail] = useState(false);
+  const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
   const previewItemId = previewItem?.id ?? null;
   const livePreviewItem = useAppStore(useCallback(
     (state) => {
@@ -101,25 +54,6 @@ function PreviewPanel() {
     },
     [previewItemId],
   ));
-
-  // 澶囨敞鐩稿叧
-  const editingNoteId = useAppStore(s => s.editingNoteId);
-  const editNote = useAppStore(s => s.editNote);
-  const setEditNote = useAppStore(s => s.setEditNote);
-  const startEditNote = useAppStore(s => s.startEditNote);
-  const saveNote = useAppStore(s => s.saveNote);
-  const cancelNoteEdit = useAppStore(s => s.cancelNoteEdit);
-
-  // 鏍囩鐩稿叧
-  const selectedTags = useAppStore(s => s.selectedTags);
-  const addingTagItemId = useAppStore(s => s.addingTagItemId);
-  const newTagInput = useAppStore(s => s.newTagInput);
-  const setNewTagInput = useAppStore(s => s.setNewTagInput);
-  const startAddTag = useAppStore(s => s.startAddTag);
-  const cancelAddTag = useAppStore(s => s.cancelAddTag);
-  const addTagToItem = useAppStore(s => s.addTagToItem);
-  const handleTagClick = useAppStore(s => s.handleTagClick);
-  const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
 
   const handleEmptyBack = useCallback(() => {
     backFromPreview();
@@ -155,7 +89,7 @@ function PreviewPanel() {
 
   if (!item) {
     return (
-      <div className="preview-panel preview-panel--empty" ref={panelRef}>
+      <div className="preview-panel preview-panel--empty">
         <div className="preview-empty-state">
           <Inbox size={42} strokeWidth={1.4} className="preview-empty-icon" />
           <div className="preview-empty-title">
@@ -177,11 +111,83 @@ function PreviewPanel() {
     );
   }
 
+  return <PreviewPanelContent item={item} />;
+}
+
+function PreviewPanelContent({ item }) {
+  const { t, i18n } = useTranslation();
+  const [isEditingContent, setIsEditingContent] = useState(false);
+  const [editContent, setEditContent] = useState('');
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isToolbarCompact, setIsToolbarCompact] = useState(false);
+  const [showSecondaryTools, setShowSecondaryTools] = useState(false);
+  const [panelMetrics, setPanelMetrics] = useState({ width: 0, height: 0 });
+  const [openFeedback, setOpenFeedback] = useState(null); // 'open' | 'reveal'
+  const [lightboxSrc, setLightboxSrc] = useState(null);
+  const [previewToast, setPreviewToast] = useState('');
+  const [copiedToolbarAction, setCopiedToolbarAction] = useState(null);
+  const [showDecodedView, setShowDecodedView] = useState(false);
+  const [showMarkdownRaw, setShowMarkdownRaw] = useState(false);
+  const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
+  const [showAIAssistant, setShowAIAssistant] = useState(false);
+  const [debouncedTagSuggestionQuery, setDebouncedTagSuggestionQuery] = useState('');
+  const [backendUserTags, setBackendUserTags] = useState([]);
+  const toolbarRef = useRef(null);
+  const toolbarCopyTimerRef = useRef(null);
+  const previewToastTimerRef = useRef(null);
+  const panelRef = useRef(null);
+  const contentSelectableRef = useRef(null);
+
+  const switchToWorkbench = useAppStore(s => s.switchToWorkbench);
+  const backFromPreview = useAppStore(s => s.backFromPreview);
+  const toggleFavorite = useAppStore(s => s.toggleFavorite);
+  const generateAITags = useAppStore(s => s.generateAITags);
+  const handleOCR = useAppStore(s => s.handleOCR);
+  const handleOpenItem = useAppStore(s => s.handleOpenItem);
+  const handleOpenUrl = useAppStore(s => s.handleOpenUrl);
+  const handleRevealInFolder = useAppStore(s => s.handleRevealInFolder);
+  const handleSaveImageAs = useAppStore(s => s.handleSaveImageAs);
+  const handleCopy = useAppStore(s => s.handleCopy);
+  const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
+  const deleteItem = useAppStore(s => s.deleteItem);
+  const copiedItemId = useAppStore(s => s.copiedItemId);
+  const copyFeedbackSource = useAppStore(s => s.copyFeedbackSource);
+  const generatingAI = useAppStore(s => s.generatingAI);
+  const aiEnabled = useAppStore(s => s.aiEnabled);
+  const ocrProcessing = useAppStore(s => s.ocrProcessing);
+  const ocrEnabled = useAppStore(s => s.ocrEnabled);
+  const itemsRevision = useAppStore(s => s.itemsRevision);
+  const openShareModal = useAppStore(s => s.openShareModal);
+  const historyTagShortcutEnabled = useAppStore(s => s.historyTagShortcutEnabled);
+  const selectedItemIds = useAppStore(s => s.selectedItemIds);
+  const emailRelayConfig = useAppStore(s => s.emailRelayConfig);
+  const textChunkSplitterEnabled = useAppStore(s => s.textChunkSplitterEnabled);
+  const emailRelayEnabled = useAppStore(s => s.emailRelayEnabled);
+  const [isSendingEmail, setIsSendingEmail] = useState(false);
+
+  // 备注相关
+  const editingNoteId = useAppStore(s => s.editingNoteId);
+  const editNote = useAppStore(s => s.editNote);
+  const setEditNote = useAppStore(s => s.setEditNote);
+  const startEditNote = useAppStore(s => s.startEditNote);
+  const saveNote = useAppStore(s => s.saveNote);
+  const cancelNoteEdit = useAppStore(s => s.cancelNoteEdit);
+
+  // 标签相关
+  const selectedTags = useAppStore(s => s.selectedTags);
+  const addingTagItemId = useAppStore(s => s.addingTagItemId);
+  const newTagInput = useAppStore(s => s.newTagInput);
+  const setNewTagInput = useAppStore(s => s.setNewTagInput);
+  const startAddTag = useAppStore(s => s.startAddTag);
+  const cancelAddTag = useAppStore(s => s.cancelAddTag);
+  const addTagToItem = useAppStore(s => s.addTagToItem);
+  const handleTagClick = useAppStore(s => s.handleTagClick);
+  const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
+
   const isCopied = copiedItemId === item.id && copyFeedbackSource === 'preview';
   const tags = getTags(item.tags);
   const hasAITags = tags.some(tag => tag.startsWith('AI:'));
   const shouldShowAIButton = aiEnabled && item.type_ === 'text' && item.content && !hasAITags;
-  const aiLocked = shouldShowAIButton && !isProUser;
   const shouldShowOCRButton = Boolean(item.type_ === 'image' && !item.ocr_text);
   const textOpenableUrls = useMemo(() => {
     if (item.type_ !== 'text') return [];
@@ -1447,12 +1453,11 @@ function PreviewPanel() {
               )}
               {shouldShowAIButton && (
                 <button
-                  className={`preview-tool-btn ${aiLocked ? 'locked' : ''}`}
-                  onClick={() => aiLocked ? useAppStore.getState().setShowSettings(true, 'license') : generateAITags(item)}
-                  disabled={!aiLocked && generatingAI === item.id}
-                  title={aiLocked ? t('license.proFeature') : undefined}
+                  className="preview-tool-btn"
+                  onClick={() => generateAITags(item)}
+                  disabled={generatingAI === item.id}
                 >
-                  {aiLocked ? <Lock size={14} /> : <Sparkles size={14} />}
+                  <Sparkles size={14} />
                   <span>{generatingAI === item.id ? t('item.generating') : t('item.aiTag')}</span>
                 </button>
               )}

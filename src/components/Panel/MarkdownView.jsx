@@ -15,15 +15,25 @@ function MarkdownView({
 
   const handleContainerClick = useCallback((event) => {
     const link = event.target.closest('a');
-    if (link && link.href) {
-      event.preventDefault();
-      event.stopPropagation();
-      const href = link.getAttribute('href');
-      if (href) {
-        invoke('open_file_path', { path: href }).catch(() => {
-          window.open(href, '_blank', 'noopener,noreferrer');
-        });
+    if (!link) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rawHref = link.getAttribute('href');
+    if (!rawHref) return;
+
+    // Strictly allow only explicit http/https URLs; never launch local/UNC paths or executables.
+    try {
+      const parsed = new URL(rawHref);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return;
       }
+      invoke('open_url', { url: parsed.toString() }).catch((err) => {
+        console.warn('[MarkdownView] failed to open URL:', err);
+      });
+    } catch {
+      // Ignore relative / non-URL links
     }
   }, []);
 

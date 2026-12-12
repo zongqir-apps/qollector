@@ -291,21 +291,27 @@ function CompactCard({
         }
         return (
           <div className="compact-card-link panel-card-content-link">
-            <img
-              className="compact-link-favicon"
-              src={parsed.favicon}
-              alt=""
-              loading="lazy"
-              onError={(e) => {
-                const img = e.currentTarget;
-                if (img) img.style.display = 'none';
-                const fallback = img?.nextElementSibling;
-                if (fallback && fallback.style) {
-                  fallback.style.display = 'inline';
-                }
-              }}
+            {parsed.favicon ? (
+              <img
+                className="compact-link-favicon"
+                src={parsed.favicon}
+                alt=""
+                loading="lazy"
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (img) img.style.display = 'none';
+                  const fallback = img?.nextElementSibling;
+                  if (fallback && fallback.style) {
+                    fallback.style.display = 'inline';
+                  }
+                }}
+              />
+            ) : null}
+            <Link
+              size={14}
+              className="compact-link-fallback"
+              style={parsed.favicon ? { display: 'none' } : undefined}
             />
-            <Link size={14} className="compact-link-fallback" style={{ display: 'none' }} />
             <div className="compact-link-info">
               <span className="compact-link-title panel-card-link-title">{title || parsed.domain}</span>
               <span className="compact-link-domain panel-card-link-meta">{parsed.domain}</span>

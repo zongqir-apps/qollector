@@ -7,6 +7,47 @@ use std::sync::Arc;
 use tauri::State;
 
 const MAGIC: &[u8; 8] = b"QOLLECT\0";
+const MAX_IMPORT_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_IMPORT_JSON_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_IMPORT_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMPORT_TOTAL_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_IMPORT_ENTRIES: usize = 50_000;
+
+/// Validate that a zip image entry path is strictly `images/<single-normal-filename>` with no
+/// traversal (`..`), nested separators, or drive prefixes (Zip Slip guard).
+fn safe_zip_image_filename(entry_name: &str) -> Option<String> {
+    if !entry_name.starts_with("images/") || entry_name.contains('\\') || entry_name.contains('\0') {
+        return None;
+    }
+    let rel = &entry_name["images/".len()..];
+    if rel.is_empty() || rel.contains('/') || rel == "." || rel == ".." {
+        return None;
+    }
+    let mut comps = std::path::Path::new(rel).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(os_name)), None) => {
+            let name = os_name.to_str()?;
+            if name.is_empty() || name.starts_with('.') {
+                None
+            } else {
+                Some(name.to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn read_bounded_bytes<R: Read>(reader: R, max_bytes: u64, label: &str) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    reader
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取 {} 失败: {}", label, e))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("{} 超出安全体积上限 ({} bytes)", label, max_bytes));
+    }
+    Ok(buf)
+}
 
 #[derive(Serialize, Deserialize)]
 struct ExportData {
@@ -163,15 +204,22 @@ pub async fn export_data(
                 if let Some(ref paths_str) = item.image_paths {
                     if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
                         let original = paths["original"].as_str().unwrap_or("");
-                        if !original.is_empty() {
+                        if !original.is_empty()
+                            && crate::core::safe_open::is_path_within_dir(
+                                std::path::Path::new(original),
+                                manager.image_dir(),
+                            )
+                        {
                             if let Ok(img_data) = std::fs::read(original) {
                                 let filename = std::path::Path::new(original)
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or("unknown.png");
                                 let zip_path = format!("images/{}", filename);
-                                let _ = zip.start_file(&zip_path, options);
-                                let _ = zip.write_all(&img_data);
+                                zip.start_file(&zip_path, options)
+                                    .map_err(|e| format!("创建图片 zip 条目失败: {}", e))?;
+                                zip.write_all(&img_data)
+                                    .map_err(|e| format!("写入图片到 zip 失败: {}", e))?;
 
                                 // 更新路径为相对路径
                                 let mut new_paths = paths.clone();
@@ -179,15 +227,22 @@ pub async fn export_data(
 
                                 // 缩略图也处理
                                 if let Some(thumb) = paths["thumbnail"].as_str() {
-                                    if !thumb.is_empty() {
+                                    if !thumb.is_empty()
+                                        && crate::core::safe_open::is_path_within_dir(
+                                            std::path::Path::new(thumb),
+                                            manager.image_dir(),
+                                        )
+                                    {
                                         if let Ok(thumb_data) = std::fs::read(thumb) {
                                             let thumb_name = std::path::Path::new(thumb)
                                                 .file_name()
                                                 .and_then(|n| n.to_str())
                                                 .unwrap_or("unknown_thumb.png");
                                             let thumb_zip = format!("images/{}", thumb_name);
-                                            let _ = zip.start_file(&thumb_zip, options);
-                                            let _ = zip.write_all(&thumb_data);
+                                            zip.start_file(&thumb_zip, options)
+                                                .map_err(|e| format!("创建缩略图 zip 条目失败: {}", e))?;
+                                            zip.write_all(&thumb_data)
+                                                .map_err(|e| format!("写入缩略图到 zip 失败: {}", e))?;
                                             new_paths["thumbnail"] =
                                                 serde_json::Value::String(thumb_zip);
                                         }
@@ -272,6 +327,11 @@ pub async fn import_data(
             .ok_or_else(|| "CANCELLED".to_string())?
     };
 
+    let file_meta = std::fs::metadata(&file_path)
+        .map_err(|e| format!("读取文件信息失败: {}", e))?;
+    if file_meta.len() > MAX_IMPORT_ARCHIVE_BYTES {
+        return Err("导入文件超过 256MB 安全上限".to_string());
+    }
     let raw_data = std::fs::read(&file_path).map_err(|e| format!("读取文件失败: {}", e))?;
 
     // 检测是否加密
@@ -284,43 +344,54 @@ pub async fn import_data(
         raw_data
     };
 
-    // 解压 zip
+    // 解压 zip（防 Zip Slip & Zip Bomb）
     let cursor = Cursor::new(&zip_data);
     let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("解压失败: {}", e))?;
+    if archive.len() > MAX_IMPORT_ENTRIES {
+        return Err("导入归档条目数量超出安全上限".to_string());
+    }
+
+    let mut total_uncompressed: u64 = 0;
 
     // 读取 data.json
     let export_data: ExportData = {
-        let mut json_file = archive
+        let json_file = archive
             .by_name("data.json")
             .map_err(|_| "zip 中未找到 data.json".to_string())?;
-        let mut json_str = String::new();
-        json_file
-            .read_to_string(&mut json_str)
-            .map_err(|e| format!("读取 data.json 失败: {}", e))?;
+        let json_bytes = read_bounded_bytes(json_file, MAX_IMPORT_JSON_BYTES, "data.json")?;
+        total_uncompressed = total_uncompressed.saturating_add(json_bytes.len() as u64);
+        let json_str =
+            String::from_utf8(json_bytes).map_err(|e| format!("data.json 非有效 UTF-8: {}", e))?;
         serde_json::from_str(&json_str).map_err(|e| format!("解析 data.json 失败: {}", e))?
     };
 
     let image_dir = manager.image_dir().to_path_buf();
-    std::fs::create_dir_all(&image_dir).ok();
+    std::fs::create_dir_all(&image_dir).map_err(|e| format!("创建图片目录失败: {}", e))?;
 
-    // 先提取所有图片文件到 image_dir
-    let mut extracted_images: std::collections::HashMap<String, String> =
+    // 先安全解析并缓存归档内的图片字节（不提前写入，避免跳过重复项造成孤儿文件与路径穿越）
+    let mut archive_images: std::collections::HashMap<String, (String, Vec<u8>)> =
         std::collections::HashMap::new();
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| format!("读取 zip 条目失败: {}", e))?;
         let name = entry.name().to_string();
-        if name.starts_with("images/") && name.len() > 7 {
-            let filename = &name[7..]; // 去掉 "images/" 前缀
-            let dest = image_dir.join(filename);
-            let mut buf = Vec::new();
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("读取图片失败: {}", e))?;
-            std::fs::write(&dest, &buf).map_err(|e| format!("写入图片失败: {}", e))?;
-            extracted_images.insert(name, dest.to_string_lossy().to_string());
+        if !name.starts_with("images/") {
+            continue;
         }
+        // Validate enclosed_name and strict single filename component to block Zip Slip
+        if entry.enclosed_name().is_none() {
+            return Err(format!("归档包含非法路径条目: {}", name));
+        }
+        let Some(safe_name) = safe_zip_image_filename(&name) else {
+            return Err(format!("归档图片路径不合法: {}", name));
+        };
+        let buf = read_bounded_bytes(entry, MAX_IMPORT_IMAGE_BYTES, &safe_name)?;
+        total_uncompressed = total_uncompressed.saturating_add(buf.len() as u64);
+        if total_uncompressed > MAX_IMPORT_TOTAL_UNCOMPRESSED_BYTES {
+            return Err("导入归档解压总大小超出 512MB 安全上限".to_string());
+        }
+        archive_images.insert(name, (safe_name, buf));
     }
 
     let total = export_data.items.len();
@@ -328,30 +399,52 @@ pub async fn import_data(
     let mut skipped = 0usize;
 
     for ei in &export_data.items {
-        // 构建 ClipboardItem
-        let mut image_paths = ei.image_paths.clone();
-
-        // 更新图片路径为新的绝对路径
-        if let Some(ref paths_str) = image_paths {
-            if let Ok(mut paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
-                let mut changed = false;
-                if let Some(orig) = paths["original"].as_str() {
-                    if let Some(new_path) = extracted_images.get(orig) {
-                        paths["original"] = serde_json::Value::String(new_path.clone());
-                        changed = true;
+        // Never persist untrusted external paths from data.json; only resolve images extracted
+        // from this archive into `image_dir` with fresh collision-free filenames.
+        let mut written_files: Vec<std::path::PathBuf> = Vec::new();
+        let image_paths = if ei.type_ == "image" {
+            let mut resolved = serde_json::Map::new();
+            if let Some(ref paths_str) = ei.image_paths {
+                if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
+                    for key in ["original", "thumbnail"] {
+                        if let Some(zip_key) = paths[key].as_str() {
+                            if let Some((safe_name, bytes)) = archive_images.get(zip_key) {
+                                let ext = std::path::Path::new(safe_name)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .filter(|e| {
+                                        matches!(
+                                            e.to_ascii_lowercase().as_str(),
+                                            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                                        )
+                                    })
+                                    .unwrap_or("png");
+                                let dest_name = format!(
+                                    "imp_{}.{}",
+                                    uuid::Uuid::new_v4().simple(),
+                                    ext
+                                );
+                                let dest = image_dir.join(&dest_name);
+                                std::fs::write(&dest, bytes)
+                                    .map_err(|e| format!("写入图片失败: {}", e))?;
+                                written_files.push(dest.clone());
+                                resolved.insert(
+                                    key.to_string(),
+                                    serde_json::Value::String(dest.to_string_lossy().to_string()),
+                                );
+                            }
+                        }
                     }
-                }
-                if let Some(thumb) = paths["thumbnail"].as_str() {
-                    if let Some(new_path) = extracted_images.get(thumb) {
-                        paths["thumbnail"] = serde_json::Value::String(new_path.clone());
-                        changed = true;
-                    }
-                }
-                if changed {
-                    image_paths = Some(paths.to_string());
                 }
             }
-        }
+            if resolved.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Object(resolved).to_string())
+            }
+        } else {
+            None
+        };
 
         let item = ClipboardItem {
             id: uuid::Uuid::new_v4().to_string(), // 生成新 ID 避免冲突
@@ -400,8 +493,16 @@ pub async fn import_data(
                     }
                 }
             }
-            Ok(false) => skipped += 1,
+            Ok(false) => {
+                for f in &written_files {
+                    let _ = std::fs::remove_file(f);
+                }
+                skipped += 1;
+            }
             Err(e) => {
+                for f in &written_files {
+                    let _ = std::fs::remove_file(f);
+                }
                 eprintln!("导入条目失败: {}", e);
                 skipped += 1;
             }
@@ -431,4 +532,22 @@ pub async fn clear_recent_day_data(
         .clear_recent_unprotected_days(1)
         .await
         .map_err(|e| format!("clear recent day data failed: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zip_slip_image_paths() {
+        assert_eq!(
+            safe_zip_image_filename("images/photo.png").as_deref(),
+            Some("photo.png")
+        );
+        assert!(safe_zip_image_filename("images/../../evil.exe").is_none());
+        assert!(safe_zip_image_filename("images/sub/photo.png").is_none());
+        assert!(safe_zip_image_filename("images/..\\evil.exe").is_none());
+        assert!(safe_zip_image_filename("images/.hidden.png").is_none());
+        assert!(safe_zip_image_filename("other/photo.png").is_none());
+    }
 }

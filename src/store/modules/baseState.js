@@ -78,9 +78,8 @@ export const createBaseState = ({
   // ========== 配置 ==========
   aiEnabled: false,
   ocrEnabled: false,
-  licenseStatus: 'Free',
-  isProUser: false,
   themeMode: 'system',
+  lockStatusLoaded: false,
   isLocked: true,
   hasPassword: false,
   workbenchPanelEnabled: true,

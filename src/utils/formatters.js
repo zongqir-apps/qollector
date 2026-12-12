@@ -116,17 +116,16 @@ export const parseUrl = (url) => {
     const u = new URL(url.trim());
     const domain = u.hostname.replace(/^www\./, '');
     const path = u.pathname === '/' ? '' : u.pathname;
-    const favicon = `https://www.google.com/s2/favicons?domain=${domain}&sz=32`;
-    return { domain, path, favicon };
+    // Do not leak copied/internal hostnames to third-party Google favicon servers.
+    return { domain, path, favicon: null };
   } catch {
     return null;
   }
 };
 
-const OPENABLE_SCHEMES = new Set(['http:', 'https:', 'ftp:', 'ftps:', 'ws:', 'wss:']);
+const OPENABLE_SCHEMES = new Set(['http:', 'https:']);
 const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[\\/]/;
-const WINDOWS_UNC_PATH_RE = /^\\\\[^\\/\s]+[\\/][^\\/\s]+/;
-const POSIX_ABSOLUTE_PATH_RE = /^\//;
+const POSIX_ABSOLUTE_PATH_RE = /^\/(?!\/)/;
 
 const normalizePathCandidate = (line) => {
   if (typeof line !== 'string') return '';
@@ -143,7 +142,6 @@ const normalizePathCandidate = (line) => {
 
 const isLikelyAbsolutePath = (candidate) => (
   WINDOWS_DRIVE_PATH_RE.test(candidate) ||
-  WINDOWS_UNC_PATH_RE.test(candidate) ||
   POSIX_ABSOLUTE_PATH_RE.test(candidate)
 );
 

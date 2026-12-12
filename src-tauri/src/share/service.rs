@@ -8,37 +8,10 @@ use crate::share::ShareError;
 
 const LOCAL_QR_TEXT_LIMIT: usize = 450;
 
-/// Resolve a .lnk shortcut to its target path on Windows.
+/// Resolve a .lnk shortcut to its target path natively on Windows (without PowerShell).
 /// Returns None if not a .lnk or resolution fails.
-#[cfg(target_os = "windows")]
 fn resolve_lnk_target(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    let ext = path.extension().and_then(|e| e.to_str())?;
-    if !ext.eq_ignore_ascii_case("lnk") {
-        return None;
-    }
-    let escaped = path.to_string_lossy().replace('"', "`\"");
-    let script = format!(
-        "$p=\"{}\"; if (Test-Path $p) {{ $s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); if ($s.TargetPath) {{ Write-Output $s.TargetPath }} }}",
-        escaped
-    );
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let target = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if target.is_empty() {
-        None
-    } else {
-        Some(std::path::PathBuf::from(target))
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn resolve_lnk_target(_path: &std::path::Path) -> Option<std::path::PathBuf> {
-    None
+    crate::core::safe_open::resolve_windows_shortcut_target(path)
 }
 
 fn should_use_local_qr_for_text(text: &str) -> bool {

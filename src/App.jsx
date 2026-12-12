@@ -213,14 +213,27 @@ const persistLastAllSplitWidth = (width) => {
 };
 
 function AppLockGate({ children }) {
+  const lockStatusLoaded = useAppStore((s) => s.lockStatusLoaded);
   const isLocked = useAppStore((s) => s.isLocked);
   const hasPassword = useAppStore((s) => s.hasPassword);
   const setIsLocked = useAppStore((s) => s.setIsLocked);
+  const loadItems = useAppStore((s) => s.loadItems);
+  const loadConfigs = useAppStore((s) => s.loadConfigs);
+
+  if (!lockStatusLoaded) {
+    return null;
+  }
 
   if (isLocked && hasPassword) {
     return (
       <Suspense fallback={null}>
-        <LockScreen onUnlock={() => setIsLocked(false)} />
+        <LockScreen
+          onUnlock={() => {
+            setIsLocked(false);
+            loadConfigs({ applyStartupView: true }).catch(() => {});
+            loadItems();
+          }}
+        />
       </Suspense>
     );
   }
@@ -417,8 +430,13 @@ function App() {
   useEffect(() => {
     console.log('[Perf:App] Init useEffect START at', performance.now().toFixed(1), 'ms');
 
-    console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
-    loadItems();
+    console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
+    loadConfigs({ applyStartupView: true }).then((result) => {
+      if (!result?.locked) {
+        console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
+        loadItems();
+      }
+    });
     let prewarmTimer = null;
     let idleHandle = null;
     const warmup = () => {
@@ -429,9 +447,6 @@ function App() {
     } else {
       prewarmTimer = window.setTimeout(warmup, 250);
     }
-
-    console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
-    loadConfigs({ applyStartupView: true });
 
     console.log('[Perf:App] Setting up event listeners at', performance.now().toFixed(1), 'ms');
     const unlistenClipboardPromise = listen('clipboard-changed', async () => {

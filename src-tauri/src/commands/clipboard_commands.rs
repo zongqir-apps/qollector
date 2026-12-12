@@ -3,9 +3,9 @@ use crate::core::models::{ClipboardItem, SearchFilters, Workbench};
 #[cfg(target_os = "windows")]
 use crate::window_lifecycle::{hide_main_window, MAIN_WINDOW_LABEL};
 use serde::Serialize;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(target_os = "windows")]
 use tauri::Manager;
 use tauri::State;
 
@@ -247,30 +247,31 @@ pub async fn open_item(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Item not found".to_string())?;
 
-    let target = match item.type_.as_str() {
-        "link" => parse_openable_link(
-            item.content
+    match item.type_.as_str() {
+        "link" => {
+            let raw = item
+                .content
                 .as_deref()
-                .ok_or_else(|| "Link content is empty".to_string())?,
-        )?,
-        "file" => first_file_target(
-            item.content
-                .as_deref()
-                .ok_or_else(|| "File path is empty".to_string())?,
-        )?,
+                .ok_or_else(|| "Link content is empty".to_string())?;
+            crate::core::safe_open::open_http_url(raw)?;
+        }
+        "file" => {
+            let target = first_file_target(
+                item.content
+                    .as_deref()
+                    .ok_or_else(|| "File path is empty".to_string())?,
+            )?;
+            crate::core::safe_open::open_local_file_safely(&target)?;
+        }
         _ => return Err("Only link and file types can be opened".to_string()),
     };
-
-    open_with_system(&target)?;
 
     Ok(())
 }
 
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), String> {
-    let target = parse_openable_link(&url)?;
-    open_with_system(&target)?;
-    Ok(())
+    crate::core::safe_open::open_http_url(&url)
 }
 
 #[tauri::command]
@@ -529,17 +530,6 @@ fn first_file_target(content: &str) -> Result<String, String> {
         .find(|line| !line.is_empty())
         .map(ToString::to_string)
         .ok_or_else(|| "File path is empty".to_string())
-}
-
-fn parse_openable_link(content: &str) -> Result<String, String> {
-    let trimmed = content.trim();
-    let parsed = url::Url::parse(trimmed).map_err(|_| "Invalid link URL".to_string())?;
-    let scheme = parsed.scheme();
-    let supported = matches!(scheme, "http" | "https" | "ftp" | "ftps" | "ws" | "wss");
-    if !supported {
-        return Err("Unsupported link scheme".to_string());
-    }
-    Ok(trimmed.to_string())
 }
 
 fn image_source_path(item: &ClipboardItem) -> Result<String, String> {
@@ -809,119 +799,138 @@ const MAX_TEXT_READ: u64 = 5 * 1024 * 1024; // 5MB
 const TEXT_PREVIEW_BYTES: usize = 10240; // 10KB
 
 #[tauri::command]
-pub async fn preview_file(file_path: String) -> Result<FilePreviewData, String> {
-    let path = Path::new(&file_path);
+pub async fn preview_file(
+    app: tauri::AppHandle,
+    file_path: String,
+) -> Result<FilePreviewData, String> {
+    let trimmed = file_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("File path is empty".to_string());
+    }
+    if crate::core::safe_open::is_unc_or_network_path(&trimmed) {
+        return Err("Previewing remote UNC/network paths is blocked for security".to_string());
+    }
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_string();
-
-    let metadata = std::fs::metadata(path).map_err(|e| format!("Cannot read file: {}", e))?;
-    let file_size = metadata.len();
-    let is_directory = metadata.is_dir();
-
-    let (preview_type, text_content, text_truncated, directory_items) = if is_directory {
-        let mut items = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let path_str = entry.path().to_string_lossy().to_string();
-                    let is_dir = meta.is_dir();
-                    let size = meta.len();
-                    let extension = entry
-                        .path()
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_string();
-
-                    items.push(DirectoryItem {
-                        name,
-                        path: path_str,
-                        is_directory: is_dir,
-                        size,
-                        extension,
-                    });
-                }
-            }
-            items.sort_by(|a, b| match (a.is_directory, b.is_directory) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            });
+    let path_for_io = trimmed.clone();
+    let (data, allow_asset_path) = tokio::task::spawn_blocking(move || -> Result<(FilePreviewData, Option<std::path::PathBuf>), String> {
+        let path = Path::new(&path_for_io);
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|e| format!("Cannot read file: {}", e))?;
+        let canonical_str = canonical.to_string_lossy();
+        if canonical_str.starts_with("\\\\?\\UNC\\") {
+            return Err("Previewing remote UNC/network paths is blocked for security".to_string());
         }
-        ("directory".to_string(), None, false, Some(items))
-    } else {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let preview_type = classify_extension(ext).to_string();
 
-        let (text_content, text_truncated) = if preview_type == "text" && file_size <= MAX_TEXT_READ
-        {
-            match std::fs::read(path) {
-                Ok(bytes) => {
-                    let truncated = bytes.len() > TEXT_PREVIEW_BYTES;
-                    let slice = if truncated {
-                        &bytes[..TEXT_PREVIEW_BYTES]
-                    } else {
-                        &bytes[..]
-                    };
-                    let text = String::from_utf8_lossy(slice).to_string();
-                    (Some(text), truncated)
+        let file_name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+
+        let metadata = std::fs::metadata(&canonical)
+            .map_err(|e| format!("Cannot read file: {}", e))?;
+        let file_size = metadata.len();
+        let is_directory = metadata.is_dir();
+
+        let mut asset_path_to_allow: Option<std::path::PathBuf> = None;
+
+        let (preview_type, text_content, text_truncated, directory_items) = if is_directory {
+            let mut items = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&canonical) {
+                for entry in entries.flatten().take(500) {
+                    if let Ok(meta) = entry.metadata() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let path_str = entry.path().to_string_lossy().to_string();
+                        let is_dir = meta.is_dir();
+                        let size = meta.len();
+                        let extension = entry
+                            .path()
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_string();
+
+                        items.push(DirectoryItem {
+                            name,
+                            path: path_str,
+                            is_directory: is_dir,
+                            size,
+                            extension,
+                        });
+                    }
                 }
-                Err(_) => (None, false),
+                items.sort_by(|a, b| match (a.is_directory, b.is_directory) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                });
             }
+            ("directory".to_string(), None, false, Some(items))
         } else {
-            (None, false)
+            let ext = canonical.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let preview_type = classify_extension(ext).to_string();
+            if matches!(preview_type.as_str(), "image" | "audio" | "video" | "pdf") {
+                asset_path_to_allow = Some(canonical.clone());
+            }
+
+            let (text_content, text_truncated) =
+                if preview_type == "text" && file_size <= MAX_TEXT_READ {
+                    match std::fs::File::open(&canonical) {
+                        Ok(file) => {
+                            let mut buf = Vec::with_capacity(TEXT_PREVIEW_BYTES + 1);
+                            match file.take((TEXT_PREVIEW_BYTES + 1) as u64).read_to_end(&mut buf) {
+                                Ok(_) => {
+                                    let truncated = buf.len() > TEXT_PREVIEW_BYTES;
+                                    let slice = if truncated {
+                                        &buf[..TEXT_PREVIEW_BYTES]
+                                    } else {
+                                        &buf[..]
+                                    };
+                                    (Some(String::from_utf8_lossy(slice).to_string()), truncated)
+                                }
+                                Err(_) => (None, false),
+                            }
+                        }
+                        Err(_) => (None, false),
+                    }
+                } else {
+                    (None, false)
+                };
+            (preview_type, text_content, text_truncated, None)
         };
-        (preview_type, text_content, text_truncated, None)
-    };
 
-    Ok(FilePreviewData {
-        preview_type,
-        file_path: file_path.clone(),
-        file_name,
-        file_size,
-        text_content,
-        text_truncated,
-        is_directory,
-        directory_items,
+        Ok((
+            FilePreviewData {
+                preview_type,
+                file_path: path_for_io,
+                file_name,
+                file_size,
+                text_content,
+                text_truncated,
+                is_directory,
+                directory_items,
+            },
+            asset_path_to_allow,
+        ))
     })
-}
+    .await
+    .map_err(|e| format!("Preview task failed: {}", e))??;
 
-fn open_with_system(target: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("Failed to open: {}", e))?;
+    if let Some(asset_path) = allow_asset_path {
+        let _ = app.asset_protocol_scope().allow_file(&asset_path);
+        // Also allow original string path form on Windows when `canonicalize` added `\\?\` prefix.
+        let raw_path = Path::new(&trimmed);
+        if raw_path != asset_path.as_path() {
+            let _ = app.asset_protocol_scope().allow_file(raw_path);
+        }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("Failed to open: {}", e))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("Failed to open: {}", e))?;
-    }
-
-    Ok(())
+    Ok(data)
 }
 
 #[tauri::command]
 pub async fn open_file_path(path: String) -> Result<(), String> {
-    open_with_system(&path)
+    crate::core::safe_open::open_local_file_safely(&path)
 }
 
 #[tauri::command]
@@ -929,6 +938,9 @@ pub async fn reveal_file_path(path: String) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("File path is empty".to_string());
+    }
+    if crate::core::safe_open::is_unc_or_network_path(trimmed) {
+        return Err("Revealing remote UNC/network paths is blocked for security".to_string());
     }
 
     let path = Path::new(trimmed);

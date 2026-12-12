@@ -53,6 +53,7 @@ const useAppStore = create((set, get) => ({
     set,
     invoke,
     applyAccentColor,
+    clearHistorySnapshot,
     supportsAutoPasteOnDoubleClick: SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
     supportsCopyOnSelect: SUPPORTS_COPY_ON_SELECT,
   }),
