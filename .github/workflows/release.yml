@@ -225,11 +225,11 @@ jobs:
           echo "Downloaded assets:"
           ls -la
 
-          if ! ls ./*.exe ./*.msi >/dev/null 2>&1; then
+          if ! compgen -G "*.exe" >/dev/null && ! compgen -G "*.msi" >/dev/null; then
             echo "::error::No Windows installer (.exe/.msi) found in release assets"
             exit 1
           fi
-          if ! ls ./*.sig >/dev/null 2>&1; then
+          if ! compgen -G "*.sig" >/dev/null; then
             echo "::error::No updater signature (.sig) found in release assets"
             exit 1
           fi
