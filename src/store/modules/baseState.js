@@ -89,6 +89,7 @@ export const createBaseState = ({
   copyOnSelectEnabled: false,
   copyOnSelectDoubleClickEnabled: true,
   copyOnSelectSmartReplaceEnabled: true,
+  copyOnSelectKeyFallbackEnabled: false,
   copyQollectSourceItems: false,
   filterNoiseDigitsEnabled: true,
   ignoreSensitiveClipboardEnabled: true,

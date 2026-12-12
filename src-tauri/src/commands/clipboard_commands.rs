@@ -285,6 +285,9 @@ pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<bool, String>
             SW_RESTORE, SW_SHOWNOACTIVATE,
         };
 
+        // Cancel any in-flight copy-on-select task before switching focus and pasting.
+        crate::copy_on_select::cancel_pending_copy();
+
         // 1. Capture our own foreground HWND while Qollect is still active (before hiding),
         //    so we hold legal foreground transfer rights and can restore pinned windows without
         //    stealing focus back later.
@@ -576,7 +579,11 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     const VK_V_KEY: u16 = 0x56;
     const FALLBACK_SCAN_LCTRL: u16 = 0x1D;
     const FALLBACK_SCAN_V: u16 = 0x2F;
-    const QOLLECT_PASTE_EXTRA_INFO: usize = 0x514F_4C56; // "QOLV"
+    const QOLLECT_PASTE_EXTRA_INFO: usize = crate::copy_on_select::QOLLECT_PASTE_EXTRA_INFO;
+
+    // Serialize all synthetic keyboard chords with copy-on-select so VK_LCONTROL is never interleaved.
+    let _synthetic_input_guard = crate::copy_on_select::lock_synthetic_input();
+    crate::copy_on_select::cancel_pending_copy();
 
     fn send_key_event(
         vk: u16,

@@ -38,6 +38,7 @@ export const createLoadConfigsAction = ({
         && Boolean(generalConfig?.copy_on_select_enabled),
       copyOnSelectDoubleClickEnabled: generalConfig?.copy_on_select_double_click_enabled !== false,
       copyOnSelectSmartReplaceEnabled: generalConfig?.copy_on_select_smart_replace_enabled !== false,
+      copyOnSelectKeyFallbackEnabled: Boolean(generalConfig?.copy_on_select_key_fallback_enabled),
       copyQollectSourceItems: Boolean(generalConfig?.copy_qollect_source_items),
       filterNoiseDigitsEnabled: generalConfig?.filter_noise_digits_enabled !== false,
       ignoreSensitiveClipboardEnabled: generalConfig?.ignore_sensitive_clipboard_enabled !== false,

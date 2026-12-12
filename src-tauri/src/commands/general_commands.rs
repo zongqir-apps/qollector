@@ -70,6 +70,7 @@ pub async fn update_general_config(
             config.copy_on_select_enabled,
             config.copy_on_select_double_click_enabled,
             config.copy_on_select_smart_replace_enabled,
+            config.copy_on_select_key_fallback_enabled,
         );
     }
 

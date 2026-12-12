@@ -1,27 +1,47 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// Marker placed in `KEYBDINPUT.dwExtraInfo` by Qollect's auto-paste (`Ctrl+V`)
+/// so the copy-on-select keyboard hook ignores Qollect's own synthetic paste keys
+/// while still aborting on any external/third-party injected keystrokes.
+pub const QOLLECT_PASTE_EXTRA_INFO: usize = 0x514F_4C56; // "QOLV"
+
 pub struct CopyOnSelectState {
     enabled: AtomicBool,
     double_click_enabled: AtomicBool,
     smart_replace_enabled: AtomicBool,
+    key_fallback_enabled: AtomicBool,
 }
 
 impl CopyOnSelectState {
-    pub fn new(enabled: bool, double_click_enabled: bool, smart_replace_enabled: bool) -> Self {
+    pub fn new(
+        enabled: bool,
+        double_click_enabled: bool,
+        smart_replace_enabled: bool,
+        key_fallback_enabled: bool,
+    ) -> Self {
         Self {
             enabled: AtomicBool::new(enabled),
             double_click_enabled: AtomicBool::new(double_click_enabled),
             smart_replace_enabled: AtomicBool::new(smart_replace_enabled),
+            key_fallback_enabled: AtomicBool::new(key_fallback_enabled),
         }
     }
 
-    pub fn update(&self, enabled: bool, double_click_enabled: bool, smart_replace_enabled: bool) {
+    pub fn update(
+        &self,
+        enabled: bool,
+        double_click_enabled: bool,
+        smart_replace_enabled: bool,
+        key_fallback_enabled: bool,
+    ) {
         self.enabled.store(enabled, Ordering::Relaxed);
         self.double_click_enabled
             .store(double_click_enabled, Ordering::Relaxed);
         self.smart_replace_enabled
             .store(smart_replace_enabled, Ordering::Relaxed);
+        self.key_fallback_enabled
+            .store(key_fallback_enabled, Ordering::Relaxed);
 
         #[cfg(target_os = "windows")]
         {
@@ -40,23 +60,35 @@ impl CopyOnSelectState {
     pub fn is_smart_replace_enabled(&self) -> bool {
         self.smart_replace_enabled.load(Ordering::Relaxed)
     }
+
+    pub fn is_key_fallback_enabled(&self) -> bool {
+        self.key_fallback_enabled.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use super::*;
-    use parking_lot::Mutex;
+    use parking_lot::{Mutex, MutexGuard};
     use std::sync::atomic::AtomicU64;
     use std::sync::LazyLock;
     use std::time::{Duration, Instant};
-    use uiautomation::patterns::UITextPattern;
+    use uiautomation::patterns::{UITextEditPattern, UITextPattern, UIValuePattern};
     use uiautomation::types::{ControlType, Point, SupportedTextSelection};
     use uiautomation::{UIAutomation, UIElement};
     use windows::Win32::Foundation::{
-        CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WPARAM,
+        CloseHandle, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
+        RPC_E_CHANGED_MODE, WPARAM,
     };
-    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX,
+    };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+        SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::Threading::{
         GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -75,18 +107,14 @@ mod windows_impl {
         GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE,
         HHOOK, IDC_APPSTARTING, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
         IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-        SMTO_ABORTIFHUNG, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_COPY,
-        WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT,
-        WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+        SMTO_ABORTIFHUNG, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_REMOTESESSION, WH_KEYBOARD_LL,
+        WH_MOUSE_LL, WM_COPY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+        WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     /// Unique marker tag placed in KEYBDINPUT.dwExtraInfo so our own hooks can
-    /// reliably distinguish synthetic keys emitted by Qollect from user input.
+    /// reliably distinguish synthetic Ctrl+C keys emitted by Qollect from all other input.
     const QOLLECT_INJECTED_EXTRA_INFO: usize = 0x514F_4C43; // "QOLC"
-
-    /// KBDLLHOOKSTRUCT.flags bit masks (note: bit 0 is LLKHF_EXTENDED, NOT injected!).
-    const LLKHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
-    const LLKHF_INJECTED: u32 = 0x0000_0010;
 
     /// Win32 edit & Scintilla messages used for zero-keystroke selection probing.
     const EM_GETSEL: u32 = 0x00B0;
@@ -95,19 +123,25 @@ mod windows_impl {
     /// Upper bound for direct UIA text read to avoid stalling on multi-megabyte documents.
     const MAX_UIA_SELECTION_CHARS: i32 = 500_000;
 
-    /// Gesture thresholds tuned to eliminate accidental triggers while keeping text selection responsive.
-    const DRAG_MIN_DIST_SQ: i32 = 196; // 14px squared
-    const DRAG_MIN_HOLD_MS: u128 = 45;
+    /// Maximum UIA ancestor climb depth to reach Document/Edit containers in deep Web/Electron DOMs.
+    const MAX_UIA_ANCESTOR_DEPTH: usize = 16;
+
+    /// DPI-normalized logical gesture thresholds tuned to eliminate accidental input-click triggers.
+    const DRAG_MIN_LOGICAL_DIST: f32 = 18.0;
+    const DRAG_NON_IBEAM_MIN_LOGICAL_DX: f32 = 24.0;
+    const DRAG_NON_IBEAM_MIN_LOGICAL_DIST: f32 = 32.0;
+    const DRAG_MIN_HOLD_MS: u128 = 85;
     const DRAG_MAX_HOLD_MS: u128 = 15_000;
     const DOUBLE_CLICK_MAX_HOLD_MS: u128 = 250;
-    const DOUBLE_CLICK_MAX_DRIFT_SQ: i32 = 36; // 6px squared
-    const TRIGGER_DEBOUNCE_MS: u128 = 180;
+    const DOUBLE_CLICK_MAX_LOGICAL_DRIFT: f32 = 6.0;
+    const TRIGGER_DEBOUNCE_MS: u128 = 220;
     const DOUBLE_CLICK_COOLDOWN_MS: u128 = 450;
-    const TYPING_QUIET_WINDOW_MS: u128 = 150;
+    const TYPING_QUIET_WINDOW_MS: u128 = 350;
     const SELECTION_SETTLE_DELAY_MS: u64 = 100;
+    const LAZY_UIA_RETRY_DELAY_MS: u64 = 55;
 
     const EXCLUDED_PROCESS_NAMES: &[&str] = &[
-        // Windows Console & Terminals (already have native copy-on-select; avoid SIGINT)
+        // Windows Console, Terminals & SSH clients (already support copy or interpret Ctrl+C as SIGINT)
         "windowsterminal.exe",
         "cmd.exe",
         "powershell.exe",
@@ -117,6 +151,7 @@ mod windows_impl {
         "wezterm-gui.exe",
         "conhost.exe",
         "putty.exe",
+        "superputty.exe",
         "kitty.exe",
         "mobaxterm.exe",
         "xshell.exe",
@@ -125,7 +160,21 @@ mod windows_impl {
         "warp.exe",
         "hyper.exe",
         "terminus.exe",
-        // Remote desktop & virtualization tools (modifier desync over remote protocols causes stray 'c')
+        "termius.exe",
+        "finalshell.exe",
+        "electerm.exe",
+        "windterm.exe",
+        "conemu.exe",
+        "conemu64.exe",
+        "cmder.exe",
+        "git-bash.exe",
+        "bash.exe",
+        "wsl.exe",
+        "mremoteng.exe",
+        "royalts.exe",
+        "rio.exe",
+        "ghostty.exe",
+        // Remote desktop, Cloud VDI & virtualization tools (modifier desync causes stray 'c')
         "mstsc.exe",
         "teamviewer.exe",
         "anydesk.exe",
@@ -133,28 +182,73 @@ mod windows_impl {
         "rustdesk.exe",
         "todesk.exe",
         "sunloginclient.exe",
+        "sunlogin.exe",
+        "orayclient.exe",
         "parsec.exe",
         "moonlight.exe",
         "vmware.exe",
         "vmware-vmx.exe",
+        "vmware-view.exe",
+        "omnissa-view.exe",
         "virtualboxvm.exe",
         "vmconnect.exe",
+        "qemu-system-x86_64.exe",
+        "wfica32.exe",
+        "cdviewer.exe",
+        "hdpclient.exe",
+        "cloudclient.exe",
+        "workspaceclient.exe",
+        "adesk.exe",
+        "sangforclient.exe",
+        "sangforvdi.exe",
+        "wuying.exe",
+        "aliyun_wuying.exe",
+        "edsclient.exe",
+        "ctyundesk.exe",
+        "ctyunclient.exe",
+        "qaxvdi.exe",
+    ];
+
+    /// Chromium / Electron / modern apps that lazily initialize their UIA accessibility tree
+    /// upon receiving the first UIA query (WM_GETOBJECT). One short retry unlocks zero-keystroke reads.
+    const LAZY_UIA_PROCESS_NAMES: &[&str] = &[
+        "chrome.exe",
+        "msedge.exe",
+        "brave.exe",
+        "vivaldi.exe",
+        "opera.exe",
+        "arc.exe",
+        "firefox.exe",
+        "code.exe",
+        "cursor.exe",
+        "windsurf.exe",
+        "notion.exe",
+        "obsidian.exe",
+        "feishu.exe",
+        "lark.exe",
+        "dingtalk.exe",
+        "wxwork.exe",
+        "slack.exe",
+        "discord.exe",
+        "teams.exe",
+        "ms-teams.exe",
+        "electron.exe",
     ];
 
     static COPY_ON_SELECT_STATE: LazyLock<Mutex<Option<Arc<CopyOnSelectState>>>> =
         LazyLock::new(|| Mutex::new(None));
 
-    /// Monotonic counter bumped on ANY real user keyboard event or new mouse action.
-    /// Any pending copy task compares its captured generation against this counter
-    /// and aborts immediately if the user started typing or clicking again.
+    /// Monotonic counter bumped on ANY non-Qollect keyboard event (down OR up) or mouse action.
+    /// Any pending copy task compares its captured generation against this counter and aborts
+    /// immediately if the user started typing, released a modifier, or clicked again.
     static INPUT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-    /// Serializes copy execution so two synthetic Ctrl+C sequences can never interleave
-    /// (interleaving Thread A's Ctrl-Up with Thread B's C-Down guarantees a stray 'c').
-    static COPY_EXEC_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    /// Global lock serializing ALL synthetic keyboard injection in Qollect (`Ctrl+C` and `Ctrl+V`)
+    /// so two chords can never interleave and drop `VK_LCONTROL` mid-sequence.
+    static SYNTHETIC_INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     struct TypingTracker {
-        last_non_modifier_key_time: Instant,
+        last_keyboard_activity: Instant,
     }
 
     static TYPING_TRACKER: LazyLock<Mutex<TypingTracker>> = LazyLock::new(|| {
@@ -162,7 +256,7 @@ mod windows_impl {
             .checked_sub(Duration::from_secs(10))
             .unwrap_or_else(Instant::now);
         Mutex::new(TypingTracker {
-            last_non_modifier_key_time: past,
+            last_keyboard_activity: past,
         })
     });
 
@@ -255,10 +349,12 @@ mod windows_impl {
         target_hwnd: isize,
         down_pt: (i32, i32),
         up_pt: (i32, i32),
+        dpi_scale: f32,
         kind: TriggerKind,
-        was_ibeam: bool,
+        both_ibeam: bool,
         expected_gen: u64,
         is_smart_replace: bool,
+        allow_key_fallback: bool,
     }
 
     enum NativeFocusState {
@@ -269,7 +365,10 @@ mod windows_impl {
         /// Native Edit/RichEdit/Scintilla ready for zero-keystroke WM_COPY.
         NativeCopyable(HWND),
         /// Modern/custom window (Chromium, Electron, Office, Qt, etc.).
-        NonNative,
+        NonNative {
+            focused_hwnd: HWND,
+            has_active_caret: bool,
+        },
     }
 
     enum TextPatternCheck {
@@ -281,9 +380,12 @@ mod windows_impl {
     enum UiaProbeOutcome {
         /// Retrieved selected text directly via UI Automation (0 simulated keystrokes).
         SelectedText(String),
-        /// Confirmed non-text chrome control, password box, or empty selection -> must abort.
-        Abort,
-        /// UIA did not expose an active text selection bridge -> cautious fallback allowed.
+        /// Confirmed non-text chrome, password box, or empty selection -> hard abort (no retry, no Ctrl+C).
+        AbortHard,
+        /// Editable input context detected with no UIA selection yet -> NEVER allow Ctrl+C fallback,
+        /// though a single zero-keystroke lazy-UIA retry is still safe.
+        EditableNoSelection,
+        /// UIA did not expose a text bridge on an apparently non-editable surface.
         Unavailable,
     }
 
@@ -324,6 +426,14 @@ mod windows_impl {
         }
     }
 
+    pub fn cancel_pending_copy() {
+        INPUT_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn lock_synthetic_input() -> MutexGuard<'static, ()> {
+        SYNTHETIC_INPUT_LOCK.lock()
+    }
+
     #[inline]
     fn is_vk_down(vk: VIRTUAL_KEY) -> bool {
         unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
@@ -350,8 +460,9 @@ mod windows_impl {
     }
 
     #[inline]
-    fn is_non_ctrl_modifier_down() -> bool {
-        is_vk_down(VK_MENU)
+    fn is_non_lctrl_modifier_down() -> bool {
+        is_vk_down(VK_RCONTROL)
+            || is_vk_down(VK_MENU)
             || is_vk_down(VK_LMENU)
             || is_vk_down(VK_RMENU)
             || is_vk_down(VK_SHIFT)
@@ -359,6 +470,28 @@ mod windows_impl {
             || is_vk_down(VK_RSHIFT)
             || is_vk_down(VK_LWIN)
             || is_vk_down(VK_RWIN)
+    }
+
+    #[inline]
+    fn is_remote_session() -> bool {
+        unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+    }
+
+    #[inline]
+    fn system_dpi_scale() -> f32 {
+        unsafe {
+            let hdc = GetDC(None);
+            if hdc.is_invalid() {
+                return 1.0;
+            }
+            let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+            let _ = ReleaseDC(None, hdc);
+            if dpi > 0 {
+                (dpi as f32 / 96.0).clamp(1.0, 4.0)
+            } else {
+                1.0
+            }
+        }
     }
 
     #[inline]
@@ -471,17 +604,44 @@ mod windows_impl {
         }
     }
 
-    fn is_excluded_context(check_left_mouse_button: bool) -> bool {
+    fn get_foreground_process_name(hwnd: HWND) -> Option<String> {
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() {
+                return None;
+            }
+            get_process_exe_name(pid)
+        }
+    }
+
+    fn is_lazy_uia_process(exe_name: Option<&str>) -> bool {
+        match exe_name {
+            Some(name) => LAZY_UIA_PROCESS_NAMES.iter().any(|&item| item == name),
+            None => false,
+        }
+    }
+
+    /// Fast, non-blocking check safe to run inside WH_MOUSE_LL without cross-process OpenProcess.
+    fn is_fast_excluded_in_hook() -> bool {
+        unsafe {
+            if any_modifier_down() || is_vk_down(VK_RBUTTON) || is_vk_down(VK_MBUTTON) {
+                return true;
+            }
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid() {
+                return true;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            pid == 0 || pid == std::process::id()
+        }
+    }
+
+    fn is_excluded_context() -> bool {
         unsafe {
             // 1. Exclude if ANY modifier key (Ctrl/Alt/Shift/Win) or mouse button is physically held.
-            // Note: Inside WH_MOUSE_LL's WM_LBUTTONUP callback, GetAsyncKeyState(VK_LBUTTON) may still
-            // report down until CallNextHookEx completes, so callers pass check_left_mouse_button=false there.
-            let mouse_held = if check_left_mouse_button {
-                any_mouse_button_down()
-            } else {
-                is_vk_down(VK_RBUTTON) || is_vk_down(VK_MBUTTON)
-            };
-            if any_modifier_down() || mouse_held {
+            if any_modifier_down() || any_mouse_button_down() {
                 return true;
             }
 
@@ -497,7 +657,7 @@ mod windows_impl {
                 return true;
             }
 
-            // 3. Check excluded process blacklist (terminals, remote desktops, VMs).
+            // 3. Check excluded process blacklist (terminals, remote desktops, cloud VDI, VMs).
             // If OpenProcess fails (e.g. protected/elevated process), conservatively exclude.
             match get_process_exe_name(pid) {
                 Some(exe_name) => {
@@ -512,12 +672,51 @@ mod windows_impl {
         }
     }
 
-    /// Inspects the foreground window's GUI thread state WITHOUT calling AttachThreadInput,
-    /// avoiding any corruption or reset of the target thread's keyboard modifier state.
-    fn inspect_native_focus(target_hwnd: HWND) -> NativeFocusState {
+    /// Single-attempt, non-blocking Win32 clipboard write safe to invoke from WH_KEYBOARD_LL
+    /// without ever stalling past Windows' LowLevelHooksTimeout (~300ms).
+    fn try_set_clipboard_text_nonblocking(text: &str) -> bool {
+        const CF_UNICODETEXT: u32 = 13;
+
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return false;
+            }
+
+            let mut success = false;
+            if EmptyClipboard().is_ok() {
+                let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                let byte_len = wide.len() * std::mem::size_of::<u16>();
+                if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
+                    let ptr = GlobalLock(hmem);
+                    if !ptr.is_null() {
+                        std::ptr::copy_nonoverlapping(
+                            wide.as_ptr() as *const u8,
+                            ptr as *mut u8,
+                            byte_len,
+                        );
+                        let _ = GlobalUnlock(hmem);
+                        let handle = HANDLE(hmem.0 as isize as *mut _);
+                        if SetClipboardData(CF_UNICODETEXT, handle).is_ok() {
+                            success = true;
+                        } else {
+                            let _ = GlobalFree(hmem);
+                        }
+                    } else {
+                        let _ = GlobalFree(hmem);
+                    }
+                }
+            }
+
+            let _ = CloseClipboard();
+            success
+        }
+    }
+
+    fn query_gui_focus_and_caret(target_hwnd: HWND) -> (bool, HWND, bool) {
         unsafe {
             let target_tid = GetWindowThreadProcessId(target_hwnd, None);
             let mut focused_hwnd = target_hwnd;
+            let mut has_active_caret = false;
 
             if target_tid != 0 {
                 let mut gui = GUITHREADINFO {
@@ -530,12 +729,28 @@ mod windows_impl {
                         || gui.flags.contains(GUI_POPUPMENUMODE)
                         || gui.flags.contains(GUI_SYSTEMMENUMODE)
                     {
-                        return NativeFocusState::BusyAbort;
+                        return (true, focused_hwnd, true);
                     }
                     if !gui.hwndFocus.is_invalid() {
                         focused_hwnd = gui.hwndFocus;
                     }
+                    if !gui.hwndCaret.is_invalid() {
+                        has_active_caret = true;
+                    }
                 }
+            }
+
+            (false, focused_hwnd, has_active_caret)
+        }
+    }
+
+    /// Inspects the foreground window's GUI thread state WITHOUT calling AttachThreadInput,
+    /// avoiding any corruption or reset of the target thread's keyboard modifier state.
+    fn inspect_native_focus(target_hwnd: HWND) -> NativeFocusState {
+        unsafe {
+            let (busy, focused_hwnd, mut has_active_caret) = query_gui_focus_and_caret(target_hwnd);
+            if busy {
+                return NativeFocusState::BusyAbort;
             }
 
             let mut class_name = [0u16; 64];
@@ -585,7 +800,14 @@ mod windows_impl {
                 return NativeFocusState::NativeCopyable(focused_hwnd);
             }
 
-            NativeFocusState::NonNative
+            if class_lower == "combobox" || class_lower.contains("combobox") {
+                has_active_caret = true;
+            }
+
+            NativeFocusState::NonNative {
+                focused_hwnd,
+                has_active_caret,
+            }
         }
     }
 
@@ -620,6 +842,72 @@ mod windows_impl {
             (Ok(id_a), Ok(id_b)) => !id_a.is_empty() && id_a == id_b,
             _ => false,
         }
+    }
+
+    fn collect_ancestor_chain(
+        automation: &UIAutomation,
+        start: UIElement,
+        max_depth: usize,
+    ) -> Vec<UIElement> {
+        let mut chain = Vec::with_capacity(max_depth + 1);
+        chain.push(start);
+        if let Ok(walker) = automation.get_control_view_walker() {
+            for _ in 0..max_depth {
+                let next_parent = chain.last().and_then(|e| walker.get_parent(e).ok());
+                let Some(parent) = next_parent else {
+                    break;
+                };
+                if matches!(parent.get_control_type(), Ok(ControlType::Window)) {
+                    break;
+                }
+                if chain.iter().any(|existing| same_uia_element(existing, &parent)) {
+                    break;
+                }
+                chain.push(parent);
+            }
+        }
+        chain
+    }
+
+    fn is_editable_uia_element(elem: &UIElement) -> bool {
+        if let Ok(ct) = elem.get_control_type() {
+            if matches!(ct, ControlType::Edit | ControlType::ComboBox) {
+                return true;
+            }
+            // Editable rich-text / chat input surfaces (e.g. contenteditable) often report as
+            // keyboard-focusable Document controls holding focus.
+            if ct == ControlType::Document
+                && elem.has_keyboard_focus().unwrap_or(false)
+                && elem.is_keyboard_focusable().unwrap_or(false)
+            {
+                return true;
+            }
+        }
+
+        if elem.get_pattern::<UITextEditPattern>().is_ok() {
+            return true;
+        }
+
+        if let Ok(val_pat) = elem.get_pattern::<UIValuePattern>() {
+            if matches!(val_pat.is_readonly(), Ok(false)) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn is_confirmed_empty_editable_value(elem: &UIElement) -> bool {
+        if let Ok(val_pat) = elem.get_pattern::<UIValuePattern>() {
+            if matches!(val_pat.is_readonly(), Ok(false)) {
+                if let Ok(value) = val_pat.get_value() {
+                    if value.is_empty() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn try_read_text_pattern(elem: &UIElement) -> TextPatternCheck {
@@ -663,8 +951,11 @@ mod windows_impl {
             if !doc_head.is_empty() {
                 return TextPatternCheck::ConfirmedEmpty;
             }
-            if matches!(elem.get_control_type(), Ok(ControlType::Edit)) {
-                // Live UIA Edit control with completely empty document -> impossible to have selection.
+            if matches!(
+                elem.get_control_type(),
+                Ok(ControlType::Edit | ControlType::Document | ControlType::ComboBox)
+            ) {
+                // Live UIA text/edit/document control with an empty document cannot have a selection.
                 return TextPatternCheck::ConfirmedEmpty;
             }
         }
@@ -676,7 +967,6 @@ mod windows_impl {
         down_pt: (i32, i32),
         up_pt: (i32, i32),
         kind: TriggerKind,
-        was_ibeam: bool,
     ) -> UiaProbeOutcome {
         let Some(_com_guard) = ComGuard::init_multithreaded() else {
             return UiaProbeOutcome::Unavailable;
@@ -701,7 +991,7 @@ mod windows_impl {
         // 1. Never copy from password fields.
         for elem in [&focused, &hit_up, &hit_down].into_iter().flatten() {
             if elem.is_password().unwrap_or(false) {
-                return UiaProbeOutcome::Abort;
+                return UiaProbeOutcome::AbortHard;
             }
         }
 
@@ -710,12 +1000,12 @@ mod windows_impl {
         let down_ct = hit_down.as_ref().and_then(|e| e.get_control_type().ok());
 
         if up_ct.is_some_and(is_non_text_chrome) || down_ct.is_some_and(is_non_text_chrome) {
-            return UiaProbeOutcome::Abort;
+            return UiaProbeOutcome::AbortHard;
         }
         if up_ct == Some(ControlType::Button)
             && (down_ct == Some(ControlType::Button) || down_pt == up_pt)
         {
-            return UiaProbeOutcome::Abort;
+            return UiaProbeOutcome::AbortHard;
         }
         if kind == TriggerKind::DoubleClick
             && matches!(
@@ -723,34 +1013,37 @@ mod windows_impl {
                 Some(ControlType::Image | ControlType::TreeItem | ControlType::Window)
             )
         {
-            return UiaProbeOutcome::Abort;
+            return UiaProbeOutcome::AbortHard;
         }
 
-        // 3. Build ancestor chain from hit_up (up to 4 levels, stopping at Window) because in
-        // Chromium/Edge/Electron, element_from_point hits a leaf Text node while UITextPattern
-        // is exposed on its enclosing Document/Edit ancestor.
-        let mut hit_chain: Vec<UIElement> = Vec::with_capacity(5);
-        if let Some(up_elem) = hit_up {
-            hit_chain.push(up_elem);
-            if let Ok(walker) = automation.get_control_view_walker() {
-                for _ in 0..4 {
-                    let next_parent = hit_chain.last().and_then(|e| walker.get_parent(e).ok());
-                    let Some(parent) = next_parent else {
-                        break;
-                    };
-                    if matches!(parent.get_control_type(), Ok(ControlType::Window)) {
-                        break;
-                    }
-                    if hit_chain.iter().any(|existing| same_uia_element(existing, &parent)) {
-                        break;
-                    }
-                    hit_chain.push(parent);
-                }
-            }
-        }
+        // 3. Build ancestor chains (up to 16 levels) for hit_up, focused, and hit_down.
+        // Modern Web/Electron DOM trees frequently nest >4 levels above leaf Text nodes,
+        // and drag-release often lands slightly outside the text element where drag started.
+        let hit_up_chain = hit_up
+            .map(|e| collect_ancestor_chain(&automation, e, MAX_UIA_ANCESTOR_DEPTH))
+            .unwrap_or_default();
+        let focused_chain = focused
+            .map(|e| collect_ancestor_chain(&automation, e, MAX_UIA_ANCESTOR_DEPTH))
+            .unwrap_or_default();
+        let hit_down_chain = hit_down
+            .map(|e| collect_ancestor_chain(&automation, e, MAX_UIA_ANCESTOR_DEPTH))
+            .unwrap_or_default();
 
+        let mut checked: Vec<&UIElement> = Vec::with_capacity(
+            hit_up_chain.len() + focused_chain.len() + hit_down_chain.len(),
+        );
         let mut hit_confirmed_empty = false;
-        for elem in &hit_chain {
+        let mut focused_confirmed_empty = false;
+        let mut editable_context_detected = false;
+
+        for (idx, elem) in hit_up_chain.iter().enumerate() {
+            if !editable_context_detected && is_editable_uia_element(elem) {
+                editable_context_detected = true;
+            }
+            if !hit_confirmed_empty && idx < 6 && is_confirmed_empty_editable_value(elem) {
+                hit_confirmed_empty = true;
+            }
+            checked.push(elem);
             match try_read_text_pattern(elem) {
                 TextPatternCheck::Selected(text) => {
                     return UiaProbeOutcome::SelectedText(text);
@@ -762,38 +1055,55 @@ mod windows_impl {
             }
         }
 
-        let mut focused_confirmed_empty = false;
-        if let Some(ref foc) = focused {
-            let already_checked = hit_chain.iter().any(|e| same_uia_element(e, foc));
-            if !already_checked {
-                match try_read_text_pattern(foc) {
-                    TextPatternCheck::Selected(text) => {
-                        return UiaProbeOutcome::SelectedText(text);
-                    }
-                    TextPatternCheck::ConfirmedEmpty => {
-                        focused_confirmed_empty = true;
-                    }
-                    TextPatternCheck::Unsupported => {}
-                }
+        for (idx, elem) in focused_chain.iter().enumerate() {
+            if !editable_context_detected && is_editable_uia_element(elem) {
+                editable_context_detected = true;
             }
-        }
-
-        if let Some(ref down_elem) = hit_down {
-            let already_checked = hit_chain.iter().any(|e| same_uia_element(e, down_elem))
-                || focused
-                    .as_ref()
-                    .is_some_and(|f| same_uia_element(f, down_elem));
-            if !already_checked {
-                if let TextPatternCheck::Selected(text) = try_read_text_pattern(down_elem) {
+            if !focused_confirmed_empty && idx < 6 && is_confirmed_empty_editable_value(elem) {
+                focused_confirmed_empty = true;
+            }
+            if checked.iter().any(|seen| same_uia_element(seen, elem)) {
+                continue;
+            }
+            checked.push(elem);
+            match try_read_text_pattern(elem) {
+                TextPatternCheck::Selected(text) => {
                     return UiaProbeOutcome::SelectedText(text);
                 }
+                TextPatternCheck::ConfirmedEmpty => {
+                    focused_confirmed_empty = true;
+                }
+                TextPatternCheck::Unsupported => {}
             }
         }
 
-        // Abort if the clicked/dragged region itself confirmed an empty selection, or if the
-        // focused control confirmed an empty selection while the cursor wasn't even an I-beam.
-        if hit_confirmed_empty || (focused_confirmed_empty && !was_ibeam) {
-            return UiaProbeOutcome::Abort;
+        for elem in &hit_down_chain {
+            if !editable_context_detected && is_editable_uia_element(elem) {
+                editable_context_detected = true;
+            }
+            if checked.iter().any(|seen| same_uia_element(seen, elem)) {
+                continue;
+            }
+            checked.push(elem);
+            match try_read_text_pattern(elem) {
+                TextPatternCheck::Selected(text) => {
+                    return UiaProbeOutcome::SelectedText(text);
+                }
+                TextPatternCheck::ConfirmedEmpty => {
+                    hit_confirmed_empty = true;
+                }
+                TextPatternCheck::Unsupported => {}
+            }
+        }
+
+        // 4. Hard fuse: never allow synthetic Ctrl+C fallback if either the hit region OR the
+        // keyboard-focused control confirmed an empty selection, OR if we are inside/focused on
+        // an editable input field where a desynced Ctrl+C would inject a stray 'c'.
+        if hit_confirmed_empty || focused_confirmed_empty {
+            return UiaProbeOutcome::AbortHard;
+        }
+        if editable_context_detected {
+            return UiaProbeOutcome::EditableNoSelection;
         }
 
         UiaProbeOutcome::Unavailable
@@ -820,10 +1130,9 @@ mod windows_impl {
         }
     }
 
-    fn send_single_key(vk: u16, scan: u16, key_up: bool) -> bool {
-        let input = key_input(vk, scan, key_up);
-        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
-        sent == 1
+    fn send_key_batch(inputs: &[INPUT]) -> bool {
+        let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+        sent as usize == inputs.len()
     }
 
     /// RAII guard guaranteeing VK_LCONTROL is always released even on early abort.
@@ -835,21 +1144,26 @@ mod windows_impl {
     impl Drop for LeftCtrlGuard {
         fn drop(&mut self) {
             if self.active {
-                let _ = send_single_key(VK_LCONTROL.0, self.scan, true);
+                let _ = send_key_batch(&[key_input(VK_LCONTROL.0, self.scan, true)]);
                 self.active = false;
             }
         }
     }
 
-    /// Emits a verified, staged Left-Ctrl + C chord:
-    /// 1. Presses concrete VK_LCONTROL (not generic VK_CONTROL) and waits 20ms.
-    /// 2. Re-verifies VK_LCONTROL is actually held in OS async key state, no other modifier
-    ///    is held, focus has not changed, and no user input arrived before emitting 'C'.
-    ///    If Ctrl did not stick (e.g. UIPI / hook interference), aborts WITHOUT sending 'C'.
-    /// 3. Emits C-Down -> 15ms -> C-Up -> 30ms trailing Ctrl hold -> VK_LCONTROL-Up so
-    ///    async consumers (Chromium/Electron/IME/TSF) never observe Ctrl already released
-    ///    when translating WM_KEYDOWN('C').
-    fn send_safe_ctrl_c(expected_gen: u64, target_hwnd: HWND) -> bool {
+    /// Emits a verified, serialized Left-Ctrl + C chord (only reachable when the user
+    /// explicitly enables legacy fallback AND every editable-input fuse passed):
+    /// 1. Presses concrete VK_LCONTROL and waits 15ms for OS/TSF state registration.
+    /// 2. Re-verifies VK_LCONTROL is held, foreground & child focus HWND are unchanged,
+    ///    no text caret appeared, no user input arrived, and no other modifier/mouse is held.
+    /// 3. Emits C-Down + C-Up atomically in a single SendInput call.
+    /// 4. Keeps VK_LCONTROL held until clipboard sequence advances (up to 120ms) or aborts
+    ///    immediately if user input or focus change arrives, preventing async/IME readers
+    ///    on busy UI threads from observing Ctrl=up when translating WM_KEYDOWN('C').
+    fn send_safe_ctrl_c(
+        expected_gen: u64,
+        target_hwnd: HWND,
+        initial_focused_hwnd: HWND,
+    ) -> bool {
         const VK_C_KEY: u16 = 0x43;
         const FALLBACK_SCAN_LCTRL: u16 = 0x1D;
         const FALLBACK_SCAN_C: u16 = 0x2E;
@@ -871,7 +1185,9 @@ mod windows_impl {
             }
         };
 
-        if !send_single_key(VK_LCONTROL.0, scan_ctrl, false) {
+        let seq_before = unsafe { GetClipboardSequenceNumber() };
+
+        if !send_key_batch(&[key_input(VK_LCONTROL.0, scan_ctrl, false)]) {
             return false;
         }
         let ctrl_guard = LeftCtrlGuard {
@@ -880,34 +1196,52 @@ mod windows_impl {
         };
 
         // Allow OS input queue, TSF/IME, and target message pump to register Ctrl-Down.
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(15));
 
-        // Final pre-C verification: abort immediately (releasing Ctrl) if anything is off.
+        // Final pre-C verification: abort immediately (releasing Ctrl) if anything shifted.
         let ctrl_is_down = is_vk_down(VK_LCONTROL) || is_vk_down(VK_CONTROL);
         let fg_matches = unsafe { GetForegroundWindow() == target_hwnd };
         let gen_matches = INPUT_GENERATION.load(Ordering::SeqCst) == expected_gen;
+        let (busy, cur_focused_hwnd, has_caret) = query_gui_focus_and_caret(target_hwnd);
 
         if !ctrl_is_down
             || !fg_matches
             || !gen_matches
-            || is_non_ctrl_modifier_down()
+            || busy
+            || has_caret
+            || cur_focused_hwnd != initial_focused_hwnd
+            || is_non_lctrl_modifier_down()
             || any_mouse_button_down()
         {
             // Dropping ctrl_guard releases VK_LCONTROL cleanly without ever emitting 'C'.
             return false;
         }
 
-        if !send_single_key(VK_C_KEY, scan_c, false) {
+        // Send C-Down and C-Up atomically so nothing can interleave between press and release.
+        let c_chord = [
+            key_input(VK_C_KEY, scan_c, false),
+            key_input(VK_C_KEY, scan_c, true),
+        ];
+        if !send_key_batch(&c_chord) {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(15));
-        let _ = send_single_key(VK_C_KEY, scan_c, true);
 
-        // Trailing hold before releasing Ctrl prevents async GetAsyncKeyState(VK_CONTROL)
-        // readers in Chromium/Electron/IME from seeing Ctrl=up while handling WM_KEYDOWN('C').
-        std::thread::sleep(Duration::from_millis(30));
+        // Hold VK_LCONTROL until the target app commits the copy to the clipboard (or up to 120ms),
+        // releasing immediately if any user input or window switch occurs.
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(10));
+            if INPUT_GENERATION.load(Ordering::SeqCst) != expected_gen {
+                break;
+            }
+            if unsafe { GetForegroundWindow() != target_hwnd } {
+                break;
+            }
+            if unsafe { GetClipboardSequenceNumber() != seq_before } {
+                std::thread::sleep(Duration::from_millis(10));
+                break;
+            }
+        }
 
-        // Explicitly release Ctrl via guard drop.
         drop(ctrl_guard);
         true
     }
@@ -916,7 +1250,7 @@ mod windows_impl {
         let target_hwnd = HWND(req.target_hwnd as *mut std::ffi::c_void);
 
         // Layer 3A: Native Win32 Edit/RichEdit/Scintilla check via GetGUIThreadInfo (no AttachThreadInput!).
-        match inspect_native_focus(target_hwnd) {
+        let (focused_hwnd, has_active_caret) = match inspect_native_focus(target_hwnd) {
             NativeFocusState::BusyAbort | NativeFocusState::NativeEmptyAbort => {
                 return CopyOutcome::Aborted;
             }
@@ -941,11 +1275,36 @@ mod windows_impl {
                     CopyOutcome::Aborted
                 };
             }
-            NativeFocusState::NonNative => {}
+            NativeFocusState::NonNative {
+                focused_hwnd,
+                has_active_caret,
+            } => (focused_hwnd, has_active_caret),
+        };
+
+        // Layer 3B: Windows UI Automation zero-keystroke selection read & editable/chrome filter.
+        let mut uia_outcome = probe_uia_selection(req.down_pt, req.up_pt, req.kind);
+
+        // Chromium/Electron apps lazily build their UIA tree upon the first UIA query.
+        // Perform one brief zero-keystroke retry so first-time selections (including inside
+        // browser/Electron inputs) still succeed via UIA without ever touching SendInput.
+        if matches!(
+            uia_outcome,
+            UiaProbeOutcome::Unavailable | UiaProbeOutcome::EditableNoSelection
+        ) {
+            let exe_name = get_foreground_process_name(target_hwnd);
+            if is_lazy_uia_process(exe_name.as_deref()) {
+                std::thread::sleep(Duration::from_millis(LAZY_UIA_RETRY_DELAY_MS));
+                let current_fg = unsafe { GetForegroundWindow() };
+                if INPUT_GENERATION.load(Ordering::SeqCst) != req.expected_gen
+                    || current_fg != target_hwnd
+                {
+                    return CopyOutcome::Aborted;
+                }
+                uia_outcome = probe_uia_selection(req.down_pt, req.up_pt, req.kind);
+            }
         }
 
-        // Layer 3B: Windows UI Automation zero-keystroke selection read & non-text chrome filter.
-        match probe_uia_selection(req.down_pt, req.up_pt, req.kind, req.was_ibeam) {
+        match uia_outcome {
             UiaProbeOutcome::SelectedText(selected) => {
                 if INPUT_GENERATION.load(Ordering::SeqCst) != req.expected_gen {
                     return CopyOutcome::Aborted;
@@ -957,45 +1316,48 @@ mod windows_impl {
                 }
                 return CopyOutcome::Aborted;
             }
-            UiaProbeOutcome::Abort => {
+            UiaProbeOutcome::AbortHard | UiaProbeOutcome::EditableNoSelection => {
                 return CopyOutcome::Aborted;
             }
             UiaProbeOutcome::Unavailable => {}
         }
 
-        // Layer 4: Conservative admission gate for legacy/custom apps without UIA TextPattern.
-        if !req.was_ibeam {
-            match req.kind {
-                // Double-clicking on non-I-beam cursors in non-UIA apps is overwhelmingly
-                // opening files/items/buttons rather than selecting words.
-                TriggerKind::DoubleClick => return CopyOutcome::Aborted,
-                // Non-I-beam drag requires a clearer horizontal or larger sweep to avoid
-                // accidental scrollbar/canvas/micro-drag triggers.
-                TriggerKind::Drag => {
-                    let dx = (req.up_pt.0 - req.down_pt.0).abs();
-                    let dy = (req.up_pt.1 - req.down_pt.1).abs();
-                    let dist_sq = dx * dx + dy * dy;
-                    if dx < 18 && dist_sq < 784 {
-                        return CopyOutcome::Aborted;
-                    }
-                }
+        // Layer 4: Zero-keystroke default gate + hard fuses before any synthetic Ctrl+C fallback.
+        // 1. Default mode strictly forbids synthetic Ctrl+C injection (0% chance of stray 'c').
+        if !req.allow_key_fallback {
+            return CopyOutcome::Aborted;
+        }
+        // 2. Never inject Ctrl+C when a text caret is active, on double-clicks, or inside RDP/VDI sessions.
+        if has_active_caret || req.kind == TriggerKind::DoubleClick || is_remote_session() {
+            return CopyOutcome::Aborted;
+        }
+        // 3. For non-I-beam drags on legacy surfaces, enforce a clearer logical drag sweep.
+        if !req.both_ibeam {
+            let inv_scale = 1.0 / req.dpi_scale.max(1.0);
+            let logical_dx = (req.up_pt.0 - req.down_pt.0).abs() as f32 * inv_scale;
+            let logical_dy = (req.up_pt.1 - req.down_pt.1).abs() as f32 * inv_scale;
+            let logical_dist = (logical_dx * logical_dx + logical_dy * logical_dy).sqrt();
+            if logical_dx < DRAG_NON_IBEAM_MIN_LOGICAL_DX
+                && logical_dist < DRAG_NON_IBEAM_MIN_LOGICAL_DIST
+            {
+                return CopyOutcome::Aborted;
             }
         }
 
-        // Layer 5: Serialized, verified staged Ctrl+C fallback.
-        let Some(_exec_guard) = COPY_EXEC_LOCK.try_lock() else {
+        // Layer 5: Serialized, verified staged Ctrl+C fallback (shared lock with auto-paste).
+        let Some(_exec_guard) = SYNTHETIC_INPUT_LOCK.try_lock() else {
             return CopyOutcome::Aborted;
         };
 
         let current_fg = unsafe { GetForegroundWindow() };
         if INPUT_GENERATION.load(Ordering::SeqCst) != req.expected_gen
             || current_fg != target_hwnd
-            || is_excluded_context(true)
+            || is_excluded_context()
         {
             return CopyOutcome::Aborted;
         }
 
-        if send_safe_ctrl_c(req.expected_gen, target_hwnd) {
+        if send_safe_ctrl_c(req.expected_gen, target_hwnd, focused_hwnd) {
             CopyOutcome::TriggeredViaMessageOrKey
         } else {
             CopyOutcome::Aborted
@@ -1008,7 +1370,18 @@ mod windows_impl {
             return;
         }
 
-        // Capture previous clipboard text before copy for smart-replace support.
+        std::thread::sleep(Duration::from_millis(SELECTION_SETTLE_DELAY_MS));
+
+        let current_fg = unsafe { GetForegroundWindow() };
+        if INPUT_GENERATION.load(Ordering::SeqCst) != req.expected_gen
+            || current_fg != target_hwnd
+            || is_excluded_context()
+        {
+            return;
+        }
+
+        // Capture previous clipboard text only after settle & exclusion gates pass,
+        // avoiding unnecessary OpenClipboard contention on cancelled/excluded clicks.
         let preserved_text = if req.is_smart_replace {
             arboard::Clipboard::new()
                 .ok()
@@ -1016,16 +1389,6 @@ mod windows_impl {
         } else {
             None
         };
-
-        std::thread::sleep(Duration::from_millis(SELECTION_SETTLE_DELAY_MS));
-
-        let current_fg = unsafe { GetForegroundWindow() };
-        if INPUT_GENERATION.load(Ordering::SeqCst) != req.expected_gen
-            || current_fg != target_hwnd
-            || is_excluded_context(true)
-        {
-            return;
-        }
 
         let outcome = execute_copy(&req);
         if !req.is_smart_replace {
@@ -1073,14 +1436,16 @@ mod windows_impl {
         l_param: LPARAM,
     ) -> LRESULT {
         if n_code >= 0 && l_param.0 != 0 {
-            let state_opt = COPY_ON_SELECT_STATE.lock().clone();
+            let state_opt = COPY_ON_SELECT_STATE
+                .try_lock()
+                .and_then(|guard| guard.clone());
             if let Some(state) = state_opt {
                 if state.is_enabled() {
                     let msg = w_param.0 as u32;
                     let info = &*(l_param.0 as *const MSLLHOOKSTRUCT);
                     let pt = (info.pt.x, info.pt.y);
 
-                    // Skip synthetic/injected events (LLMHF_INJECTED = 0x1, LLMHF_LOWER_IL_INJECTED = 0x2)
+                    // Skip synthetic/injected mouse events (LLMHF_INJECTED = 0x1, LLMHF_LOWER_IL_INJECTED = 0x2)
                     let flags_raw: u32 = std::mem::transmute_copy(&info.flags);
                     let is_injected = (flags_raw & 0x3) != 0;
 
@@ -1088,14 +1453,16 @@ mod windows_impl {
                         match msg {
                             WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
                                 INPUT_GENERATION.fetch_add(1, Ordering::SeqCst);
-                                let mut tracker = CLICK_TRACKER.lock();
-                                tracker.down_valid = false;
+                                if let Some(mut tracker) = CLICK_TRACKER.try_lock() {
+                                    tracker.down_valid = false;
+                                }
                             }
                             WM_MOUSEWHEEL => {
                                 // Only cancel pending copy when not mid-drag (preserve drag-while-scrolling).
-                                let tracker = CLICK_TRACKER.lock();
-                                if !tracker.down_valid {
-                                    INPUT_GENERATION.fetch_add(1, Ordering::SeqCst);
+                                if let Some(tracker) = CLICK_TRACKER.try_lock() {
+                                    if !tracker.down_valid {
+                                        INPUT_GENERATION.fetch_add(1, Ordering::SeqCst);
+                                    }
                                 }
                             }
                             WM_LBUTTONDOWN => {
@@ -1111,15 +1478,16 @@ mod windows_impl {
                                     !fg.is_invalid() && is_point_in_client_area(fg, pt);
                                 let cursor = current_cursor_handle();
 
-                                let mut tracker = CLICK_TRACKER.lock();
-                                tracker.down_valid = true;
-                                tracker.down_pt = pt;
-                                tracker.down_time = now;
-                                tracker.down_hwnd = fg.0 as isize;
-                                tracker.down_win_rect = win_rect;
-                                tracker.down_cursor = cursor;
-                                tracker.down_in_client = in_client;
-                                tracker.down_generation = new_gen;
+                                if let Some(mut tracker) = CLICK_TRACKER.try_lock() {
+                                    tracker.down_valid = true;
+                                    tracker.down_pt = pt;
+                                    tracker.down_time = now;
+                                    tracker.down_hwnd = fg.0 as isize;
+                                    tracker.down_win_rect = win_rect;
+                                    tracker.down_cursor = cursor;
+                                    tracker.down_in_client = in_client;
+                                    tracker.down_generation = new_gen;
+                                }
                             }
                             WM_LBUTTONUP => {
                                 let now = Instant::now();
@@ -1132,131 +1500,143 @@ mod windows_impl {
                                     None
                                 };
 
-                                let mut tracker = CLICK_TRACKER.lock();
-                                let was_valid_down = tracker.down_valid;
-                                tracker.down_valid = false;
+                                if let Some(mut tracker) = CLICK_TRACKER.try_lock() {
+                                    let was_valid_down = tracker.down_valid;
+                                    tracker.down_valid = false;
 
-                                let down_pt = tracker.down_pt;
-                                let down_time = tracker.down_time;
-                                let down_hwnd = tracker.down_hwnd;
-                                let down_win_rect = tracker.down_win_rect;
-                                let down_cursor = tracker.down_cursor;
-                                let down_in_client = tracker.down_in_client;
-                                let down_gen = tracker.down_generation;
-                                let last_clean_pt = tracker.last_clean_click_pt;
-                                let last_clean_time = tracker.last_clean_click_time;
-                                let last_clean_hwnd = tracker.last_clean_click_hwnd;
-                                let last_trigger = tracker.last_trigger_time;
-                                let last_dbl_trigger = tracker.last_double_click_trigger_time;
+                                    let down_pt = tracker.down_pt;
+                                    let down_time = tracker.down_time;
+                                    let down_hwnd = tracker.down_hwnd;
+                                    let down_win_rect = tracker.down_win_rect;
+                                    let down_cursor = tracker.down_cursor;
+                                    let down_in_client = tracker.down_in_client;
+                                    let down_gen = tracker.down_generation;
+                                    let last_clean_pt = tracker.last_clean_click_pt;
+                                    let last_clean_time = tracker.last_clean_click_time;
+                                    let last_clean_hwnd = tracker.last_clean_click_hwnd;
+                                    let last_trigger = tracker.last_trigger_time;
+                                    let last_dbl_trigger = tracker.last_double_click_trigger_time;
 
-                                let dx = pt.0 - down_pt.0;
-                                let dy = pt.1 - down_pt.1;
-                                let drag_dist_sq = dx * dx + dy * dy;
-                                let hold_ms = now.duration_since(down_time).as_millis();
+                                    let dpi_scale = system_dpi_scale();
+                                    let dx = (pt.0 - down_pt.0) as f32 / dpi_scale;
+                                    let dy = (pt.1 - down_pt.1) as f32 / dpi_scale;
+                                    let logical_dist_sq = dx * dx + dy * dy;
+                                    let hold_ms = now.duration_since(down_time).as_millis();
 
-                                let current_gen = INPUT_GENERATION.load(Ordering::SeqCst);
-                                let no_intervening_input = current_gen == down_gen;
-                                let recently_typed = now
-                                    .duration_since(TYPING_TRACKER.lock().last_non_modifier_key_time)
-                                    .as_millis()
-                                    < TYPING_QUIET_WINDOW_MS;
+                                    let current_gen = INPUT_GENERATION.load(Ordering::SeqCst);
+                                    let no_intervening_input = current_gen == down_gen;
+                                    let recently_typed = TYPING_TRACKER
+                                        .try_lock()
+                                        .map(|t| {
+                                            now.duration_since(t.last_keyboard_activity).as_millis()
+                                                < TYPING_QUIET_WINDOW_MS
+                                        })
+                                        .unwrap_or(true);
 
-                                // Validate geometric/window integrity before classifying gesture.
-                                let same_window = up_hwnd != 0 && up_hwnd == down_hwnd;
-                                let window_unmoved = rects_equal(down_win_rect, up_win_rect);
-                                let cursor_allowed = !is_excluded_cursor(down_cursor)
-                                    && !is_excluded_cursor(up_cursor);
-                                let was_ibeam =
-                                    is_ibeam_cursor(down_cursor) || is_ibeam_cursor(up_cursor);
+                                    // Validate geometric/window integrity before classifying gesture.
+                                    let same_window = up_hwnd != 0 && up_hwnd == down_hwnd;
+                                    let window_unmoved = rects_equal(down_win_rect, up_win_rect);
+                                    let cursor_allowed = !is_excluded_cursor(down_cursor)
+                                        && !is_excluded_cursor(up_cursor);
+                                    let both_ibeam = is_ibeam_cursor(down_cursor)
+                                        && is_ibeam_cursor(up_cursor);
 
-                                // Track clean single clicks for accurate double-click detection
-                                // (prevents drag-then-click or long-press-then-click false positives).
-                                let is_clean_click = was_valid_down
-                                    && drag_dist_sq <= DOUBLE_CLICK_MAX_DRIFT_SQ
-                                    && hold_ms <= DOUBLE_CLICK_MAX_HOLD_MS
-                                    && same_window
-                                    && down_in_client;
+                                    // Track clean single clicks for accurate double-click detection.
+                                    let is_clean_click = was_valid_down
+                                        && logical_dist_sq
+                                            <= (DOUBLE_CLICK_MAX_LOGICAL_DRIFT
+                                                * DOUBLE_CLICK_MAX_LOGICAL_DRIFT)
+                                        && hold_ms <= DOUBLE_CLICK_MAX_HOLD_MS
+                                        && same_window
+                                        && down_in_client;
 
-                                // 1. Drag selection check
-                                let is_drag = was_valid_down
-                                    && same_window
-                                    && window_unmoved
-                                    && down_in_client
-                                    && cursor_allowed
-                                    && no_intervening_input
-                                    && !recently_typed
-                                    && drag_dist_sq >= DRAG_MIN_DIST_SQ
-                                    && hold_ms >= DRAG_MIN_HOLD_MS
-                                    && hold_ms <= DRAG_MAX_HOLD_MS;
+                                    // 1. DPI-normalized drag selection check
+                                    let is_drag = was_valid_down
+                                        && same_window
+                                        && window_unmoved
+                                        && down_in_client
+                                        && cursor_allowed
+                                        && no_intervening_input
+                                        && !recently_typed
+                                        && logical_dist_sq
+                                            >= (DRAG_MIN_LOGICAL_DIST * DRAG_MIN_LOGICAL_DIST)
+                                        && hold_ms >= DRAG_MIN_HOLD_MS
+                                        && hold_ms <= DRAG_MAX_HOLD_MS;
 
-                                // 2. Double-click word selection check
-                                let is_double_click = if state.is_double_click_enabled()
-                                    && is_clean_click
-                                    && window_unmoved
-                                    && cursor_allowed
-                                    && no_intervening_input
-                                    && !recently_typed
-                                    && last_clean_hwnd == up_hwnd
-                                    && now.duration_since(last_dbl_trigger).as_millis()
-                                        > DOUBLE_CLICK_COOLDOWN_MS
-                                {
-                                    let dbl_time_limit = GetDoubleClickTime().max(200) as u128;
-                                    let cx_dbl = GetSystemMetrics(SM_CXDOUBLECLK).max(4);
-                                    let cy_dbl = GetSystemMetrics(SM_CYDOUBLECLK).max(4);
-                                    let interval = now.duration_since(last_clean_time).as_millis();
-                                    let click_dx = (pt.0 - last_clean_pt.0).abs();
-                                    let click_dy = (pt.1 - last_clean_pt.1).abs();
-                                    interval <= dbl_time_limit
-                                        && click_dx <= cx_dbl
-                                        && click_dy <= cy_dbl
-                                } else {
-                                    false
-                                };
-
-                                if is_clean_click {
-                                    tracker.last_clean_click_pt = pt;
-                                    tracker.last_clean_click_time = now;
-                                    tracker.last_clean_click_hwnd = up_hwnd;
-                                } else {
-                                    tracker.last_clean_click_hwnd = 0;
-                                }
-
-                                let trigger_kind = if is_drag {
-                                    Some(TriggerKind::Drag)
-                                } else if is_double_click {
-                                    Some(TriggerKind::DoubleClick)
-                                } else {
-                                    None
-                                };
-
-                                if let Some(kind) = trigger_kind {
-                                    if now.duration_since(last_trigger).as_millis()
-                                        > TRIGGER_DEBOUNCE_MS
-                                        && !is_excluded_context(false)
+                                    // 2. Double-click word selection check (zero-keystroke only)
+                                    let is_double_click = if state.is_double_click_enabled()
+                                        && is_clean_click
+                                        && window_unmoved
+                                        && cursor_allowed
+                                        && no_intervening_input
+                                        && !recently_typed
+                                        && last_clean_hwnd == up_hwnd
+                                        && now.duration_since(last_dbl_trigger).as_millis()
+                                            > DOUBLE_CLICK_COOLDOWN_MS
                                     {
-                                        tracker.last_trigger_time = now;
-                                        if kind == TriggerKind::DoubleClick {
-                                            tracker.last_double_click_trigger_time = now;
-                                        }
-                                        let req = CopyRequest {
-                                            target_hwnd: up_hwnd,
-                                            down_pt,
-                                            up_pt: pt,
-                                            kind,
-                                            was_ibeam,
-                                            expected_gen: current_gen,
-                                            is_smart_replace: state.is_smart_replace_enabled(),
-                                        };
-                                        drop(tracker);
-                                        std::thread::spawn(move || run_copy_task(req));
+                                        let dbl_time_limit = GetDoubleClickTime().max(200) as u128;
+                                        let cx_dbl = GetSystemMetrics(SM_CXDOUBLECLK).max(4);
+                                        let cy_dbl = GetSystemMetrics(SM_CYDOUBLECLK).max(4);
+                                        let interval =
+                                            now.duration_since(last_clean_time).as_millis();
+                                        let click_dx = (pt.0 - last_clean_pt.0).abs();
+                                        let click_dy = (pt.1 - last_clean_pt.1).abs();
+                                        interval <= dbl_time_limit
+                                            && click_dx <= cx_dbl
+                                            && click_dy <= cy_dbl
+                                    } else {
+                                        false
+                                    };
+
+                                    if is_clean_click {
+                                        tracker.last_clean_click_pt = pt;
+                                        tracker.last_clean_click_time = now;
+                                        tracker.last_clean_click_hwnd = up_hwnd;
+                                    } else {
+                                        tracker.last_clean_click_hwnd = 0;
                                     }
-                                } else {
-                                    drop(tracker);
-                                    // User clicked elsewhere to move cursor or deselect -> disarm smart replace.
-                                    let mut r_tracker = REPLACE_TRACKER.lock();
-                                    if r_tracker.armed {
-                                        r_tracker.armed = false;
-                                        r_tracker.preserved_text = None;
+
+                                    let trigger_kind = if is_drag {
+                                        Some(TriggerKind::Drag)
+                                    } else if is_double_click {
+                                        Some(TriggerKind::DoubleClick)
+                                    } else {
+                                        None
+                                    };
+
+                                    if let Some(kind) = trigger_kind {
+                                        if now.duration_since(last_trigger).as_millis()
+                                            > TRIGGER_DEBOUNCE_MS
+                                            && !is_fast_excluded_in_hook()
+                                        {
+                                            tracker.last_trigger_time = now;
+                                            if kind == TriggerKind::DoubleClick {
+                                                tracker.last_double_click_trigger_time = now;
+                                            }
+                                            let req = CopyRequest {
+                                                target_hwnd: up_hwnd,
+                                                down_pt,
+                                                up_pt: pt,
+                                                dpi_scale,
+                                                kind,
+                                                both_ibeam,
+                                                expected_gen: current_gen,
+                                                is_smart_replace: state.is_smart_replace_enabled(),
+                                                allow_key_fallback: state
+                                                    .is_key_fallback_enabled(),
+                                            };
+                                            drop(tracker);
+                                            std::thread::spawn(move || run_copy_task(req));
+                                        }
+                                    } else {
+                                        drop(tracker);
+                                        // User clicked elsewhere to move cursor or deselect -> disarm smart replace.
+                                        if let Some(mut r_tracker) = REPLACE_TRACKER.try_lock() {
+                                            if r_tracker.armed {
+                                                r_tracker.armed = false;
+                                                r_tracker.preserved_text = None;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1276,40 +1656,44 @@ mod windows_impl {
         l_param: LPARAM,
     ) -> LRESULT {
         if n_code >= 0 && l_param.0 != 0 {
-            let state_opt = COPY_ON_SELECT_STATE.lock().clone();
+            let state_opt = COPY_ON_SELECT_STATE
+                .try_lock()
+                .and_then(|guard| guard.clone());
             if let Some(state) = state_opt {
                 if state.is_enabled() {
                     let msg = w_param.0 as u32;
-                    if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                        let kbd = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
-                        let flags_raw: u32 = std::mem::transmute_copy(&kbd.flags);
-                        let is_injected = (flags_raw & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED))
-                            != 0
-                            || kbd.dwExtraInfo == QOLLECT_INJECTED_EXTRA_INFO;
+                    let is_key_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                    let is_key_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
-                        if !is_injected {
-                            // Any real physical keystroke immediately cancels any pending copy task
-                            // so rapid "select then type" workflows can NEVER get hit by a delayed Ctrl+C.
+                    if is_key_down || is_key_up {
+                        let kbd = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
+                        let is_qollect_self_injected = kbd.dwExtraInfo
+                            == QOLLECT_INJECTED_EXTRA_INFO
+                            || kbd.dwExtraInfo == QOLLECT_PASTE_EXTRA_INFO;
+
+                        if !is_qollect_self_injected {
+                            // ANY non-Qollect key press OR release (including physical Ctrl-Up or
+                            // external IME/macro/RDP injected keys) immediately invalidates pending copies.
                             INPUT_GENERATION.fetch_add(1, Ordering::SeqCst);
 
-                            let vk = kbd.vkCode;
-                            let is_modifier = vk == VK_CONTROL.0 as u32
-                                || vk == VK_LCONTROL.0 as u32
-                                || vk == VK_RCONTROL.0 as u32
-                                || vk == VK_MENU.0 as u32
-                                || vk == VK_LMENU.0 as u32
-                                || vk == VK_RMENU.0 as u32
-                                || vk == VK_SHIFT.0 as u32
-                                || vk == VK_LSHIFT.0 as u32
-                                || vk == VK_RSHIFT.0 as u32
-                                || vk == VK_LWIN.0 as u32
-                                || vk == VK_RWIN.0 as u32;
-
-                            if !is_modifier {
-                                TYPING_TRACKER.lock().last_non_modifier_key_time = Instant::now();
+                            if let Some(mut typing) = TYPING_TRACKER.try_lock() {
+                                typing.last_keyboard_activity = Instant::now();
                             }
 
-                            if state.is_smart_replace_enabled() {
+                            if is_key_down && state.is_smart_replace_enabled() {
+                                let vk = kbd.vkCode;
+                                let is_modifier = vk == VK_CONTROL.0 as u32
+                                    || vk == VK_LCONTROL.0 as u32
+                                    || vk == VK_RCONTROL.0 as u32
+                                    || vk == VK_MENU.0 as u32
+                                    || vk == VK_LMENU.0 as u32
+                                    || vk == VK_RMENU.0 as u32
+                                    || vk == VK_SHIFT.0 as u32
+                                    || vk == VK_LSHIFT.0 as u32
+                                    || vk == VK_RSHIFT.0 as u32
+                                    || vk == VK_LWIN.0 as u32
+                                    || vk == VK_RWIN.0 as u32;
+
                                 let is_ctrl = is_vk_down(VK_CONTROL)
                                     || is_vk_down(VK_LCONTROL)
                                     || is_vk_down(VK_RCONTROL);
@@ -1320,36 +1704,42 @@ mod windows_impl {
 
                                 // Detect Ctrl+V (0x56 is virtual key code for 'V')
                                 if vk == 0x56 && is_ctrl && !is_alt && !is_win {
-                                    let mut r_tracker = REPLACE_TRACKER.lock();
-                                    if r_tracker.armed {
-                                        let now = Instant::now();
-                                        let cur_hwnd = GetForegroundWindow();
-                                        if now.duration_since(r_tracker.trigger_time).as_secs() <= 5
-                                            && cur_hwnd.0 as isize == r_tracker.target_hwnd
-                                        {
-                                            if let Some(ref text_to_restore) =
-                                                r_tracker.preserved_text
+                                    if let Some(mut r_tracker) = REPLACE_TRACKER.try_lock() {
+                                        if r_tracker.armed {
+                                            let now = Instant::now();
+                                            let cur_hwnd = GetForegroundWindow();
+                                            let text_to_restore = if now
+                                                .duration_since(r_tracker.trigger_time)
+                                                .as_secs()
+                                                <= 5
+                                                && cur_hwnd.0 as isize == r_tracker.target_hwnd
                                             {
-                                                if let Ok(mut cb) = arboard::Clipboard::new() {
-                                                    let _ = cb.set_text(text_to_restore.clone());
-                                                    println!("[CopyOnSelect] In-place replace detected: restored preserved text before paste");
-                                                }
+                                                r_tracker.preserved_text.take()
+                                            } else {
+                                                r_tracker.preserved_text = None;
+                                                None
+                                            };
+                                            r_tracker.armed = false;
+                                            drop(r_tracker);
+
+                                            if let Some(text) = text_to_restore {
+                                                // Non-blocking <1ms write so WH_KEYBOARD_LL can never
+                                                // hit Windows' LowLevelHooksTimeout and be silently unhooked.
+                                                let _ = try_set_clipboard_text_nonblocking(&text);
                                             }
                                         }
-                                        r_tracker.armed = false;
-                                        r_tracker.preserved_text = None;
                                     }
                                 } else {
-                                    // For non-modifier keys, if it's not backspace/delete, disarm replace tracker
                                     const VK_BACK_CODE: u32 = 0x08;
                                     const VK_DELETE_CODE: u32 = 0x2E;
                                     let is_del = vk == VK_BACK_CODE || vk == VK_DELETE_CODE;
 
                                     if !is_modifier && !is_del {
-                                        let mut r_tracker = REPLACE_TRACKER.lock();
-                                        if r_tracker.armed {
-                                            r_tracker.armed = false;
-                                            r_tracker.preserved_text = None;
+                                        if let Some(mut r_tracker) = REPLACE_TRACKER.try_lock() {
+                                            if r_tracker.armed {
+                                                r_tracker.armed = false;
+                                                r_tracker.preserved_text = None;
+                                            }
                                         }
                                     }
                                 }
@@ -1404,7 +1794,9 @@ mod windows_impl {
                 let mouse_ok = mouse_hook.is_ok();
                 let kbd_ok = kbd_hook.is_ok();
 
-                if mouse_ok || kbd_ok {
+                // Require BOTH mouse and keyboard hooks to succeed; running mouse without
+                // keyboard hook would blind typing/modifier-release cancellation.
+                if mouse_ok && kbd_ok {
                     let tid = GetCurrentThreadId();
                     let _ = tx.send(Some(tid));
                     println!(
@@ -1426,8 +1818,17 @@ mod windows_impl {
                     }
                     println!("[CopyOnSelect] Low-level hooks uninstalled");
                 } else {
+                    if let Ok(h) = mouse_hook {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                    if let Ok(h) = kbd_hook {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
                     let _ = tx.send(None);
-                    eprintln!("[CopyOnSelect] Failed to install low-level hooks");
+                    eprintln!(
+                        "[CopyOnSelect] Failed to install both low-level hooks (mouse: {}, keyboard: {}); aborted safely",
+                        mouse_ok, kbd_ok
+                    );
                 }
             });
 
@@ -1467,6 +1868,18 @@ mod windows_impl {
             println!("[CopyOnSelect] Disabled at startup; low-level hooks not installed");
         }
     }
+}
+
+pub fn cancel_pending_copy() {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::cancel_pending_copy();
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn lock_synthetic_input() -> parking_lot::MutexGuard<'static, ()> {
+    windows_impl::lock_synthetic_input()
 }
 
 pub fn start_copy_on_select_monitor(state: Arc<CopyOnSelectState>) {

@@ -402,6 +402,30 @@ function GeneralSection({
                 <span className="toggle-slider" />
               </span>
             </label>
+            <label className="setting-toggle-row" style={{ paddingLeft: 24, borderLeft: '2px solid var(--accent-color, #3b82f6)' }}>
+              <span className="toggle-label-group">
+                <span className="toggle-label">{t('settings.general.copyOnSelectKeyFallback')}</span>
+                <span className="toggle-desc">{t('settings.general.copyOnSelectKeyFallbackHint')}</span>
+              </span>
+              <span className="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(generalConfig.copy_on_select_key_fallback_enabled)}
+                  onChange={async (e) => {
+                    const checked = e.target.checked;
+                    const updated = { ...generalConfig, copy_on_select_key_fallback_enabled: checked };
+                    setGeneralConfig(updated);
+                    useAppStore.setState({ copyOnSelectKeyFallbackEnabled: checked });
+                    try {
+                      await invoke('update_general_config', { config: updated });
+                    } catch (error) {
+                      console.error('save copy_on_select_key_fallback config failed:', error);
+                    }
+                  }}
+                />
+                <span className="toggle-slider" />
+              </span>
+            </label>
           </>
         )}
         <label className="setting-toggle-row">
