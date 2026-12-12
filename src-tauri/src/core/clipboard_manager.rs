@@ -5,7 +5,9 @@ pub use crate::core::chunk_protocol::{
 };
 use crate::core::chunk_protocol::{parse_qollect_chunk_frame, ChunkSession};
 use crate::core::circuit_breaker::CircuitBreaker;
+use crate::core::code_language;
 use crate::core::content_policy;
+use crate::core::item_metadata;
 use crate::core::link_preview;
 use crate::core::models::{ClipboardContent, ClipboardItem, WindowMetadata, Workbench};
 use crate::ocr::OcrService;
@@ -23,9 +25,6 @@ use tokio::sync::{Mutex as TokioMutex, Semaphore};
 
 const APP_NAME: &str = "Qollect";
 const CLIPBOARD_ROLLBACK_SUPPRESSION_WINDOW_MS: u128 = 900;
-const MAX_AI_FILENAME_STEM_CHARS: usize = 64;
-const LOCAL_CODE_DETECT_MIN_CHARS: usize = 12;
-const LOCAL_CODE_DETECT_MAX_CHARS: usize = 20_000;
 
 #[derive(Default)]
 struct ClipboardTransitionState {
@@ -1237,89 +1236,8 @@ impl ClipboardManager {
         link_preview::merge_link_preview_metadata(metadata_json, title, url)
     }
 
-    fn sanitize_ai_filename_stem(raw: &str) -> Option<String> {
-        let mut stem: String = raw
-            .trim()
-            .chars()
-            .map(|ch| {
-                if ch.is_control()
-                    || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-                {
-                    '_'
-                } else {
-                    ch
-                }
-            })
-            .collect();
-
-        stem = stem.split_whitespace().collect::<Vec<_>>().join(" ");
-        stem = stem
-            .trim_matches(|c: char| c == ' ' || c == '.')
-            .to_string();
-        while stem.starts_with('.') {
-            stem.remove(0);
-        }
-
-        if stem.is_empty() {
-            return None;
-        }
-
-        stem = stem
-            .chars()
-            .take(MAX_AI_FILENAME_STEM_CHARS)
-            .collect::<String>();
-        stem = stem
-            .trim_matches(|c: char| c == ' ' || c == '.')
-            .to_string();
-
-        if stem.is_empty() {
-            return None;
-        }
-
-        let reserved = [
-            "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
-            "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-        ];
-        if reserved.contains(&stem.to_ascii_lowercase().as_str()) {
-            stem.push_str("_file");
-        }
-
-        Some(stem)
-    }
-
     fn merge_ai_naming_metadata(metadata_json: Option<&str>, title: &str) -> Option<String> {
-        let trimmed_title = title.trim();
-        if trimmed_title.is_empty() {
-            return None;
-        }
-        let filename_stem = Self::sanitize_ai_filename_stem(trimmed_title)?;
-
-        let mut value = metadata_json
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        let object = value.as_object_mut()?;
-        let mut naming = object
-            .get("naming")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-
-        naming.insert(
-            "title".to_string(),
-            serde_json::Value::String(trimmed_title.to_string()),
-        );
-        naming.insert(
-            "filename_stem".to_string(),
-            serde_json::Value::String(filename_stem),
-        );
-        naming.insert(
-            "source".to_string(),
-            serde_json::Value::String("ai".to_string()),
-        );
-
-        object.insert("naming".to_string(), serde_json::Value::Object(naming));
-        Some(value.to_string())
+        item_metadata::merge_ai_naming_metadata(metadata_json, title)
     }
 
     fn merge_ai_retrieval_metadata(
@@ -1327,41 +1245,7 @@ impl ClipboardManager {
         summary: Option<&str>,
         queries: &[String],
     ) -> Option<String> {
-        let valid_summary = summary.map(str::trim).filter(|s| !s.is_empty());
-        let valid_queries: Vec<String> = queries
-            .iter()
-            .map(|q| q.trim().to_string())
-            .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("none"))
-            .collect();
-
-        if valid_summary.is_none() && valid_queries.is_empty() {
-            return None;
-        }
-
-        let mut value = metadata_json
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        let object = value.as_object_mut()?;
-        let mut retrieval = object
-            .get("ai_retrieval")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-
-        if let Some(s) = valid_summary {
-            retrieval.insert("summary".to_string(), serde_json::Value::String(s.to_string()));
-        }
-
-        if !valid_queries.is_empty() {
-            retrieval.insert("queries".to_string(), serde_json::json!(valid_queries));
-        }
-
-        object.insert(
-            "ai_retrieval".to_string(),
-            serde_json::Value::Object(retrieval),
-        );
-        Some(value.to_string())
+        item_metadata::merge_ai_retrieval_metadata(metadata_json, summary, queries)
     }
 
     pub fn merge_translation_metadata(
@@ -1371,26 +1255,13 @@ impl ClipboardManager {
         translated_text: &str,
         model: &str,
     ) -> Option<String> {
-        let trimmed_text = translated_text.trim();
-        if trimmed_text.is_empty() {
-            return None;
-        }
-
-        let mut value = metadata_json
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        let object = value.as_object_mut()?;
-        let translation = serde_json::json!({
-            "source_lang": source_lang,
-            "target_lang": target_lang,
-            "text": trimmed_text,
-            "model": model,
-            "updated_at": chrono::Utc::now().timestamp(),
-        });
-
-        object.insert("translation".to_string(), translation);
-        Some(value.to_string())
+        item_metadata::merge_translation_metadata(
+            metadata_json,
+            source_lang,
+            target_lang,
+            translated_text,
+            model,
+        )
     }
 
     async fn fetch_link_title(url: &str) -> Option<String> {
@@ -2133,164 +2004,7 @@ impl ClipboardManager {
     }
 
     fn populate_local_code_language(item: &mut ClipboardItem) {
-        if item.type_ != "text" || item.code_language.is_some() {
-            return;
-        }
-        let Some(content) = item.content.as_deref() else {
-            return;
-        };
-        item.code_language = Self::detect_local_code_language(content);
-    }
-
-    fn detect_local_code_language(content: &str) -> Option<String> {
-        let trimmed = content.trim();
-        if trimmed.len() < LOCAL_CODE_DETECT_MIN_CHARS
-            || trimmed.len() > LOCAL_CODE_DETECT_MAX_CHARS
-        {
-            return None;
-        }
-
-        let ascii_bytes = trimmed.as_bytes().iter().filter(|b| b.is_ascii()).count();
-        if ascii_bytes == 0 {
-            return None;
-        }
-        let non_ascii_ratio = 1.0f32 - (ascii_bytes as f32 / trimmed.len() as f32);
-        if non_ascii_ratio > 0.35 {
-            return None;
-        }
-
-        if !Self::looks_like_code_fast(trimmed) {
-            return None;
-        }
-
-        let lower = trimmed.to_ascii_lowercase();
-        let upper = trimmed.to_ascii_uppercase();
-
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
-        {
-            return Some("json".to_string());
-        }
-
-        if Self::looks_like_yaml(trimmed) {
-            return Some("yaml".to_string());
-        }
-
-        if (upper.contains("SELECT ") && upper.contains(" FROM "))
-            || upper.contains("INSERT INTO ")
-            || upper.contains("UPDATE ")
-            || upper.contains("DELETE FROM ")
-            || upper.contains("CREATE TABLE ")
-            || upper.contains("ALTER TABLE ")
-        {
-            return Some("sql".to_string());
-        }
-
-        if lower.contains("#!/bin/bash")
-            || lower.contains("#!/usr/bin/env bash")
-            || (lower.contains("echo ") && (lower.contains("$(") || lower.contains("fi\n")))
-        {
-            return Some("bash".to_string());
-        }
-
-        if lower.contains("<?xml")
-            || lower.contains("<!doctype html")
-            || lower.contains("<html")
-            || (lower.contains("</") && lower.contains('>') && lower.contains('<'))
-        {
-            return Some("html".to_string());
-        }
-
-        if lower.contains("fn ")
-            && (lower.contains("let ")
-                || lower.contains("impl ")
-                || lower.contains("pub ")
-                || lower.contains("::"))
-        {
-            return Some("rust".to_string());
-        }
-
-        if lower.contains("package main") && lower.contains("func ") {
-            return Some("go".to_string());
-        }
-
-        if lower.contains("def ")
-            || (lower.contains("import ") && lower.contains(":\n") && lower.contains("\n    "))
-        {
-            return Some("python".to_string());
-        }
-
-        if lower.contains("interface ")
-            || lower.contains("type ")
-            || lower.contains(": string")
-            || lower.contains(": number")
-            || lower.contains(": boolean")
-        {
-            return Some("typescript".to_string());
-        }
-
-        if lower.contains("#include") || lower.contains("std::") || lower.contains("cout <<") {
-            return Some("cpp".to_string());
-        }
-
-        if lower.contains("public class ")
-            || lower.contains("private static ")
-            || lower.contains("system.out.println(")
-        {
-            return Some("java".to_string());
-        }
-
-        if lower.contains("function ")
-            || lower.contains("=>")
-            || ((lower.contains("const ") || lower.contains("let ") || lower.contains("var "))
-                && (lower.contains('=') || lower.contains(';')))
-        {
-            return Some("javascript".to_string());
-        }
-
-        None
-    }
-
-    fn looks_like_yaml(text: &str) -> bool {
-        // 排除被 JSON 包裹的内容
-        if (text.starts_with('{') && text.ends_with('}'))
-            || (text.starts_with('[') && text.ends_with(']'))
-        {
-            return false;
-        }
-
-        // 排除含明显 HTML/XML 闭合标签的内容
-        if text.contains("</") || text.contains("<!DOCTYPE") || text.contains("<html") {
-            return false;
-        }
-
-        let lines: Vec<&str> = text
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .collect();
-        if lines.len() < 2 {
-            return false;
-        }
-
-        let mut yaml_structural_lines = 0;
-        for line in &lines {
-            if *line == "---"
-                || line.starts_with("#")
-                || line.starts_with("- ")
-                || (line.contains(':') && !line.starts_with("http://") && !line.starts_with("https://"))
-            {
-                yaml_structural_lines += 1;
-            }
-        }
-
-        // 绝大部分有效行具备 YAML 结构特征（键值对、列表项、注释、---）
-        let ratio = yaml_structural_lines as f32 / lines.len() as f32;
-        ratio >= 0.7 && lines.iter().any(|l| l.contains(':') || l.starts_with("- "))
-    }
-
-    fn looks_like_code_fast(text: &str) -> bool {
-        content_policy::looks_like_code_fast(text)
+        code_language::populate_local_code_language(item);
     }
 
     /// Delete image files (original + thumbnail) strictly confined inside `image_dir`.
