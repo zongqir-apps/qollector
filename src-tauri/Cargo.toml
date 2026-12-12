@@ -45,10 +45,7 @@ zstd = "0.13"
 jieba-rs = { version = "0.8", default-features = false, features = ["default-dict"] }
 qrcode = { version = "0.14", default-features = false }
 rust-s3 = { version = "0.35", default-features = false, features = ["tokio-rustls-tls"] }
-hmac = "0.12"
-sha2 = "0.10"
 hex = "0.4"
-hostname = "0.4"
 mimalloc = { version = "0.1", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
 
@@ -78,7 +75,6 @@ windows = { version = "0.58", features = [
 ] }
 uiautomation = { version = "0.25", features = ["event"] }
 drag = "2.1.0"
-winreg = "0.55"
 
 # Linux specific
 [target.'cfg(target_os = "linux")'.dependencies]

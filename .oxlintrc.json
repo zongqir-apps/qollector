@@ -12,8 +12,7 @@
   "ignorePatterns": [
     "dist/**",
     "node_modules/**",
-    "src-tauri/**",
-    "src/ocr-integration-example.js"
+    "src-tauri/**"
   ],
   "rules": {
     "no-undef": "error",

@@ -7,8 +7,17 @@ dist/
 # Rust
 target/
 src-tauri/target/
+src-tauri/target-*/
 tools/**/target/
 target-start-up-check/
+
+# Debug / Playwright scratch
+.playwright-cli/
+output/playwright/
+*.code-workspace
+test_request.json
+test_mcp.sh
+diagnose-startup.bat
 
 # IDE
 .vscode/
