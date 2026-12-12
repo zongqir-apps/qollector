@@ -447,34 +447,40 @@ function App() {
       prewarmTimer = window.setTimeout(warmup, 250);
     }
 
+    const isAppLocked = () => {
+      const state = useAppStore.getState();
+      return !state.lockStatusLoaded || (state.isLocked && state.hasPassword);
+    };
+
     console.log('[Perf:App] Setting up event listeners at', performance.now().toFixed(1), 'ms');
     const unlistenClipboardPromise = listen('clipboard-changed', async () => {
+      if (isAppLocked()) return;
       loadItems();
     });
     const unlistenChunkProgressPromise = listen('clipboard-chunk-progress', (event) => {
+      if (isAppLocked()) return;
       const { index, total } = event.payload || {};
       showAppFeedback(t('item.chunkReceivedProgress', { index, total }), 'info', 1600);
     });
     const unlistenChunkCompletePromise = listen('clipboard-chunk-complete', (event) => {
+      if (isAppLocked()) return;
       const { total, char_count } = event.payload || {};
       showAppFeedback(t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
       loadItems();
     });
     const unlistenChunkTimeoutPromise = listen('clipboard-chunk-timeout', (event) => {
+      if (isAppLocked()) return;
       const { received, total } = event.payload || {};
       showAppFeedback(t('item.chunkTimeoutWarning', { received, total }), 'error', 3600);
     });
     const unlistenQuickInputPromise = listen(QUICK_NOTE_SAVED_EVENT, () => {
+      if (isAppLocked()) return;
       loadItems();
     });
     const unlistenOpenSettingsPromise = listen('open-settings', () => {
+      if (isAppLocked()) return;
       setShowSettings(true);
     });
-
-    const isAppLocked = () => {
-      const state = useAppStore.getState();
-      return !state.lockStatusLoaded || (state.isLocked && state.hasPassword);
-    };
 
     const handleWindowFocusOrVisible = () => {
       if (isAppLocked()) return;
