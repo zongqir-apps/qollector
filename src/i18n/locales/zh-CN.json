@@ -6,7 +6,11 @@
     "clear": "清除",
     "confirm": "确定",
     "close": "关闭",
-    "back": "返回"
+    "back": "返回",
+    "copy": "复制",
+    "retry": "重试",
+    "untitled": "(无标题)",
+    "defaultPortPlaceholder": "{{port}} (默认)"
   },
   "app": {
     "title": "Qollect",
@@ -228,12 +232,14 @@
     "recognizedText": "识别文本",
     "copyRecognizedText": "复制识别文本",
     "ocrCopied": "识别文本已复制",
+    "noTextRecognized": "未识别到有效文字",
+    "ocrFailed": "OCR 识别失败: {{error}}",
     "imageOnlyView": "仅看图片",
     "imageHoverZoomHint": "双击图片或点击右上角放大查看，进入后可滚轮缩放",
     "imageLightboxHint": "滚轮缩放，按住左键拖动平移，Esc 关闭",
     "file": "文件",
     "source": "来源",
-    "unknown": "Unknown",
+    "unknown": "未知",
     "clickToFilter": "点击筛选此标签",
     "clickToFilterType": "点击筛选此类型",
     "delete": "删除",
@@ -406,6 +412,7 @@
       "testFailed": "连接失败: {{error}}",
       "apiKeyRequired": "请先填写 API Key 再测试",
       "serviceUnavailable": "无法连接识别服务，请检查 API Key 是否正确",
+      "notConfigured": "OCR 服务未初始化，请先在设置中配置",
       "providers": {
         "Native": "系统内置 OCR — 免费，无需安装",
         "Local": "本地识别（Tesseract）— 免费，需安装",
@@ -530,6 +537,7 @@
       "chatContextProbeTargetMiss": "未命中聊天窗口白名单（非微信/企微）",
       "chatContextProbeCaptured": "截图成功：{{width}}x{{height}}，体积 {{size}} KB",
       "chatContextProbeUploadSuccess": "已成功同步发送到 Collector",
+      "chatContextProbeLocalOcrCount": "({{count}} 条)",
       "chatContextProbeUploadFailed": "发送失败：{{error}}",
       "chatContextProbePreview": "捕获画面实时预览："
     },
@@ -1265,6 +1273,7 @@
     },
     "mode": {
       "mini": "已切换到迷你模式",
+      "normal": "已恢复多功能模式",
       "left": "已切换到列表模式",
       "right": "已切换到工作区",
       "all": "已切换到全览模式"

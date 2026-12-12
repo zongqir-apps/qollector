@@ -121,9 +121,8 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
         anchor: SETTINGS_SEARCH_ANCHOR.integrationsShare,
         title: t('settings.tabs.share'),
         keywords: [
-          t('settings.share.provider'),
-          t('settings.share.endpoint'),
-          t('settings.share.bucket'),
+          t('settings.share.e2eeTitle'),
+          t('settings.share.relayUrlLabel'),
           t('settings.share.testConnection'),
         ],
       },

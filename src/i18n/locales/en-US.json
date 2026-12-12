@@ -6,7 +6,11 @@
     "clear": "Clear",
     "confirm": "Confirm",
     "close": "Close",
-    "back": "Back"
+    "back": "Back",
+    "copy": "Copy",
+    "retry": "Retry",
+    "untitled": "(Untitled)",
+    "defaultPortPlaceholder": "{{port}} (Default)"
   },
   "app": {
     "title": "Qollect",
@@ -228,6 +232,8 @@
     "recognizedText": "Recognized Text",
     "copyRecognizedText": "Copy recognized text",
     "ocrCopied": "Recognized text copied",
+    "noTextRecognized": "No text recognized",
+    "ocrFailed": "OCR failed: {{error}}",
     "imageOnlyView": "Image only",
     "imageHoverZoomHint": "Double-click the image or use the top-right zoom button to open zoom mode",
     "imageLightboxHint": "Use mouse wheel to zoom, drag with left button, press Esc to close",
@@ -319,6 +325,7 @@
     },
     "mode": {
       "mini": "Switched to Mini mode",
+      "normal": "Switched to Standard mode",
       "left": "Switched to List mode",
       "right": "Switched to Workbench",
       "all": "Switched to Overview mode"
@@ -432,6 +439,7 @@
       "testFailed": "Connection failed: {{error}}",
       "apiKeyRequired": "Please enter your API Key before testing",
       "serviceUnavailable": "Cannot reach the recognition service — please check your API Key",
+      "notConfigured": "OCR service is not initialized; please configure it in Settings",
       "providers": {
         "Native": "Built-in OCR — free, no install needed",
         "Local": "Local (Tesseract) — free, requires install",
@@ -556,6 +564,7 @@
       "chatContextProbeTargetMiss": "Not matched in chat whitelist (not WeChat/WeCom)",
       "chatContextProbeCaptured": "Captured: {{width}}x{{height}}, size {{size}} KB",
       "chatContextProbeUploadSuccess": "Successfully synced to Collector",
+      "chatContextProbeLocalOcrCount": "({{count}} msgs)",
       "chatContextProbeUploadFailed": "Upload failed: {{error}}",
       "chatContextProbePreview": "Captured snapshot preview:"
     },

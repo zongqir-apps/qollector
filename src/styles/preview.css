@@ -1,4 +1,4 @@
-/* ========== 棰勮椤?========== */
+/* ========== 预览页 ========== */
 .preview-panel {
   flex: 1;
   display: flex;
@@ -666,7 +666,7 @@
   background: var(--state-error-bg);
 }
 
-/* 棰勮椤垫爣绛惧尯 - 鑷€傚簲瀹藉害 */
+/* 预览页标签区 - 自适应宽度 */
 .preview-tags-section {
   padding: 8px 16px;
   border-bottom: 1px solid var(--control-panel-border);

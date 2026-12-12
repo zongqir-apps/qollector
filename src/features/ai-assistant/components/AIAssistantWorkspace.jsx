@@ -413,14 +413,14 @@ function AIAssistantWorkspace({
             {scenarioMode === 'code_log' ? <Code2 size={11} /> : <FileText size={11} />}
             <span>
               {scenarioMode === 'code_log'
-                ? t('aiAssistant.scenario.codeLog', '代码/排错')
-                : t('aiAssistant.scenario.text', '通用文本')}
+                ? t('aiAssistant.scenario.codeLog')
+                : t('aiAssistant.scenario.generalText')}
             </span>
           </div>
 
           <span className="ai-workspace-meta-tag">
             {t(`aiAssistant.sourceType.${sourceType}`, { defaultValue: sourceType })} ·{' '}
-            {sourceText.length} 字
+            {t('aiAssistant.chars', { count: sourceText.length })}
           </span>
         </div>
 

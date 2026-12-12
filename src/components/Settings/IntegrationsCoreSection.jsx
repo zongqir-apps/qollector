@@ -378,7 +378,7 @@ function IntegrationsCoreSection({
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <strong>
-                            {chatProbeResult.result.source_app || 'Unknown'} · {chatProbeResult.result.window_title || '(无标题)'}
+                            {chatProbeResult.result.source_app || t('item.unknown')} · {chatProbeResult.result.window_title || t('common.untitled')}
                           </strong>
                           <span
                             className={`badge ${chatProbeResult.result.is_chat_target ? 'badge-success' : 'badge-warning'}`}
@@ -433,7 +433,7 @@ function IntegrationsCoreSection({
                         {chatProbeResult.result.uploaded ? (
                           <div style={{ color: 'var(--success-color, #2f9e44)', fontWeight: 500, marginTop: '0.25rem' }}>
                             ✅ {t('settings.general.chatContextProbeUploadSuccess')}
-                            {chatProbeResult.result.engine === 'local_ocr' && ` (${chatProbeResult.result.message_count} 条)`}
+                            {chatProbeResult.result.engine === 'local_ocr' && ` ${t('settings.general.chatContextProbeLocalOcrCount', { count: chatProbeResult.result.message_count })}`}
                           </div>
                         ) : (
                           chatProbeResult.result.error && (
@@ -591,7 +591,9 @@ function IntegrationsCoreSection({
                     <input
                       type="number"
                       value={emailRelayConfig.smtp_port || ''}
-                      placeholder={emailRelayConfig.encryption === 'tls' ? '465 (默认)' : emailRelayConfig.encryption === 'starttls' ? '587 (默认)' : '25 (默认)'}
+                      placeholder={t('common.defaultPortPlaceholder', {
+                        port: emailRelayConfig.encryption === 'tls' ? 465 : emailRelayConfig.encryption === 'starttls' ? 587 : 25,
+                      })}
                       onChange={(e) => setEmailRelayConfig({ ...emailRelayConfig, smtp_port: e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0 })}
                       className="setting-input"
                     />

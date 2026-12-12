@@ -1,4 +1,4 @@
-/* ========== macOS 椋庢牸鍙屾爮宸ヤ綔鍖?========== */
+/* ========== macOS 风格双栏工作区 ========== */
 .workspace {
   flex: 1;
   display: flex;
@@ -7,7 +7,7 @@
   z-index: 1;
 }
 
-/* ========== 宸︽爮锛氬巻鍙叉祦 ========== */
+/* ========== 左栏：历史流 ========== */
 .history-stream {
   width: 340px;
   min-width: 220px;
@@ -42,7 +42,7 @@
   font-synthesis: none;
 }
 
-/* ========== 鍒嗗壊绾?========== */
+/* ========== 分割线 ========== */
 .resize-handle {
   width: 1px;
   cursor: col-resize;
@@ -51,7 +51,7 @@
   position: relative;
 }
 
-/* 鎵╁睍鐐瑰嚮鍖哄煙 */
+/* 扩展点击区域 */
 .resize-handle::after {
   content: '';
   position: absolute;
@@ -61,13 +61,13 @@
   right: -4px;
 }
 
-/* hover 鐘舵€侊細鏄剧ず缁嗙嚎 */
+/* hover 状态：显示细线 */
 .resize-handle:hover {
   background: var(--text-tertiary);
   opacity: 0.2;
 }
 
-/* active 鐘舵€侊細绋嶅井鏄庢樉 */
+/* active 状态：稍微明显 */
 .resize-handle:active {
   background: var(--accent-color);
   opacity: 0.35;
@@ -531,7 +531,7 @@
 
 
 
-/* ========== macOS 椋庢牸绱у噾鍗＄墖 ========== */
+/* ========== macOS 风格紧凑卡片 ========== */
 .compact-card {
   background: var(--compact-card-bg, var(--bg-card));
   border-radius: 10px;

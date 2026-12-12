@@ -1,7 +1,7 @@
 @import './history.css';
 @import './preview.css';
 
-/* ========== 鍙虫爮锛氬鎬侀潰鏉?========== */
+/* ========== 右栏：多态面板 ========== */
 .polymorphic-panel {
   flex: 1;
   min-width: 0;
@@ -30,12 +30,12 @@
 }
 
 
-/* ========== Mini 妯″紡閫傞厤 ========== */
+/* ========== Mini 模式适配 ========== */
 .app.mini-mode .workspace {
   flex-direction: column;
 }
 
-/* ========== 閫氱敤 ========== */
+/* ========== 通用 ========== */
 .copy-success-toast {
   position: absolute;
   top: 50%;

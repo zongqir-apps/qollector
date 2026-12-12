@@ -517,8 +517,8 @@ function PreviewPanelContent({ item }) {
       const isNotConfigured = rawMsg.includes('not initialized') || rawMsg.includes('未初始化');
       showPreviewToast(
         isNotConfigured
-          ? t('settings.ocr.notConfigured', { defaultValue: 'OCR 服务未初始化，请先在设置中配置' })
-          : t('item.ocrFailed', { defaultValue: `OCR 识别失败: ${rawMsg}` })
+          ? t('settings.ocr.notConfigured')
+          : t('item.ocrFailed', { error: rawMsg })
       );
     }
   }, [handleOCR, item, ocrProcessing, showPreviewToast, t]);
