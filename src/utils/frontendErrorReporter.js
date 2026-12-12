@@ -28,6 +28,14 @@ export function normalizeFrontendError(errorLike, fallbackMessage = 'Unknown fro
   return { message: String(errorLike), stack: '' };
 }
 
+/**
+ * @param {{
+ *   reportFn?: (payload: { source: string, message: string, stack: string | null }) => any,
+ *   dedupeWindowMs?: number,
+ *   maxPerMinute?: number,
+ *   nowFn?: () => number,
+ * }} [options]
+ */
 export function createFrontendErrorReporter({
   reportFn,
   dedupeWindowMs = 5000,

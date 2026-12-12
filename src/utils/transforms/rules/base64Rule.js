@@ -28,8 +28,10 @@ export function safeBase64Decode(text) {
         bytes[i] = binary.charCodeAt(i);
       }
       decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } else if (typeof globalThis.Buffer !== 'undefined') {
+      decoded = globalThis.Buffer.from(standardB64, 'base64').toString('utf8');
     } else {
-      decoded = Buffer.from(standardB64, 'base64').toString('utf8');
+      return null;
     }
 
     // 检查控制字符比例，排除乱码二进制文件

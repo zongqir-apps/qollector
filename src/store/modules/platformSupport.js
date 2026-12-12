@@ -1,7 +1,7 @@
 export const detectClientPlatform = () => {
   if (typeof navigator === 'undefined') return 'other';
   const raw = (
-    navigator.userAgentData?.platform
+    /** @type {any} */ (navigator).userAgentData?.platform
     || navigator.platform
     || navigator.userAgent
     || ''

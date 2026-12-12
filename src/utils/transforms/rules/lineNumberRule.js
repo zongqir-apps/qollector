@@ -17,6 +17,7 @@ export function stripLineNumbers(text) {
   if (nonEmptyLines.length < 2) return null;
 
   let matchCount = 0;
+  /** @type {number | null} */
   let lastNum = null;
   let isSequential = true;
 

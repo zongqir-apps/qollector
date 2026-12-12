@@ -138,7 +138,7 @@ export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify) {
   }
 
   try {
-    const rawHtml = safeMarked.parse(textToParse);
+    const rawHtml = /** @type {string} */ (safeMarked.parse(textToParse, { async: false }));
     const hasSanitizer = sanitizer && typeof sanitizer.sanitize === 'function';
     let sanitizedHtml = hasSanitizer
       ? sanitizer.sanitize(rawHtml, PURIFY_CONFIG)

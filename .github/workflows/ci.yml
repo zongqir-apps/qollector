@@ -8,12 +8,10 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
-      - 'collector/**'
   pull_request:
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
-      - 'collector/**'
   workflow_dispatch:
 
 concurrency:
@@ -26,10 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: 'npm'
@@ -46,12 +44,30 @@ jobs:
       - name: Production frontend build
         run: npm run build
 
+  collector-test:
+    name: Collector Go Vet & Race Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.21'
+
+      - name: Go vet & race unit tests
+        working-directory: collector
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
   windows-rust-gate:
     name: Windows Rust Check, Test & Clippy
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Disable Windows Defender
         shell: powershell

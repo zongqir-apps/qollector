@@ -41,6 +41,7 @@ export function splitTextIntoChunks(text, maxChunkSize = DEFAULT_CHUNK_THRESHOLD
       const linesInSlice = (slice.match(/\n/g) || []).length;
       chunks.push({
         index: chunks.length + 1,
+        total: 0,
         content: slice,
         charCount: slice.length,
         startLine: currentLineNumber,
@@ -84,6 +85,7 @@ export function splitTextIntoChunks(text, maxChunkSize = DEFAULT_CHUNK_THRESHOLD
     const linesInChunk = (chunkContent.match(/\n/g) || []).length;
     chunks.push({
       index: chunks.length + 1,
+      total: 0,
       content: chunkContent,
       charCount: chunkContent.length,
       startLine: currentLineNumber,

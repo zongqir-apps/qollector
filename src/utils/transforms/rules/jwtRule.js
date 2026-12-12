@@ -26,7 +26,10 @@ export function safeJwtDecode(text) {
       }
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     }
-    return Buffer.from(standard, 'base64').toString('utf8');
+    if (typeof globalThis.Buffer !== 'undefined') {
+      return globalThis.Buffer.from(standard, 'base64').toString('utf8');
+    }
+    throw new Error('Base64 decoder unavailable');
   };
 
   try {

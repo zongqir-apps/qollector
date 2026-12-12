@@ -3,7 +3,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const ROOT_DIR = process.cwd();
-const STYLE_ROOT = path.join(ROOT_DIR, 'src', 'styles');
+const STYLE_ROOT = path.join(ROOT_DIR, 'src');
 const BASELINE_PATH = path.join(ROOT_DIR, 'scripts', 'style-guard-baseline.json');
 const ALLOW_MARKER = 'style-guard-allow';
 

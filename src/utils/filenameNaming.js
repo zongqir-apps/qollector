@@ -130,6 +130,10 @@ export const getAiRetrievalFromMetadata = (metadata) => {
   };
 };
 
+/**
+ * @param {any} metadata
+ * @param {{ summary?: string, queries?: string[] }} [retrieval]
+ */
 export const mergeAiRetrievalIntoMetadata = (metadata, { summary, queries } = {}) => {
   const normalizedSummary = typeof summary === 'string' ? summary.trim() : '';
   const normalizedQueries = Array.isArray(queries)
