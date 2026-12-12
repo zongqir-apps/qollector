@@ -3,6 +3,19 @@ use async_trait::async_trait;
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn new_tesseract_command() -> Command {
+    let mut cmd = Command::new("tesseract");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// 本地 Tesseract OCR 实现
 ///
 /// 通过命令行调用 tesseract 可执行文件
@@ -18,7 +31,7 @@ impl LocalOcr {
     /// 检查 Tesseract 是否已安装
     pub fn check_tesseract_installed() -> bool {
         // 尝试执行 tesseract --version
-        Command::new("tesseract").arg("--version").output().is_ok()
+        new_tesseract_command().arg("--version").output().is_ok()
     }
 
     /// 执行 OCR 识别
@@ -38,7 +51,7 @@ impl LocalOcr {
 
         // 调用 tesseract
         // tesseract image.png output -l chi_sim+eng
-        let output = Command::new("tesseract")
+        let output = new_tesseract_command()
             .arg(image_path)
             .arg(&output_base)
             .arg("-l")
@@ -111,6 +124,8 @@ impl OcrProvider for LocalOcr {
     }
 
     async fn is_available(&self) -> bool {
-        Self::check_tesseract_installed()
+        tokio::task::spawn_blocking(Self::check_tesseract_installed)
+            .await
+            .unwrap_or(false)
     }
 }

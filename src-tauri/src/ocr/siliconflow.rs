@@ -91,11 +91,15 @@ impl SiliconFlowOcr {
 
     async fn read_image_to_base64(&self, image_path: &str) -> Result<String, OcrError> {
         let image_data = tokio::fs::read(image_path).await?;
-        Ok(super::preprocess_image_for_vlm(&image_data))
+        tokio::task::spawn_blocking(move || super::preprocess_image_for_vlm(&image_data))
+            .await
+            .map_err(|e| OcrError::ImageError(format!("Image preprocess task failed: {}", e)))
     }
 
-    fn bytes_to_base64(&self, image_data: &[u8]) -> String {
-        super::preprocess_image_for_vlm(image_data)
+    async fn bytes_to_base64_async(&self, image_data: Vec<u8>) -> Result<String, OcrError> {
+        tokio::task::spawn_blocking(move || super::preprocess_image_for_vlm(&image_data))
+            .await
+            .map_err(|e| OcrError::ImageError(format!("Image preprocess task failed: {}", e)))
     }
 
     async fn call_api(&self, image_base64: String) -> Result<OcrResult, OcrError> {
@@ -177,7 +181,7 @@ impl OcrProvider for SiliconFlowOcr {
     }
 
     async fn recognize_bytes(&self, image_data: &[u8]) -> Result<OcrResult, OcrError> {
-        let image_base64 = self.bytes_to_base64(image_data);
+        let image_base64 = self.bytes_to_base64_async(image_data.to_vec()).await?;
         self.call_api(image_base64).await
     }
 

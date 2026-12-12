@@ -670,8 +670,10 @@ pub async fn get_health_report(
 }
 
 #[tauri::command]
-pub fn get_runtime_diagnostics() -> Result<RuntimeDiagnosticsSnapshot, String> {
-    Ok(collect_runtime_diagnostics_snapshot())
+pub async fn get_runtime_diagnostics() -> Result<RuntimeDiagnosticsSnapshot, String> {
+    tokio::task::spawn_blocking(collect_runtime_diagnostics_snapshot)
+        .await
+        .map_err(|e| format!("Failed to collect runtime diagnostics: {}", e))
 }
 
 #[tauri::command]

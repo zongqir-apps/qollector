@@ -754,12 +754,18 @@ pub fn run() {
 
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
-                let snapshot_early = collect_runtime_diagnostics_snapshot();
-                log_runtime_diagnostics("t+1.8s", &snapshot_early);
+                if let Ok(snapshot_early) =
+                    tokio::task::spawn_blocking(collect_runtime_diagnostics_snapshot).await
+                {
+                    log_runtime_diagnostics("t+1.8s", &snapshot_early);
+                }
 
                 tokio::time::sleep(std::time::Duration::from_millis(6200)).await;
-                let snapshot_settled = collect_runtime_diagnostics_snapshot();
-                log_runtime_diagnostics("t+8.0s", &snapshot_settled);
+                if let Ok(snapshot_settled) =
+                    tokio::task::spawn_blocking(collect_runtime_diagnostics_snapshot).await
+                {
+                    log_runtime_diagnostics("t+8.0s", &snapshot_settled);
+                }
             });
 
             Ok(())

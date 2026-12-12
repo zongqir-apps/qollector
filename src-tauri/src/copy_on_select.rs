@@ -1373,6 +1373,45 @@ mod windows_impl {
         }
     }
 
+    const MAX_CONCURRENT_COPY_TASKS: usize = 4;
+    static ACTIVE_COPY_TASKS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    struct CopyTaskSlotGuard;
+    impl Drop for CopyTaskSlotGuard {
+        fn drop(&mut self) {
+            ACTIVE_COPY_TASKS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn spawn_bounded_copy_task(req: CopyRequest) {
+        let mut current = ACTIVE_COPY_TASKS.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_CONCURRENT_COPY_TASKS {
+                return;
+            }
+            match ACTIVE_COPY_TASKS.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(next) => current = next,
+            }
+        }
+        if std::thread::Builder::new()
+            .name("qollect-copy-select".to_string())
+            .spawn(move || {
+                let _guard = CopyTaskSlotGuard;
+                run_copy_task(req);
+            })
+            .is_err()
+        {
+            ACTIVE_COPY_TASKS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     fn run_copy_task(req: CopyRequest) {
         let target_hwnd = HWND(req.target_hwnd as *mut std::ffi::c_void);
         if target_hwnd.is_invalid() {
@@ -1391,10 +1430,13 @@ mod windows_impl {
 
         // Capture previous clipboard text only after settle & exclusion gates pass,
         // avoiding unnecessary OpenClipboard contention on cancelled/excluded clicks.
+        // Cap preserved smart-replace text at 64 KiB so huge payloads are never retained in memory.
+        const MAX_SMART_REPLACE_PRESERVED_BYTES: usize = 64 * 1024;
         let preserved_text = if req.is_smart_replace {
             arboard::Clipboard::new()
                 .ok()
                 .and_then(|mut cb| cb.get_text().ok())
+                .filter(|t| t.len() <= MAX_SMART_REPLACE_PRESERVED_BYTES)
         } else {
             None
         };
@@ -1635,7 +1677,7 @@ mod windows_impl {
                                                     .is_key_fallback_enabled(),
                                             };
                                             drop(tracker);
-                                            std::thread::spawn(move || run_copy_task(req));
+                                            spawn_bounded_copy_task(req);
                                         }
                                     } else {
                                         drop(tracker);

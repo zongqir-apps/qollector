@@ -38,14 +38,19 @@ pub async fn export_workbench_text(
     let base_name = sanitize_file_stem(default_name.as_deref().unwrap_or("qollect_workbench"));
     let file_name = format!("{}.{}", base_name, ext);
 
-    let save_path = rfd::FileDialog::new()
-        .set_file_name(&file_name)
-        .add_filter(filter_name, &[ext])
-        .save_file()
-        .ok_or_else(|| "CANCELLED".to_string())?;
+    let save_path = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+        let chosen = rfd::FileDialog::new()
+            .set_file_name(&file_name)
+            .add_filter(filter_name, &[ext])
+            .save_file()
+            .ok_or_else(|| "CANCELLED".to_string())?;
 
-    std::fs::write(&save_path, content)
-        .map_err(|error| format!("Failed to write export file: {}", error))?;
+        std::fs::write(&chosen, content)
+            .map_err(|error| format!("Failed to write export file: {}", error))?;
+        Ok(chosen)
+    })
+    .await
+    .map_err(|error| format!("Export task failed: {}", error))??;
 
     Ok(save_path.to_string_lossy().to_string())
 }

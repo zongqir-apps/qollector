@@ -46,6 +46,8 @@ pub struct ClipboardManager {
     ai_config: Arc<Mutex<AIConfig>>,
     ocr_config: Arc<Mutex<Option<OcrService>>>,
     ai_semaphore: Arc<Semaphore>, // AI request serialization control
+    link_preview_semaphore: Arc<Semaphore>, // Bound concurrent background link-preview fetches
+    ocr_semaphore: Arc<Semaphore>, // Bound concurrent background auto-OCR tasks
     transition_state: Arc<Mutex<ClipboardTransitionState>>,
     app_handle: AppHandle,
     pub paused: Arc<AtomicBool>,
@@ -81,6 +83,8 @@ impl ClipboardManager {
             ai_config,
             ocr_config,
             ai_semaphore: Arc::new(Semaphore::new(1)), // Allow only one AI request at a time.
+            link_preview_semaphore: Arc::new(Semaphore::new(2)),
+            ocr_semaphore: Arc::new(Semaphore::new(2)),
             transition_state: Arc::new(Mutex::new(ClipboardTransitionState::default())),
             app_handle,
             paused: Arc::new(AtomicBool::new(false)),
@@ -226,6 +230,8 @@ impl ClipboardManager {
         let ai_config = self.ai_config.clone();
         let ocr_config = self.ocr_config.clone();
         let ai_semaphore = self.ai_semaphore.clone();
+        let link_preview_semaphore = self.link_preview_semaphore.clone();
+        let ocr_semaphore = self.ocr_semaphore.clone();
         let transition_state = self.transition_state.clone();
         let app_handle = self.app_handle.clone();
         let paused = self.paused.clone();
@@ -240,6 +246,8 @@ impl ClipboardManager {
             let ai_config = ai_config.clone();
             let ocr_config = ocr_config.clone();
             let ai_semaphore = ai_semaphore.clone();
+            let link_preview_semaphore = link_preview_semaphore.clone();
+            let ocr_semaphore = ocr_semaphore.clone();
             let transition_state = transition_state.clone();
             let app_handle = app_handle.clone();
             let paused = paused.clone();
@@ -260,6 +268,8 @@ impl ClipboardManager {
                     ai_config,
                     ocr_config,
                     ai_semaphore,
+                    link_preview_semaphore,
+                    ocr_semaphore,
                     transition_state,
                     app_handle,
                     chunk_buffer,
@@ -433,6 +443,8 @@ impl ClipboardManager {
         ai_config: Arc<Mutex<AIConfig>>,
         ocr_config: Arc<Mutex<Option<OcrService>>>,
         ai_semaphore: Arc<Semaphore>,
+        link_preview_semaphore: Arc<Semaphore>,
+        ocr_semaphore: Arc<Semaphore>,
         transition_state: Arc<Mutex<ClipboardTransitionState>>,
         app_handle: AppHandle,
         chunk_buffer: Arc<Mutex<std::collections::HashMap<String, ChunkSession>>>,
@@ -472,43 +484,137 @@ impl ClipboardManager {
                         "[ChunkProtocol] Received chunk {}/{} for session '{}' ({} chars)",
                         index, total, session_id, payload.len()
                     );
-                    let mut buffer = chunk_buffer.lock();
-                    buffer.retain(|_, s| s.last_updated.elapsed() < std::time::Duration::from_secs(60));
+                    let chunk_action = {
+                        let mut buffer = chunk_buffer.lock();
+                        buffer.retain(|_, s| {
+                            s.last_updated.elapsed() < std::time::Duration::from_secs(60)
+                        });
 
-                    let is_new_session = !buffer.contains_key(&session_id);
-                    let session = buffer.entry(session_id.clone()).or_insert_with(|| ChunkSession {
-                        total,
-                        chunks: std::collections::HashMap::new(),
-                        last_updated: std::time::Instant::now(),
-                    });
-                    session.chunks.insert(index, payload);
-                    session.last_updated = std::time::Instant::now();
-                    let received_count = session.chunks.len();
+                        let is_new_session = !buffer.contains_key(&session_id);
+                        if is_new_session
+                            && buffer.len()
+                                >= crate::core::chunk_protocol::MAX_ACTIVE_CHUNK_SESSIONS
+                        {
+                            eprintln!(
+                                "[ChunkProtocol] Rejecting session '{}': max concurrent sessions ({}) reached",
+                                session_id,
+                                crate::core::chunk_protocol::MAX_ACTIVE_CHUNK_SESSIONS
+                            );
+                            None
+                        } else {
+                            let session =
+                                buffer
+                                    .entry(session_id.clone())
+                                    .or_insert_with(|| ChunkSession {
+                                        total,
+                                        chunks: std::collections::HashMap::new(),
+                                        total_bytes: 0,
+                                        last_updated: std::time::Instant::now(),
+                                    });
 
-                    if is_new_session {
-                        // Watchdog: alert user if session does not finish within 12 seconds
+                            if session.total != total {
+                                eprintln!(
+                                    "[ChunkProtocol] Rejecting chunk {}/{} for session '{}': mismatched total (expected {})",
+                                    index, total, session_id, session.total
+                                );
+                                None
+                            } else {
+                                let prev_len =
+                                    session.chunks.get(&index).map(|s| s.len()).unwrap_or(0);
+                                let next_total_bytes = session
+                                    .total_bytes
+                                    .saturating_sub(prev_len)
+                                    .saturating_add(payload.len());
+                                if next_total_bytes
+                                    > crate::core::chunk_protocol::MAX_CHUNK_SESSION_BYTES
+                                {
+                                    eprintln!(
+                                        "[ChunkProtocol] Rejecting session '{}': exceeded max buffer size ({} bytes)",
+                                        session_id,
+                                        crate::core::chunk_protocol::MAX_CHUNK_SESSION_BYTES
+                                    );
+                                    buffer.remove(&session_id);
+                                    None
+                                } else {
+                                    session.total_bytes = next_total_bytes;
+                                    session.chunks.insert(index, payload);
+                                    session.last_updated = std::time::Instant::now();
+                                    let received_count = session.chunks.len();
+
+                                    let completed = if received_count == total {
+                                        let mut assembled =
+                                            String::with_capacity(session.total_bytes);
+                                        let mut all_present = true;
+                                        for i in 1..=total {
+                                            if let Some(part) = session.chunks.get(&i) {
+                                                assembled.push_str(part);
+                                            } else {
+                                                all_present = false;
+                                                break;
+                                            }
+                                        }
+                                        buffer.remove(&session_id);
+                                        if all_present {
+                                            Some(assembled)
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    Some((is_new_session, completed))
+                                }
+                            }
+                        }
+                    }; // Mutex guard dropped BEFORE spawning watchdog or emitting Tauri events!
+
+                    let Some((is_new_session, assembled_opt)) = chunk_action else {
+                        return Ok(());
+                    };
+
+                    if is_new_session && assembled_opt.is_none() {
+                        // Watchdog: alert user if session stays idle for CHUNK_IDLE_TIMEOUT_SECS
                         let buffer_clone = chunk_buffer.clone();
                         let session_id_clone = session_id.clone();
                         let app_handle_clone = app_handle.clone();
                         tokio::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
-                            let mut buf = buffer_clone.lock();
-                            if let Some(stale) = buf.remove(&session_id_clone) {
-                                let received = stale.chunks.len();
-                                if received < stale.total {
-                                    println!(
-                                        "[ChunkProtocol] Session '{}' timed out (received {}/{} chunks)",
-                                        session_id_clone, received, stale.total
-                                    );
-                                    let _ = app_handle_clone.emit(
-                                        "clipboard-chunk-timeout",
-                                        ChunkTimeoutPayload {
-                                            session_id: session_id_clone,
-                                            received,
-                                            total: stale.total,
-                                        },
-                                    );
-                                }
+                            let timeout = std::time::Duration::from_secs(
+                                crate::core::chunk_protocol::CHUNK_IDLE_TIMEOUT_SECS,
+                            );
+                            loop {
+                                let remaining = {
+                                    let mut buf = buffer_clone.lock();
+                                    match buf.get(&session_id_clone) {
+                                        None => break,
+                                        Some(session) => {
+                                            let elapsed = session.last_updated.elapsed();
+                                            if elapsed >= timeout {
+                                                let stale = buf.remove(&session_id_clone);
+                                                drop(buf);
+                                                if let Some(stale) = stale {
+                                                    let received = stale.chunks.len();
+                                                    if received < stale.total {
+                                                        println!(
+                                                            "[ChunkProtocol] Session '{}' timed out (received {}/{} chunks)",
+                                                            session_id_clone, received, stale.total
+                                                        );
+                                                        let _ = app_handle_clone.emit(
+                                                            "clipboard-chunk-timeout",
+                                                            ChunkTimeoutPayload {
+                                                                session_id: session_id_clone,
+                                                                received,
+                                                                total: stale.total,
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                            timeout.saturating_sub(elapsed)
+                                        }
+                                    }
+                                };
+                                tokio::time::sleep(remaining).await;
                             }
                         });
                     }
@@ -522,40 +628,24 @@ impl ClipboardManager {
                         },
                     );
 
-                    if received_count == total {
-                        let mut assembled = String::new();
-                        let mut all_present = true;
-                        for i in 1..=total {
-                            if let Some(part) = session.chunks.get(&i) {
-                                assembled.push_str(part);
-                            } else {
-                                all_present = false;
-                                break;
-                            }
-                        }
-                        buffer.remove(&session_id);
-
-                        if all_present {
-                            println!(
-                                "[ChunkProtocol] Successfully reassembled session '{}' into {} chars",
-                                session_id,
-                                assembled.len()
-                            );
-                            let _ = app_handle.emit(
-                                "clipboard-chunk-complete",
-                                ChunkCompletePayload {
-                                    total,
-                                    char_count: assembled.len(),
-                                },
-                            );
-                            // Intentionally do NOT set system clipboard here to prevent
-                            // remote desktop bidirectional clipboard sync from bouncing back to the host!
-                            ClipboardContent::Text {
-                                plain: assembled,
-                                raw_formats: raw_formats.clone(),
-                            }
-                        } else {
-                            return Ok(());
+                    if let Some(assembled) = assembled_opt {
+                        println!(
+                            "[ChunkProtocol] Successfully reassembled session '{}' into {} chars",
+                            session_id,
+                            assembled.len()
+                        );
+                        let _ = app_handle.emit(
+                            "clipboard-chunk-complete",
+                            ChunkCompletePayload {
+                                total,
+                                char_count: assembled.len(),
+                            },
+                        );
+                        // Intentionally do NOT set system clipboard here to prevent
+                        // remote desktop bidirectional clipboard sync from bouncing back to the host!
+                        ClipboardContent::Text {
+                            plain: assembled,
+                            raw_formats: raw_formats.clone(),
                         }
                     } else {
                         // Still waiting for remaining chunks, do not record intermediate fragment
@@ -865,6 +955,8 @@ impl ClipboardManager {
         let ai_config_clone = ai_config.clone();
         let ocr_config_clone = ocr_config.clone();
         let ai_semaphore_clone = ai_semaphore.clone();
+        let link_preview_semaphore_clone = link_preview_semaphore.clone();
+        let ocr_semaphore_clone = ocr_semaphore.clone();
         let app_handle_clone = app_handle.clone();
 
         if inserted_new_item {
@@ -874,6 +966,7 @@ impl ClipboardManager {
                         Self::try_enrich_link_preview(
                             repo_clone.clone(),
                             app_handle_clone.clone(),
+                            link_preview_semaphore_clone.clone(),
                             item_id.clone(),
                             item_metadata.as_deref(),
                             url,
@@ -890,6 +983,9 @@ impl ClipboardManager {
                         if let Some(service) = ocr_service_opt {
                             let config = service.get_config();
                             if config.enabled && config.auto_ocr {
+                                let Ok(_ocr_permit) = ocr_semaphore_clone.acquire().await else {
+                                    return;
+                                };
                                 println!("Auto OCR started: item_id={}", item_id);
 
                                 let image_path = if let Ok(paths) =
@@ -1186,6 +1282,7 @@ impl ClipboardManager {
     async fn try_enrich_link_preview(
         repo: Arc<TokioMutex<ClipboardRepository>>,
         app_handle: AppHandle,
+        link_preview_semaphore: Arc<Semaphore>,
         item_id: String,
         metadata_json: Option<&str>,
         url: &str,
@@ -1198,17 +1295,37 @@ impl ClipboardManager {
             }
         }
 
+        let Ok(_permit) = link_preview_semaphore.acquire().await else {
+            return;
+        };
+
         let title = match Self::fetch_link_title(url).await {
             Some(value) => value,
             None => return,
         };
 
-        let new_metadata = match Self::merge_link_preview_metadata(metadata_json, &title, url) {
-            Some(value) => value,
-            None => return,
-        };
-
+        // Re-read the latest item metadata under the repository lock so concurrent writes
+        // (AI titles, translations, user edits, share cache) are never overwritten.
         let repo_lock = repo.lock().await;
+        let Ok(Some(latest_item)) = repo_lock.find_by_id(&item_id).await else {
+            return;
+        };
+        if let Some(existing_title) = latest_item
+            .metadata
+            .as_deref()
+            .and_then(Self::extract_link_preview_title_from_metadata)
+        {
+            if !existing_title.is_empty() {
+                return;
+            }
+        }
+
+        let new_metadata =
+            match Self::merge_link_preview_metadata(latest_item.metadata.as_deref(), &title, url) {
+                Some(value) => value,
+                None => return,
+            };
+
         if let Err(error) = repo_lock
             .update_metadata_only(&item_id, &new_metadata)
             .await
@@ -1676,12 +1793,20 @@ impl ClipboardManager {
 
         let repo = self.repository.clone();
         let app_handle = self.app_handle.clone();
+        let link_preview_semaphore = self.link_preview_semaphore.clone();
         let item_id = item.id.clone();
         let metadata = item.metadata.clone();
 
         tokio::spawn(async move {
-            Self::try_enrich_link_preview(repo, app_handle, item_id, metadata.as_deref(), &url)
-                .await;
+            Self::try_enrich_link_preview(
+                repo,
+                app_handle,
+                link_preview_semaphore,
+                item_id,
+                metadata.as_deref(),
+                &url,
+            )
+            .await;
         });
     }
 
@@ -1718,20 +1843,7 @@ impl ClipboardManager {
                 let resolved_workbench_id = self
                     .resolve_item_target_workbench_id(&repo, &item, workbench_id)
                     .await?;
-                let pinned_items = repo
-                    .get_pinned_items_in_workbench(&resolved_workbench_id)
-                    .await?;
-                if pinned_items.len() >= max_pinned {
-                    if let Some(oldest_pinned) = pinned_items.first() {
-                        println!(
-                            "Pinned limit reached ({}) in workbench {}, unpinning oldest item: {}",
-                            max_pinned, resolved_workbench_id, oldest_pinned.id
-                        );
-                        repo.unpin(&oldest_pinned.id).await?;
-                    }
-                }
-
-                repo.set_pinned(id, true, Some(&resolved_workbench_id))
+                repo.set_pinned_with_limit(id, &resolved_workbench_id, max_pinned)
                     .await?;
                 return Ok(true);
             }
@@ -1762,16 +1874,7 @@ impl ClipboardManager {
                 return Ok(true);
             }
 
-            let pinned_items = repo
-                .get_pinned_items_in_workbench(&resolved_workbench_id)
-                .await?;
-            if pinned_items.len() >= max_pinned {
-                if let Some(oldest_pinned) = pinned_items.first() {
-                    repo.unpin(&oldest_pinned.id).await?;
-                }
-            }
-
-            repo.set_pinned(id, true, Some(&resolved_workbench_id))
+            repo.set_pinned_with_limit(id, &resolved_workbench_id, max_pinned)
                 .await?;
             Ok(true)
         } else {

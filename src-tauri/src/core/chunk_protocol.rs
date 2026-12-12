@@ -1,6 +1,12 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+pub const MAX_CHUNK_TOTAL: usize = 256;
+pub const MAX_ACTIVE_CHUNK_SESSIONS: usize = 16;
+pub const MAX_CHUNK_SESSION_BYTES: usize = 32 * 1024 * 1024;
+pub const CHUNK_IDLE_TIMEOUT_SECS: u64 = 12;
+const MAX_SESSION_ID_LEN: usize = 64;
+
 #[derive(Clone, serde::Serialize)]
 pub struct ChunkProgressPayload {
     pub session_id: String,
@@ -24,6 +30,7 @@ pub struct ChunkTimeoutPayload {
 pub struct ChunkSession {
     pub total: usize,
     pub chunks: HashMap<usize, String>,
+    pub total_bytes: usize,
     pub last_updated: Instant,
 }
 
@@ -46,10 +53,13 @@ pub fn parse_qollect_chunk_frame(text: &str) -> Option<(String, usize, usize, St
     if parts.len() != 3 {
         return None;
     }
-    let session_id = parts[0].to_string();
+    let session_id = parts[0].trim().to_string();
+    if session_id.is_empty() || session_id.len() > MAX_SESSION_ID_LEN {
+        return None;
+    }
     let index: usize = parts[1].parse().ok()?;
     let total: usize = parts[2].parse().ok()?;
-    if index < 1 || index > total || total < 2 {
+    if index < 1 || index > total || total < 2 || total > MAX_CHUNK_TOTAL {
         return None;
     }
 
@@ -92,6 +102,16 @@ mod tests {
         // total < 2
         assert!(parse_qollect_chunk_frame(
             "---QOLLECT-CHUNK:v1:s1:1:1---\nbody\n---QOLLECT-CHUNK-END---"
+        )
+        .is_none());
+        // total > MAX_CHUNK_TOTAL
+        assert!(parse_qollect_chunk_frame(
+            "---QOLLECT-CHUNK:v1:s1:1:999---\nbody\n---QOLLECT-CHUNK-END---"
+        )
+        .is_none());
+        // empty session id
+        assert!(parse_qollect_chunk_frame(
+            "---QOLLECT-CHUNK:v1::1:2---\nbody\n---QOLLECT-CHUNK-END---"
         )
         .is_none());
         // index > total

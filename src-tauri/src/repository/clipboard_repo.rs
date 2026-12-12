@@ -1424,10 +1424,19 @@ impl ClipboardRepository {
                 .flatten();
 
         let should_update_content = item.content_updated;
+        let recomputed_hash = if should_update_content && item.type_ != "image" {
+            item.content
+                .as_deref()
+                .map(ClipboardItem::calculate_text_hash)
+        } else {
+            None
+        };
         sqlx::query(
             r#"
             UPDATE clipboard_items SET
                 content = CASE WHEN ? THEN ? ELSE content END,
+                original_content = CASE WHEN ? THEN ? ELSE original_content END,
+                content_hash = COALESCE(?, content_hash),
                 tags = ?, user_note = ?, code_language = ?, metadata = ?,
                 is_pinned = ?, is_favorite = ?, pinned_at = ?, workbench_id = ?, updated_at = ?
             WHERE id = ?
@@ -1435,6 +1444,9 @@ impl ClipboardRepository {
         )
         .bind(should_update_content)
         .bind(&item.content)
+        .bind(should_update_content)
+        .bind(&item.content)
+        .bind(&recomputed_hash)
         .bind(&item.tags)
         .bind(&item.user_note)
         .bind(&item.code_language)
@@ -1638,6 +1650,12 @@ impl ClipboardRepository {
         .bind(id)
         .execute(&self.pool)
         .await?;
+
+        // Re-index FTS so AI titles, summaries, retrieval queries, and link preview titles
+        // become immediately searchable without waiting for an app restart.
+        if let Ok(Some(item)) = self.find_by_id(id).await {
+            self.update_fts(&item).await;
+        }
 
         Ok(())
     }
@@ -2069,6 +2087,75 @@ impl ClipboardRepository {
         Ok(())
     }
 
+    /// Atomically evict oldest pinned item(s) beyond `max_pinned` and pin `id` in `workbench_id`
+    /// within a single SQLite transaction so crashes or errors never leave an evicted item unpinned
+    /// without pinning the new one.
+    pub async fn set_pinned_with_limit(
+        &self,
+        id: &str,
+        workbench_id: &str,
+        max_pinned: usize,
+    ) -> Result<(), sqlx::Error> {
+        let pinned_at = chrono::Utc::now().timestamp();
+        let mut tx = self.pool.begin().await?;
+
+        if max_pinned > 0 {
+            let existing_ids: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM clipboard_items
+                 WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?
+                 ORDER BY pinned_at ASC, created_at ASC",
+            )
+            .bind(workbench_id)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            if existing_ids.len() >= max_pinned {
+                let evict_count = existing_ids.len() - max_pinned + 1;
+                for evict_id in existing_ids.iter().take(evict_count) {
+                    sqlx::query(
+                        "UPDATE clipboard_items
+                         SET is_pinned = 0, pinned_at = NULL, pin_order = NULL, workbench_id = NULL
+                         WHERE id = ?",
+                    )
+                    .bind(evict_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+
+        sqlx::query(
+            "UPDATE clipboard_items
+             SET pin_order = CASE
+               WHEN pin_order IS NULL OR pin_order <= 0 THEN 2
+               ELSE pin_order + 1
+             END
+             WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?",
+        )
+        .bind(workbench_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE clipboard_items
+             SET is_pinned = 1,
+                 pinned_at = ?,
+                 pin_order = 1,
+                 workbench_id = ?
+             WHERE id = ?",
+        )
+        .bind(pinned_at)
+        .bind(workbench_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn reorder_workbench_pinned_items(
         &self,
         workbench_id: &str,
@@ -2377,6 +2464,13 @@ impl ClipboardRepository {
                 {
                     title_parts.push(naming_title.to_string());
                 }
+                if let Some(link_title) = meta_val
+                    .get("link_preview")
+                    .and_then(|lp| lp.get("title"))
+                    .and_then(|v| v.as_str())
+                {
+                    title_parts.push(link_title.to_string());
+                }
                 if let Some(retrieval) = meta_val.get("ai_retrieval") {
                     if let Some(summary) = retrieval.get("summary").and_then(|v| v.as_str()) {
                         title_parts.push(summary.to_string());
@@ -2594,18 +2688,22 @@ impl ClipboardRepository {
         // Hard delete atomically in a single transaction instead of N*3 separate fsyncs.
         let mut tx = self.pool.begin().await?;
         for target in &targets {
-            let _ = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
                 .bind(&target.id)
                 .execute(&mut *tx)
-                .await;
-            let _ = sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
+                .await?;
+            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
                 .bind(&target.id)
                 .execute(&mut *tx)
-                .await;
-            let _ = sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
+                .await?;
+            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
                 .bind(&target.id)
                 .execute(&mut *tx)
-                .await;
+                .await?;
+            sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
 
@@ -2650,18 +2748,22 @@ impl ClipboardRepository {
 
         let mut tx = self.pool.begin().await?;
         for target in &targets {
-            let _ = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
                 .bind(&target.id)
                 .execute(&mut *tx)
-                .await;
-            let _ = sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
+                .await?;
+            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
                 .bind(&target.id)
                 .execute(&mut *tx)
-                .await;
-            let _ = sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
+                .await?;
+            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
                 .bind(&target.id)
                 .execute(&mut *tx)
-                .await;
+                .await?;
+            sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
 
@@ -2817,6 +2919,53 @@ mod tests {
         .expect("update_input_snapshot should succeed");
         let after_ime = repo.find_by_id(&wildcard_item.id).await.unwrap().unwrap();
         assert_eq!(after_ime.content.as_deref(), Some("final IME text"));
+
+        // Regression test: update() with content_updated=true recomputes content_hash
+        let mut edited = after_ime.clone();
+        edited.content = Some("edited unique body".to_string());
+        edited.content_updated = true;
+        repo.update(&edited).await.unwrap();
+        let edited_hash = ClipboardItem::calculate_text_hash("edited unique body");
+        let found_by_new_hash = repo.find_by_hash(&edited_hash).await.unwrap();
+        assert_eq!(
+            found_by_new_hash.as_ref().map(|i| i.id.as_str()),
+            Some(wildcard_item.id.as_str())
+        );
+
+        // Regression test: update_metadata_only re-indexes FTS for AI & link-preview titles
+        let meta_with_title = serde_json::json!({
+            "source_app": "Chrome.exe",
+            "window_title": "Test",
+            "naming": { "title": "QuantumBridgeSearchToken" },
+            "link_preview": { "title": "WebPageTitleNeedle", "url": "https://example.com" },
+        })
+        .to_string();
+        repo.update_metadata_only(&wildcard_item.id, &meta_with_title)
+            .await
+            .unwrap();
+        let meta_hits = repo
+            .search("QuantumBridgeSearchToken", &SearchFilters::default(), 10)
+            .await
+            .unwrap();
+        assert_eq!(meta_hits.len(), 1);
+        assert_eq!(meta_hits[0].id, wildcard_item.id);
+        let link_hits = repo
+            .search("WebPageTitleNeedle", &SearchFilters::default(), 10)
+            .await
+            .unwrap();
+        assert_eq!(link_hits.len(), 1);
+        assert_eq!(link_hits[0].id, wildcard_item.id);
+
+        // Regression test: set_pinned_with_limit atomically evicts oldest when limit reached
+        let wb_id = repo.ensure_default_workbench().await.unwrap();
+        repo.set_pinned_with_limit(&wildcard_item.id, &wb_id, 1)
+            .await
+            .unwrap();
+        repo.set_pinned_with_limit(&distractor_item.id, &wb_id, 1)
+            .await
+            .unwrap();
+        assert!(!repo.find_by_id(&wildcard_item.id).await.unwrap().unwrap().is_pinned);
+        assert!(repo.find_by_id(&distractor_item.id).await.unwrap().unwrap().is_pinned);
 
         // Clean shutdown checkpoints WAL and closes pool
         repo.close().await;

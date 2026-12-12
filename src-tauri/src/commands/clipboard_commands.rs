@@ -472,7 +472,10 @@ pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<bool, String>
         let settle_ms = if focus_ready { 45 } else { 60 };
         tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
 
-        send_ctrl_v_input().map_err(|e| format!("Failed to simulate paste: {}", e))?;
+        tokio::task::spawn_blocking(send_ctrl_v_input)
+            .await
+            .map_err(|e| format!("Paste simulation task failed: {}", e))?
+            .map_err(|e| format!("Failed to simulate paste: {}", e))?;
 
         if should_restore_pinned_window {
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
@@ -513,6 +516,9 @@ pub async fn save_image_as(
 
     let source_path = image_source_path(&item)?;
     let source = Path::new(&source_path);
+    if !crate::core::safe_open::is_path_within_dir(source, manager.image_dir()) {
+        return Err("Image path outside managed image directory".to_string());
+    }
     if !source.exists() {
         return Err("Image file not found".to_string());
     }
@@ -526,15 +532,22 @@ pub async fn save_image_as(
     let extension = source
         .extension()
         .and_then(|ext| ext.to_str())
-        .unwrap_or("png");
+        .unwrap_or("png")
+        .to_string();
 
-    let save_path = rfd::FileDialog::new()
-        .set_file_name(&suggested_name)
-        .add_filter("Image", &[extension])
-        .save_file()
-        .ok_or_else(|| "CANCELLED".to_string())?;
-
-    std::fs::copy(source, &save_path).map_err(|e| format!("Failed to save image: {}", e))?;
+    let source_buf = source.to_path_buf();
+    let save_path = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+        let chosen = rfd::FileDialog::new()
+            .set_file_name(&suggested_name)
+            .add_filter("Image", &[extension.as_str()])
+            .save_file()
+            .ok_or_else(|| "CANCELLED".to_string())?;
+        std::fs::copy(&source_buf, &chosen)
+            .map_err(|e| format!("Failed to save image: {}", e))?;
+        Ok(chosen)
+    })
+    .await
+    .map_err(|e| format!("Save image task failed: {}", e))??;
 
     Ok(save_path.to_string_lossy().to_string())
 }

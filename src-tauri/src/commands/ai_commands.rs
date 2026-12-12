@@ -202,8 +202,17 @@ pub async fn translate_clipboard_item(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Re-read the latest item metadata after the network call so concurrent updates
+    // (tags, link preview, notes, share cache) are never clobbered by a lost update.
+    let latest_metadata = manager
+        .get_item_by_id(&item_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Item was deleted during translation".to_string())?
+        .metadata;
+
     if let Some(next_metadata) = ClipboardManager::merge_translation_metadata(
-        item.metadata.as_deref(),
+        latest_metadata.as_deref(),
         source,
         target,
         &translated,
