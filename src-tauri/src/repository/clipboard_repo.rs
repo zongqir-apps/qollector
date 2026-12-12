@@ -3026,10 +3026,10 @@ mod tests {
         repo.insert(&rich_item).await.unwrap();
         repo.insert_raw_formats(
             &rich_item.id,
-            &[crate::core::models::RawClipboardFormat {
-                format_name: "HTML Format".to_string(),
-                data: b"<b>before edit rich</b>".to_vec(),
-            }],
+            &[(
+                "HTML Format".to_string(),
+                b"<b>before edit rich</b>".to_vec(),
+            )],
         )
         .await
         .unwrap();

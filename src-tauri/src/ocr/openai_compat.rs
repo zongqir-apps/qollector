@@ -190,9 +190,7 @@ impl OpenAiCompatVisionOcr {
             })?;
 
         let status = response.status();
-        let body_text = read_response_text_bounded(response, MAX_OCR_RESPONSE_BYTES)
-            .await
-            .map_err(OcrError::ApiError)?;
+        let body_text = read_response_text_bounded(response, MAX_OCR_RESPONSE_BYTES).await?;
 
         if !status.is_success() {
             return Err(OcrError::ApiError(format!(
