@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - dev-fav
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'collector/**'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'collector/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-gate:
+    name: Frontend Lint, Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Full lint gate (oxlint + typecheck + style guard)
+        run: npm run lint
+
+      - name: Run frontend unit & regression tests
+        run: npm test
+
+      - name: Production frontend build
+        run: npm run build
+
+  windows-rust-gate:
+    name: Windows Rust Check, Test & Clippy
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Disable Windows Defender
+        shell: powershell
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath (Get-Location).Path -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+          shared-key: "qollect-windows-ci"
+
+      - name: Ensure dist placeholder for tauri::generate_context!
+        shell: bash
+        run: mkdir -p dist
+
+      - name: Cargo check (lib + bin + tests)
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Cargo unit tests (lib)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Cargo clippy (correctness gate)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D clippy::correctness

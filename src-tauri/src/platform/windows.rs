@@ -54,7 +54,11 @@ pub mod windows {
 
     impl ClipboardGuard {
         unsafe fn open(hwnd: Option<HWND>) -> Result<Self, ClipboardError> {
-            OpenClipboard(hwnd).map_err(|e| {
+            let result = match hwnd {
+                Some(h) => OpenClipboard(h),
+                None => OpenClipboard(None),
+            };
+            result.map_err(|e| {
                 ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
             })?;
             Ok(Self)

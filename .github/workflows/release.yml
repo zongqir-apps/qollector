@@ -32,11 +32,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Enforce code hygiene (no-undef)
-        run: npm run lint:code
+      - name: Enforce code hygiene, types, and style guard
+        run: npm run lint
 
-      - name: Enforce style token guard
-        run: npm run lint:styles:strict
+      - name: Run frontend unit & regression tests
+        run: npm test
 
       - name: Sanitize signing key
         shell: bash
@@ -75,6 +75,9 @@ jobs:
             tools/check-updater-signature -> target
           shared-key: "qollect-windows-build"
           save-if: ${{ github.ref == 'refs/heads/dev-fav' }}
+
+      - name: Run Rust unit tests before packaging
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Verify updater pubkey matches signing key
         shell: bash

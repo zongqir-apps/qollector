@@ -12,6 +12,7 @@
     "lint:code": "oxlint -c .oxlintrc.json src/",
     "typecheck": "tsc --noEmit",
     "lint": "npm run lint:code && npm run typecheck && npm run lint:styles:strict",
+    "test": "node --test tests/**/*.test.mjs",
     "lint:styles": "node scripts/check-style-tokens.mjs --mode=report",
     "lint:styles:strict": "node scripts/check-style-tokens.mjs --mode=strict",
     "lint:styles:baseline": "node scripts/check-style-tokens.mjs --mode=report --update-baseline",
