@@ -1,5 +1,12 @@
 use crate::ai::{AIConfig, AIService};
 use crate::collector;
+pub use crate::core::chunk_protocol::{
+    ChunkCompletePayload, ChunkProgressPayload, ChunkTimeoutPayload,
+};
+use crate::core::chunk_protocol::{parse_qollect_chunk_frame, ChunkSession};
+use crate::core::circuit_breaker::CircuitBreaker;
+use crate::core::content_policy;
+use crate::core::link_preview;
 use crate::core::models::{ClipboardContent, ClipboardItem, WindowMetadata, Workbench};
 use crate::ocr::OcrService;
 use crate::platform::clipboard_trait::{ClipboardCallback, ClipboardError, PlatformClipboard};
@@ -13,11 +20,9 @@ use std::sync::Arc;
 use tauri::AppHandle;
 use tauri::Emitter;
 use tokio::sync::{Mutex as TokioMutex, Semaphore};
-use url::Host;
 
 const APP_NAME: &str = "Qollect";
 const CLIPBOARD_ROLLBACK_SUPPRESSION_WINDOW_MS: u128 = 900;
-const LINK_PREVIEW_MAX_BYTES: usize = 262_144;
 const MAX_AI_FILENAME_STEM_CHARS: usize = 64;
 const LOCAL_CODE_DETECT_MIN_CHARS: usize = 12;
 const LOCAL_CODE_DETECT_MAX_CHARS: usize = 20_000;
@@ -32,69 +37,6 @@ struct ClipboardTransitionState {
 
 struct ClipboardTransitionDecision {
     suppress_rollback_duplicate: bool,
-}
-
-#[derive(Clone, serde::Serialize)]
-pub struct ChunkProgressPayload {
-    pub session_id: String,
-    pub index: usize,
-    pub total: usize,
-}
-
-#[derive(Clone, serde::Serialize)]
-pub struct ChunkCompletePayload {
-    pub total: usize,
-    pub char_count: usize,
-}
-
-#[derive(Clone, serde::Serialize)]
-pub struct ChunkTimeoutPayload {
-    pub session_id: String,
-    pub received: usize,
-    pub total: usize,
-}
-
-struct ChunkSession {
-    total: usize,
-    chunks: std::collections::HashMap<usize, String>,
-    last_updated: std::time::Instant,
-}
-
-fn parse_qollect_chunk_frame(text: &str) -> Option<(String, usize, usize, String)> {
-    let trimmed = text.trim();
-    if !trimmed.starts_with("---QOLLECT-CHUNK:v1:") || !trimmed.ends_with("---QOLLECT-CHUNK-END---") {
-        return None;
-    }
-    let first_line_end = trimmed.find('\n')?;
-    let header = trimmed[..first_line_end].trim();
-    let end_marker_start = trimmed.rfind("---QOLLECT-CHUNK-END---")?;
-
-    let header_prefix = "---QOLLECT-CHUNK:v1:";
-    let header_suffix = "---";
-    if !header.starts_with(header_prefix) || !header.ends_with(header_suffix) {
-        return None;
-    }
-    let meta_str = &header[header_prefix.len()..header.len() - header_suffix.len()];
-    let parts: Vec<&str> = meta_str.split(':').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let session_id = parts[0].to_string();
-    let index: usize = parts[1].parse().ok()?;
-    let total: usize = parts[2].parse().ok()?;
-    if index < 1 || index > total || total < 2 {
-        return None;
-    }
-
-    let raw_payload = &trimmed[first_line_end + 1..end_marker_start];
-    let raw_payload = raw_payload
-        .strip_prefix("\r\n")
-        .unwrap_or_else(|| raw_payload.strip_prefix('\n').unwrap_or(raw_payload));
-    let payload = raw_payload
-        .strip_suffix("\r\n")
-        .unwrap_or_else(|| raw_payload.strip_suffix('\n').unwrap_or(raw_payload));
-
-    Some((session_id, index, total, payload.to_string()))
 }
 
 pub struct ClipboardManager {
@@ -230,6 +172,7 @@ impl ClipboardManager {
             let repo = self.repository.clone();
             let config_repo = self.config_repo.clone();
             tokio::spawn(async move {
+                let collector_breaker = CircuitBreaker::new("collector_sync", 3, 300, 3600);
                 let interval_duration = std::time::Duration::from_secs(300);
                 let mut interval = tokio::time::interval_at(
                     tokio::time::Instant::now() + interval_duration,
@@ -237,10 +180,35 @@ impl ClipboardManager {
                 );
                 loop {
                     interval.tick().await;
-                    if let Err(error) =
-                        Self::sync_recent_collector_items(repo.clone(), config_repo.clone()).await
+                    let cfg_ready = match config_repo.load_collector_config().await {
+                        Ok(Some(cfg)) if cfg.enabled && collector::is_ready(&cfg) => true,
+                        _ => false,
+                    };
+                    if !cfg_ready {
+                        collector_breaker.reset();
+                        continue;
+                    }
+                    if !collector_breaker.allow_attempt() {
+                        continue;
+                    }
+                    match Self::sync_recent_collector_items(repo.clone(), config_repo.clone()).await
                     {
-                        eprintln!("[Collector] background sync skipped: {}", error);
+                        Ok(result) => {
+                            if result.failed > 0 && result.uploaded == 0 {
+                                let reason = result
+                                    .failure_reasons
+                                    .first()
+                                    .map(|r| r.message.as_str())
+                                    .unwrap_or("all collector uploads failed");
+                                collector_breaker.record_failure(reason);
+                            } else {
+                                collector_breaker.record_success();
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("[Collector] background sync skipped: {}", error);
+                            collector_breaker.record_failure(&error);
+                        }
                     }
                 }
             });
@@ -430,203 +398,24 @@ impl ClipboardManager {
         })
     }
 
-    /// Checks if a text snippet is considered disposable micro noise.
-    ///
-    /// Matches:
-    /// 1. Short snippets (<= 2 chars) composed entirely of routine text (ASCII alphanumeric,
-    ///    standard punctuation, CJK basic characters/punctuation). Special symbols (e.g. ✓, →, ★, ℃, 🔥, ¥)
-    ///    are preserved.
-    /// 2. Isolated pure digits of length 3~6 (e.g. 1234, 849201, 8080) with no other semantic context.
     pub fn is_disposable_micro_noise(text: &str) -> bool {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        let chars: Vec<char> = trimmed.chars().collect();
-        let len = chars.len();
-
-        // 1. Length 1~2: Routine text / numbers / punctuation (preserves special symbols like ✓, →, ★, emoji).
-        if len <= 2 {
-            let all_routine = chars.iter().all(|&c| Self::is_routine_text_char(c));
-            if all_routine {
-                return true;
-            }
-        }
-
-        // 2. Pure digits without semantic context: 3~6 digits (e.g. verification codes, OTP, ports)
-        if len >= 3 && len <= 6 && chars.iter().all(|c| c.is_ascii_digit()) {
-            return true;
-        }
-
-        false
+        content_policy::is_disposable_micro_noise(text)
     }
 
-    fn is_routine_text_char(c: char) -> bool {
-        c.is_ascii_alphanumeric()
-            || c.is_ascii_punctuation()
-            || c.is_whitespace()
-            || ('\u{4e00}'..='\u{9fff}').contains(&c) // CJK Unified Ideographs
-            || ('\u{3400}'..='\u{4dbf}').contains(&c) // CJK Extension A
-            || matches!(
-                c,
-                '，' | '。'
-                    | '、'
-                    | '；'
-                    | '：'
-                    | '？'
-                    | '！'
-                    | '“'
-                    | '”'
-                    | '‘'
-                    | '’'
-                    | '（'
-                    | '）'
-                    | '【'
-                    | '】'
-                    | '《'
-                    | '》'
-                    | '—'
-                    | '…'
-            )
-    }
-
-    /// Determines if `new_text` is a cleaner, more canonical variant of `old_text`.
-    /// Used when a duplicate hash is detected, so that cleaner text (e.g. without accidental
-    /// leading/trailing whitespace) replaces an older, dirtier entry in the database.
     pub fn is_cleaner_text_variant(old_text: &str, new_text: &str) -> bool {
-        if old_text == new_text {
-            return false;
-        }
-
-        let old_trimmed = old_text.trim();
-        let new_trimmed = new_text.trim();
-        if old_trimmed != new_trimmed {
-            return false;
-        }
-
-        let old_has_outer_ws = old_text.starts_with(char::is_whitespace)
-            || old_text.ends_with(char::is_whitespace);
-        let new_has_outer_ws = new_text.starts_with(char::is_whitespace)
-            || new_text.ends_with(char::is_whitespace);
-
-        // Scenario 1: New text completely stripped outer whitespaces while old had them.
-        if old_has_outer_ws && !new_has_outer_ws {
-            return true;
-        }
-
-        // Scenario 2: Both had outer whitespaces, but new text has strictly fewer extraneous whitespaces.
-        if old_has_outer_ws && new_has_outer_ws && new_text.len() < old_text.len() {
-            return true;
-        }
-
-        false
+        content_policy::is_cleaner_text_variant(old_text, new_text)
     }
 
-    /// Evaluates whether an AI-generated title should be accepted and saved to item metadata.
-    ///
-    /// Implements information density admission:
-    /// - URLs and local file paths are rejected (canonical representations already exist).
-    /// - Pure numbers, hashes, verification digits, or punctuation are rejected.
-    /// - Code: Only multi-line snippets (>= 3 lines) or structural definitions (fn, def, class, SELECT, etc.)
-    ///   qualify for an explanatory title; trivial single/double-line statements are rejected.
-    /// - Natural language: Requires >= 10 CJK characters for Chinese/mixed, or >= 25 characters for Western text.
     pub fn should_apply_ai_title(content: &str) -> bool {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        // 1. URLs or file paths already have canonical previews/filenames
-        if trimmed.starts_with("http://")
-            || trimmed.starts_with("https://")
-            || trimmed.starts_with("file://")
-            || trimmed.starts_with('/')
-            || (trimmed.len() > 3
-                && trimmed.as_bytes()[1] == b':'
-                && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'))
-        {
-            return false;
-        }
-
-        // 2. Pure digits, OTP, hashes, punctuation
-        let has_letters = trimmed.chars().any(char::is_alphabetic);
-        if !has_letters {
-            return false;
-        }
-
-        // 3. Code inspection
-        let non_empty_lines: Vec<&str> = trimmed
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-
-        let line_count = non_empty_lines.len();
-        let is_code_like = Self::looks_like_code_fast(trimmed)
-            || trimmed.contains(";\n")
-            || trimmed.contains("{\n");
-
-        if is_code_like {
-            // Multi-line code (>= 3 non-empty lines) carries structural semantics worth explaining
-            if line_count >= 3 {
-                return true;
-            }
-            // Definition statements worth explaining even if brief
-            let first_line = non_empty_lines.first().copied().unwrap_or("");
-            let is_structural_def = first_line.starts_with("def ")
-                || first_line.starts_with("fn ")
-                || first_line.starts_with("function ")
-                || first_line.starts_with("pub fn ")
-                || first_line.starts_with("async fn ")
-                || first_line.starts_with("class ")
-                || first_line.to_ascii_uppercase().starts_with("SELECT ");
-            if is_structural_def {
-                return true;
-            }
-
-            // Trivial single/double line snippets without function definitions are rejected
-            return false;
-        }
-
-        // 4. Natural language threshold
-        let cjk_count = trimmed
-            .chars()
-            .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c) || ('\u{3400}'..='\u{4dbf}').contains(c))
-            .count();
-        if cjk_count > 0 {
-            // Chinese content with >= 10 CJK characters represents a meaningful clause/memo
-            return cjk_count >= 10;
-        }
-
-        // Non-CJK Western text requires at least 25 characters to represent a meaningful clause
-        trimmed.chars().count() >= 25
+        content_policy::should_apply_ai_title(content)
     }
 
-    /// Fast pre-flight check to detect potential credentials or sensitive tokens.
-    /// Used to block sending secrets to remote LLM APIs.
     pub fn is_sensitive_credential_candidate(content: &str) -> bool {
-        let trimmed = content.trim();
-        if trimmed.starts_with("-----BEGIN ")
-            || trimmed.starts_with("eyJhbGciOi")
-            || trimmed.starts_with("AKIA")
-            || trimmed.starts_with("ghp_")
-            || trimmed.starts_with("glpat-")
-            || trimmed.starts_with("sk-")
-            || trimmed.starts_with("Bearer ")
-        {
-            return true;
-        }
-        false
+        content_policy::is_sensitive_credential_candidate(content)
     }
 
-    /// Pre-flight guard determining if a text snippet qualifies for AI enrichment.
-    /// Runs BEFORE any network or LLM API requests are issued.
     pub fn should_trigger_ai_enrichment(content: &str) -> bool {
-        if Self::is_sensitive_credential_candidate(content) {
-            return false;
-        }
-        Self::should_apply_ai_title(content)
+        content_policy::should_trigger_ai_enrichment(content)
     }
 
     async fn handle_clipboard_change(
@@ -1430,17 +1219,7 @@ impl ClipboardManager {
     }
 
     fn extract_link_preview_title_from_metadata(metadata_json: &str) -> Option<String> {
-        let value = serde_json::from_str::<serde_json::Value>(metadata_json).ok()?;
-        let title = value
-            .get("link_preview")
-            .and_then(|v| v.get("title"))
-            .and_then(|v| v.as_str())?
-            .trim();
-        if title.is_empty() {
-            None
-        } else {
-            Some(title.to_string())
-        }
+        link_preview::extract_link_preview_title_from_metadata(metadata_json)
     }
 
     fn merge_link_preview_metadata(
@@ -1448,22 +1227,7 @@ impl ClipboardManager {
         title: &str,
         url: &str,
     ) -> Option<String> {
-        let mut value = if let Some(raw) = metadata_json {
-            serde_json::from_str::<serde_json::Value>(raw).ok()?
-        } else {
-            serde_json::json!({})
-        };
-
-        let object = value.as_object_mut()?;
-        object.insert(
-            "link_preview".to_string(),
-            serde_json::json!({
-                "title": title,
-                "url": url,
-                "fetched_at": chrono::Utc::now().timestamp(),
-            }),
-        );
-        Some(value.to_string())
+        link_preview::merge_link_preview_metadata(metadata_json, title, url)
     }
 
     fn sanitize_ai_filename_stem(raw: &str) -> Option<String> {
@@ -1623,187 +1387,7 @@ impl ClipboardManager {
     }
 
     async fn fetch_link_title(url: &str) -> Option<String> {
-        let parsed = url::Url::parse(url).ok()?;
-        let scheme = parsed.scheme();
-        if scheme != "http" && scheme != "https" {
-            return None;
-        }
-        if Self::is_local_or_private_host(&parsed) {
-            return None;
-        }
-
-        let client = crate::http_client::client();
-
-        let mut response = client
-            .get(parsed)
-            .header(
-                reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-            )
-            .send()
-            .await
-            .ok()?;
-
-        if !response.status().is_success() {
-            return None;
-        }
-
-        if let Some(content_type) = response.headers().get(reqwest::header::CONTENT_TYPE) {
-            if let Ok(value) = content_type.to_str() {
-                let normalized = value.to_ascii_lowercase();
-                if !normalized.contains("text/html")
-                    && !normalized.contains("application/xhtml+xml")
-                {
-                    return None;
-                }
-            }
-        }
-
-        let mut bytes = Vec::with_capacity(8192);
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    let remaining = LINK_PREVIEW_MAX_BYTES.saturating_sub(bytes.len());
-                    if remaining == 0 {
-                        break;
-                    }
-                    if chunk.len() > remaining {
-                        bytes.extend_from_slice(&chunk[..remaining]);
-                        break;
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                Ok(None) => break,
-                Err(_) => return None,
-            }
-        }
-
-        if bytes.is_empty() {
-            return None;
-        }
-
-        let html = String::from_utf8_lossy(&bytes);
-        Self::extract_title_from_html(&html)
-    }
-
-    fn is_local_or_private_host(parsed: &url::Url) -> bool {
-        match parsed.host() {
-            Some(Host::Ipv4(ip)) => {
-                ip.is_private()
-                    || ip.is_loopback()
-                    || ip.is_link_local()
-                    || ip.is_broadcast()
-                    || ip.is_documentation()
-                    || ip.is_unspecified()
-            }
-            Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unspecified(),
-            Some(Host::Domain(domain)) => {
-                let host = domain.to_ascii_lowercase();
-                host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local")
-            }
-            None => true,
-        }
-    }
-
-    fn extract_title_from_html(html: &str) -> Option<String> {
-        Self::extract_meta_title(html, "property", "og:title")
-            .or_else(|| Self::extract_meta_title(html, "name", "twitter:title"))
-            .or_else(|| Self::extract_title_tag(html))
-            .and_then(|title| Self::normalize_link_title(&title))
-    }
-
-    fn extract_meta_title(html: &str, attr_name: &str, attr_value: &str) -> Option<String> {
-        let lower = html.to_ascii_lowercase();
-        let mut offset = 0usize;
-
-        while let Some(meta_rel) = lower[offset..].find("<meta") {
-            let start = offset + meta_rel;
-            let Some(end_rel) = lower[start..].find('>') else {
-                break;
-            };
-            let end = start + end_rel + 1;
-
-            let tag = &html[start..end];
-            let attr = Self::extract_attribute(tag, attr_name);
-            if attr
-                .as_deref()
-                .map(|value| value.eq_ignore_ascii_case(attr_value))
-                .unwrap_or(false)
-            {
-                if let Some(content) = Self::extract_attribute(tag, "content") {
-                    return Some(content);
-                }
-            }
-            offset = end;
-        }
-
-        None
-    }
-
-    fn extract_title_tag(html: &str) -> Option<String> {
-        let lower = html.to_ascii_lowercase();
-        let title_start = lower.find("<title")?;
-        let title_open_end_rel = lower[title_start..].find('>')?;
-        let content_start = title_start + title_open_end_rel + 1;
-        let title_end_rel = lower[content_start..].find("</title>")?;
-        let content_end = content_start + title_end_rel;
-        Some(html[content_start..content_end].to_string())
-    }
-
-    fn extract_attribute(tag: &str, attr_name: &str) -> Option<String> {
-        let lower = tag.to_ascii_lowercase();
-        let pattern = format!("{}=", attr_name.to_ascii_lowercase());
-        let start = lower.find(&pattern)? + pattern.len();
-        let bytes = tag.as_bytes();
-
-        let mut i = start;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            return None;
-        }
-
-        let quote = bytes[i];
-        if quote == b'"' || quote == b'\'' {
-            let value_start = i + 1;
-            let mut value_end = value_start;
-            while value_end < bytes.len() && bytes[value_end] != quote {
-                value_end += 1;
-            }
-            return Some(tag[value_start..value_end].to_string());
-        }
-
-        let value_start = i;
-        let mut value_end = value_start;
-        while value_end < bytes.len()
-            && !bytes[value_end].is_ascii_whitespace()
-            && bytes[value_end] != b'>'
-        {
-            value_end += 1;
-        }
-        Some(tag[value_start..value_end].to_string())
-    }
-
-    fn normalize_link_title(raw: &str) -> Option<String> {
-        let decoded = raw
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&nbsp;", " ");
-        let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
-        let trimmed = collapsed.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let max_len = 180usize;
-        if trimmed.chars().count() > max_len {
-            let clipped = trimmed.chars().take(max_len).collect::<String>();
-            return Some(clipped);
-        }
-        Some(trimmed.to_string())
+        link_preview::fetch_link_title(url).await
     }
 
     fn analyze_clipboard_transition(
@@ -2706,24 +2290,7 @@ impl ClipboardManager {
     }
 
     fn looks_like_code_fast(text: &str) -> bool {
-        const CODE_KEYWORDS: [&str; 20] = [
-            "=>", "->", "::", "//", "/*", "*/", "#include", "import ", "from ", "def ", "fn ",
-            "func ", "class ", "const ", "let ", "var ", "return ", "select ", "create ", "alter ",
-        ];
-        if text.chars().any(|c| "{};=<>()[ ]".contains(c) && c != ' ') {
-            return true;
-        }
-
-        // YAML 特征感知：文档分隔符或缩进键值对/列表
-        if text.starts_with("---")
-            || ((text.contains(":\n") || text.contains(": "))
-                && (text.contains("\n  ") || text.contains("\n- ")))
-        {
-            return true;
-        }
-
-        let lower = text.to_ascii_lowercase();
-        CODE_KEYWORDS.iter().any(|keyword| lower.contains(keyword))
+        content_policy::looks_like_code_fast(text)
     }
 
     /// Resolve image storage paths.

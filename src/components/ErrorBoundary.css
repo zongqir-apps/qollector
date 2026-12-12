@@ -1,0 +1,115 @@
+.error-boundary-screen {
+  min-height: 100vh;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.error-boundary-card {
+  width: min(100%, 440px);
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  background: var(--modal-bg);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow-md) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.error-boundary-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.error-boundary-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.error-boundary-details {
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-input);
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.error-boundary-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.error-boundary-pre {
+  margin: 8px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+
+.error-boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.error-boundary-btn {
+  flex: 1 1 130px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--border-light);
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+.error-boundary-btn.primary {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--text-on-accent, #ffffff);
+}
+
+.error-boundary-btn.secondary {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+@media (max-width: 420px) {
+  .error-boundary-screen {
+    padding: 10px;
+  }
+
+  .error-boundary-card {
+    padding: 14px;
+  }
+
+  .error-boundary-actions {
+    flex-direction: column;
+  }
+
+  .error-boundary-btn {
+    width: 100%;
+    flex: 0 0 auto;
+  }
+}

@@ -821,6 +821,14 @@
     "emptyLog": "暂无日志记录",
     "loadFailed": "加载诊断信息失败：{{error}}"
   },
+  "errorBoundary": {
+    "title": "界面遇到意外错误",
+    "description": "你的剪贴板历史数据保存在本地数据库中不受影响，本次异常详情已自动写入崩溃日志。",
+    "detailsLabel": "查看错误详情",
+    "reload": "重新加载界面",
+    "copyDetails": "复制错误详情",
+    "copied": "已复制错误详情"
+  },
   "multiSelect": {
     "selected": "已选 {{count}} 项",
     "selectHint": "提示：点击卡片左上角复选框，或按住 Ctrl/Cmd 点击继续多选",

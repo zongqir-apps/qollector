@@ -91,25 +91,28 @@ fn preview_text(text: String) -> (String, bool) {
 }
 
 #[cfg(target_os = "windows")]
-fn read_focused_text_snapshot_sync() -> Option<FocusedTextSnapshot> {
+fn read_focused_text_snapshot_sync() -> Result<Option<FocusedTextSnapshot>, String> {
     use uiautomation::patterns::{UITextPattern, UIValuePattern};
     use uiautomation::UIAutomation;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
     unsafe {
-        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            return None;
-        }
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(|e| format!("CoInitializeEx failed: {e}"))?;
     }
 
-    let snapshot = (|| {
-        let automation = UIAutomation::new_direct().ok()?;
-        let element = automation.get_focused_element().ok()?;
+    let snapshot_result = (|| -> Result<Option<FocusedTextSnapshot>, String> {
+        let automation =
+            UIAutomation::new_direct().map_err(|e| format!("UIAutomation::new_direct failed: {e}"))?;
+        let Ok(element) = automation.get_focused_element() else {
+            return Ok(None);
+        };
         if element.is_password().unwrap_or(false) {
-            return None;
+            return Ok(None);
         }
 
-        let text = element
+        let Ok(text) = element
             .get_pattern::<UIValuePattern>()
             .and_then(|pattern| pattern.get_value())
             .or_else(|_| {
@@ -118,34 +121,42 @@ fn read_focused_text_snapshot_sync() -> Option<FocusedTextSnapshot> {
                     .and_then(|pattern| pattern.get_document_range())
                     .and_then(|range| range.get_text(MAX_CAPTURE_CHARS + 1))
             })
-            .ok()?;
+        else {
+            return Ok(None);
+        };
         let text: String = text.chars().take(MAX_CAPTURE_CHARS as usize).collect();
 
-        let runtime_id = element.get_runtime_id().ok()?;
-        Some(FocusedTextSnapshot {
+        let Ok(runtime_id) = element.get_runtime_id() else {
+            return Ok(None);
+        };
+        Ok(Some(FocusedTextSnapshot {
             element_id: runtime_id
                 .iter()
                 .map(i32::to_string)
                 .collect::<Vec<_>>()
                 .join("."),
             text,
-        })
+        }))
     })();
 
     unsafe {
         CoUninitialize();
     }
 
-    snapshot
+    snapshot_result
 }
 
 #[cfg(not(target_os = "windows"))]
-fn read_focused_text_snapshot_sync() -> Option<FocusedTextSnapshot> {
-    None
+fn read_focused_text_snapshot_sync() -> Result<Option<FocusedTextSnapshot>, String> {
+    Ok(None)
 }
 
-async fn flush_pending_capture(manager: &ClipboardManager, pending: &mut PendingCapture) {
-    if !pending.dirty || pending.text.trim().is_empty() {
+async fn flush_pending_capture(
+    manager: &ClipboardManager,
+    pending: &mut PendingCapture,
+    store_breaker: &crate::core::circuit_breaker::CircuitBreaker,
+) {
+    if !pending.dirty || pending.text.trim().is_empty() || !store_breaker.allow_attempt() {
         return;
     }
 
@@ -166,11 +177,13 @@ async fn flush_pending_capture(manager: &ClipboardManager, pending: &mut Pending
 
     match result {
         Ok(item_id) => {
+            store_breaker.record_success();
             pending.saved_item_id = Some(item_id);
             pending.dirty = false;
         }
         Err(error) => {
             eprintln!("[Input Capture] failed to store focused text: {error}");
+            store_breaker.record_failure(&error.to_string());
         }
     }
 }
@@ -182,6 +195,10 @@ pub fn start_input_capture_monitor(
     state: Arc<InputCaptureState>,
 ) {
     tauri::async_runtime::spawn(async move {
+        let uia_breaker =
+            crate::core::circuit_breaker::CircuitBreaker::new("input_capture_uia", 8, 30, 600);
+        let store_breaker =
+            crate::core::circuit_breaker::CircuitBreaker::new("input_capture_store", 5, 30, 300);
         let mut pending: Option<PendingCapture> = None;
 
         loop {
@@ -189,18 +206,34 @@ pub fn start_input_capture_monitor(
 
             if !state.is_enabled() {
                 pending = None;
+                uia_breaker.reset();
+                store_breaker.reset();
                 continue;
             }
 
-            let snapshot = tokio::task::spawn_blocking(read_focused_text_snapshot_sync)
-                .await
-                .ok()
-                .flatten();
+            if !uia_breaker.allow_attempt() {
+                continue;
+            }
+
+            let snapshot = match tokio::task::spawn_blocking(read_focused_text_snapshot_sync).await {
+                Ok(Ok(snap)) => {
+                    uia_breaker.record_success();
+                    snap
+                }
+                Ok(Err(err)) => {
+                    uia_breaker.record_failure(&err);
+                    continue;
+                }
+                Err(join_err) => {
+                    uia_breaker.record_failure(&format!("UIA worker join error: {join_err}"));
+                    continue;
+                }
+            };
             let now = Instant::now();
 
             let Some(snapshot) = snapshot else {
                 if let Some(mut previous) = pending.take() {
-                    flush_pending_capture(&manager, &mut previous).await;
+                    flush_pending_capture(&manager, &mut previous, &store_breaker).await;
                 }
                 continue;
             };
@@ -217,7 +250,7 @@ pub fn start_input_capture_monitor(
                 Some(previous) if previous.element_id == snapshot.element_id => {
                     if previous.text != snapshot.text {
                         if snapshot.text.trim().is_empty() {
-                            flush_pending_capture(&manager, previous).await;
+                            flush_pending_capture(&manager, previous, &store_breaker).await;
                             previous.saved_item_id = None;
                         }
                         previous.text = snapshot.text;
@@ -227,12 +260,12 @@ pub fn start_input_capture_monitor(
                     } else if previous.dirty
                         && now.duration_since(previous.changed_at) >= CAPTURE_SETTLE_DELAY
                     {
-                        flush_pending_capture(&manager, previous).await;
+                        flush_pending_capture(&manager, previous, &store_breaker).await;
                     }
                 }
                 _ => {
                     if let Some(mut previous) = pending.take() {
-                        flush_pending_capture(&manager, &mut previous).await;
+                        flush_pending_capture(&manager, &mut previous, &store_breaker).await;
                     }
                     // Baseline a newly focused field so existing text is never captured on enable.
                     pending = Some(PendingCapture {

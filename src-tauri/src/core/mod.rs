@@ -1,6 +1,9 @@
+pub mod chunk_protocol;
 pub mod circuit_breaker;
 pub mod clipboard_manager;
+pub mod content_policy;
 pub mod db_obfuscate;
+pub mod link_preview;
 pub mod models;
 pub mod prompt_assistant;
 pub mod thumbnail;

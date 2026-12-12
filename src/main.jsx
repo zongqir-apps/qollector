@@ -2,6 +2,8 @@ import './mocks/browserTauriMock';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import ErrorBoundary from './components/ErrorBoundary';
+import { installGlobalFrontendErrorHandlers } from './utils/frontendErrorReporter';
 
 console.log('[Perf:main] Imports complete, loading CSS at', performance.now().toFixed(1), 'ms');
 import './styles/index.css';
@@ -22,7 +24,13 @@ console.log('[Perf:main] main.jsx executing at', performance.now().toFixed(1), '
 const entryLoadedAt = performance.now();
 console.log(`[Perf:main] entry_loaded at ${entryLoadedAt.toFixed(1)} ms`);
 
-const app = <App />;
+installGlobalFrontendErrorHandlers();
+
+const app = (
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);
 
 console.log('[Perf:main] starting React render at', performance.now().toFixed(1), 'ms');
 

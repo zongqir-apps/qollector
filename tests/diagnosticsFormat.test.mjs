@@ -93,7 +93,12 @@ test('zh-CN and en-US locales parse cleanly and keep diagnostics & copyOnSelect 
     Object.keys(zh.diagnostics || {}).sort(),
     Object.keys(en.diagnostics || {}).sort(),
   );
+  assert.deepEqual(
+    Object.keys(zh.errorBoundary || {}).sort(),
+    Object.keys(en.errorBoundary || {}).sort(),
+  );
   assert.ok(Object.keys(zh.diagnostics || {}).length >= 20);
+  assert.ok(Object.keys(zh.errorBoundary || {}).length >= 5);
   assert.ok(zh.settings?.general?.copyOnSelectKeyFallback);
   assert.ok(en.settings?.general?.copyOnSelectKeyFallback);
 });

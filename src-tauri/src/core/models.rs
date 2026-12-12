@@ -476,7 +476,7 @@ impl ClipboardContent {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchFilters {
     pub type_filter: Option<String>,
     pub tag_filter: Option<Vec<String>>,

@@ -6,21 +6,21 @@
       "publishedAt": "2026-12-12",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-7-14",
       "summary": {
-        "zh-CN": "彻底根治划词复制向输入框误输字符 c 的顽疾（默认切换纯零按键模式并新增可编辑输入框硬熔断），同时全面消除后台静默消失、64MB WebView2 OOM、中文切片崩溃与剪贴板死锁等 8 项长驻稳定性隐患。",
-        "en-US": "Eradicated stray 'c' input in editable fields by switching Copy-on-Select to zero-keystroke mode by default with hard editable-input fuses, and fixed 8 long-running stability bugs behind silent overnight exits, 64MB WebView2 OOM, UTF-8 slice panics, and clipboard locks."
+        "zh-CN": "彻底根治划词复制向输入框误输字符 c 的顽疾，修复后台过夜静默消失等 8 项长驻稳定性隐患，并全面建成系统诊断体检、脱敏轮转日志、后台熔断降级、数据库自动备份与前端崩溃防线。",
+        "en-US": "Eradicated stray 'c' input in editable fields, fixed 8 overnight stability bugs, and added built-in System Diagnostics, redacted rotating runtime logs, background circuit breakers, pre-migration DB backups, and a frontend ErrorBoundary."
       },
       "highlights": {
         "zh-CN": [
-          "默认零按键划词复制，彻底杜绝误输入字母 c：修复焦点空选区反转漏洞与 16 层 UIA 祖先链/懒加载重试；默认关闭模拟 Ctrl+C 兜底（可在设置中按需开启旧版/自绘应用兼容开关），并对可编辑输入框、活跃光标、双击与远程桌面实施硬熔断，同步升级 WH_KEYBOARD_LL 监听 KEYUP 并消除钩子超时静默卸载隐患。",
-          "根除过夜后台静默消失与启动秒死：解除 WebView2 64MB V8 堆硬上限等极端内存限制；将 Windows 进程名探测权限从高危 PROCESS_VM_READ 降级为 PROCESS_QUERY_LIMITED_INFORMATION 降低杀软/EDR 误杀；退出前先执行 SQLite WAL checkpoint 并关闭连接池，启动数据库与头恢复新增退避重试及单配置独立降级。",
-          "清零运行时 Panic 与系统剪贴板锁死风险：修复 Base64 预览与文件分享等处非 UTF-8 字符边界切片崩溃及多处后台裸 unwrap；全面引入 RAII ClipboardGuard 防止 OpenClipboard 异常漏关闭；通过 SqliteConnectOptions 对全连接池生效 PRAGMA 并将过期清理改为单事务提交；移除冗余 Tokio Runtime 并加固 GDI 句柄检查。",
-          "升级 7 天崩溃与生命周期黑匣子：接入 Windows 原生 SetUnhandledExceptionFilter 捕获 SEH 异常码与地址，自动记录启动/退出/拦截事件，异常退出一键可查。"
+          "默认零按键划词复制，彻底杜绝误输入字母 c：修复焦点空选区反转漏洞与 16 层 UIA 祖先链/懒加载重试；默认关闭模拟 Ctrl+C 兜底（可在设置中按需开启旧版/自绘应用兼容开关），并对可编辑输入框、活跃光标、双击与远程桌面实施硬熔断。",
+          "根除过夜后台静默消失与启动秒死：解除 WebView2 64MB V8 堆硬上限等极端内存限制；降级 Windows 进程名探测权限避免杀软/EDR 误杀；退出前先执行 SQLite WAL checkpoint 并关闭连接池，启动数据库与头恢复新增退避重试及单配置独立降级。",
+          "系统诊断体检与 7 天脱敏黑匣子日志：在「设置 > 数据与安全」新增健康检查面板（支持数据库完整性 quick_check、WAL 体积、内存占用、一键复制脱敏诊断报告与日志查看），同步接入 Windows SEH 捕获与前端 ErrorBoundary / 全局未捕获异常自动落盘。",
+          "后台链路隔离、全参数化 SQL 与自动备份：为聊天上下文采集、输入监控与 Collector 同步引入指数退避熔断器；全量检索过滤迁至参数化 QueryBuilder 并转义 LIKE 通配符；数据库架构升级前自动创建回滚备份（保留最近 2 份）并补齐全链路双平台 CI 自动化测试门禁。"
         ],
         "en-US": [
-          "Zero-Keystroke Copy-on-Select Default (No More Stray 'c'): Fixed the inverted empty-selection guard and expanded UIA ancestor traversal to 16 levels with lazy-tree retry; synthetic Ctrl+C fallback is now off by default (opt-in in Settings) with hard fuses for editable inputs, active carets, double-clicks, and remote sessions, plus KEYUP tracking and non-blocking low-level hooks.",
-          "Eliminated Silent Overnight Exits & Startup Crashes: Removed the restrictive 64MB WebView2 V8 heap cap and aggressive memory pressure flags; downgraded Windows process inspection from PROCESS_VM_READ to PROCESS_QUERY_LIMITED_INFORMATION to avoid EDR false positives; added clean WAL checkpoint + pool close before DB header obfuscation, startup DB retries, and per-config fault isolation.",
-          "Zeroed Runtime Panics & Clipboard Deadlocks: Fixed UTF-8 byte-slice panics in Base64 preview and file sharing along with runtime unwraps; wrapped Windows clipboard access in an RAII ClipboardGuard; applied SQLite PRAGMAs across every pool connection via SqliteConnectOptions with transactional cleanup; removed redundant Tokio runtime and hardened GDI handle checks.",
-          "7-Day Crash & Lifecycle Black Box: Installed Windows SetUnhandledExceptionFilter for native SEH crash logging alongside startup/exit lifecycle events retained for 7 days."
+          "Zero-Keystroke Copy-on-Select Default (No More Stray 'c'): Fixed the inverted empty-selection guard and expanded UIA ancestor traversal to 16 levels with lazy-tree retry; synthetic Ctrl+C fallback is now off by default (opt-in in Settings) with hard fuses for editable inputs, active carets, double-clicks, and remote sessions.",
+          "Eliminated Silent Overnight Exits & Startup Crashes: Removed the restrictive 64MB WebView2 V8 heap cap and aggressive memory pressure flags; downgraded Windows process inspection from PROCESS_VM_READ to PROCESS_QUERY_LIMITED_INFORMATION; added clean WAL checkpoint + pool close before exit, startup DB retries, and per-config fault isolation.",
+          "System Diagnostics Doctor & 7-Day Redacted Logs: Added a Diagnostics card in Settings > Data & Security (SQLite quick_check, WAL/DB size, memory summary, one-click redacted report copy, crash/runtime log viewer) backed by Windows SEH hooks, rotating redacted runtime.log, and a React ErrorBoundary + global error reporter.",
+          "Fault Isolation, Parameterized SQL & Auto Backup: Added exponential-backoff circuit breakers to chat context capture, input capture, and Collector sync; migrated search filtering to parameterized sqlx QueryBuilder with strict LIKE escaping; added automatic pre-migration DB backups (retaining latest 2) and full Windows + Frontend CI gates."
         ]
       }
     },

@@ -847,6 +847,14 @@
     "emptyLog": "No log entries yet",
     "loadFailed": "Failed to load diagnostics: {{error}}"
   },
+  "errorBoundary": {
+    "title": "Interface encountered an unexpected error",
+    "description": "Your clipboard history remains safe in the local database, and this error has been recorded to crash.log.",
+    "detailsLabel": "Error Details",
+    "reload": "Reload Window",
+    "copyDetails": "Copy Error Details",
+    "copied": "Error Details Copied"
+  },
   "multiSelect": {
     "selected": "{{count}} selected",
     "selectHint": "Tip: use the card checkbox, or hold Ctrl/Cmd and click to keep selecting",

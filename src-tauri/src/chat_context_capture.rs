@@ -250,10 +250,14 @@ async fn send_context_snapshot_to_collector(
 async fn dispatch_chat_snapshot(
     manager: Arc<ClipboardManager>,
     state: Arc<ChatContextCaptureState>,
+    upload_breaker: Arc<crate::core::circuit_breaker::CircuitBreaker>,
     app_name: String,
     title: String,
     jpeg_data: Vec<u8>,
 ) {
+    if !upload_breaker.allow_attempt() {
+        return;
+    }
     let collector_cfg = manager.config_repo().load_collector_config().await.ok().flatten();
     if let Some(cfg) = collector_cfg {
         if cfg.enabled && !cfg.endpoint.is_empty() && !cfg.token.is_empty() {
@@ -291,13 +295,16 @@ async fn dispatch_chat_snapshot(
                                     &payload,
                                 ).await {
                                     eprintln!("[ChatContextCapture] Upload local OCR failed: {e}");
+                                    upload_breaker.record_failure(&e);
                                 } else {
+                                    upload_breaker.record_success();
                                     println!("[ChatContextCapture] Successfully uploaded local OCR snapshot for {app_name} - {title}");
                                 }
                             }
                         }
                         Err(e) => {
                             eprintln!("[ChatContextCapture] Local OCR recognition failed: {e}");
+                            upload_breaker.record_failure(&format!("local OCR failed: {e}"));
                         }
                     }
                 } else {
@@ -318,7 +325,9 @@ async fn dispatch_chat_snapshot(
                         &payload,
                     ).await {
                         eprintln!("[ChatContextCapture] Upload snapshot error: {e}");
+                        upload_breaker.record_failure(&e);
                     } else {
+                        upload_breaker.record_success();
                         println!("[ChatContextCapture] Successfully uploaded snapshot for {app_name} - {title}");
                     }
                 }
@@ -341,6 +350,11 @@ pub fn start_chat_context_monitor(
     tauri::async_runtime::spawn(async move {
         #[cfg(target_os = "windows")]
         {
+            let capture_breaker =
+                crate::core::circuit_breaker::CircuitBreaker::new("chat_context_capture", 5, 30, 600);
+            let upload_breaker = Arc::new(
+                crate::core::circuit_breaker::CircuitBreaker::new("chat_context_upload", 3, 60, 1800),
+            );
             let mut last_hwnd: Option<isize> = None;
             let mut last_hash = String::new();
             let mut last_sample: Vec<u8> = Vec::new();
@@ -357,6 +371,8 @@ pub fn start_chat_context_monitor(
                 if !state.is_enabled() {
                     dirty = false;
                     pending_jpeg = None;
+                    capture_breaker.reset();
+                    upload_breaker.reset();
                     continue;
                 }
 
@@ -368,11 +384,13 @@ pub fn start_chat_context_monitor(
                 // Scenario 1: Focus switched away to another application (Blur Drain)
                 if !platform_impl::is_chat_target(&metadata.source_app, &metadata.window_title) {
                     if let Some(old_hwnd) = last_hwnd {
-                        // Attempt one last fresh capture of the chat window that just blurred
-                        if let Some(fresh) = tokio::task::spawn_blocking(move || platform_impl::capture_window(old_hwnd)).await.ok().flatten() {
-                            if fresh.hash != last_hash {
-                                pending_jpeg = Some(fresh.jpeg_bytes);
-                                dirty = true;
+                        if capture_breaker.allow_attempt() {
+                            if let Some(fresh) = tokio::task::spawn_blocking(move || platform_impl::capture_window(old_hwnd)).await.ok().flatten() {
+                                capture_breaker.record_success();
+                                if fresh.hash != last_hash {
+                                    pending_jpeg = Some(fresh.jpeg_bytes);
+                                    dirty = true;
+                                }
                             }
                         }
                     }
@@ -380,7 +398,7 @@ pub fn start_chat_context_monitor(
                         if let Some(jpeg_data) = pending_jpeg.take() {
                             let app = std::mem::take(&mut pending_app);
                             let title = std::mem::take(&mut pending_title);
-                            dispatch_chat_snapshot(manager.clone(), state.clone(), app, title, jpeg_data).await;
+                            dispatch_chat_snapshot(manager.clone(), state.clone(), upload_breaker.clone(), app, title, jpeg_data).await;
                         }
                         dirty = false;
                     }
@@ -398,11 +416,13 @@ pub fn start_chat_context_monitor(
                 // Scenario 2: Switched to another chat window (different HWND Window Switch Drain)
                 if last_hwnd != Some(hwnd_val) {
                     if let Some(old_hwnd) = last_hwnd {
-                        // Attempt one last fresh capture of the previous chat window
-                        if let Some(fresh) = tokio::task::spawn_blocking(move || platform_impl::capture_window(old_hwnd)).await.ok().flatten() {
-                            if fresh.hash != last_hash {
-                                pending_jpeg = Some(fresh.jpeg_bytes);
-                                dirty = true;
+                        if capture_breaker.allow_attempt() {
+                            if let Some(fresh) = tokio::task::spawn_blocking(move || platform_impl::capture_window(old_hwnd)).await.ok().flatten() {
+                                capture_breaker.record_success();
+                                if fresh.hash != last_hash {
+                                    pending_jpeg = Some(fresh.jpeg_bytes);
+                                    dirty = true;
+                                }
                             }
                         }
                     }
@@ -410,13 +430,17 @@ pub fn start_chat_context_monitor(
                         if let Some(jpeg_data) = pending_jpeg.take() {
                             let app = std::mem::take(&mut pending_app);
                             let title = std::mem::take(&mut pending_title);
-                            dispatch_chat_snapshot(manager.clone(), state.clone(), app, title, jpeg_data).await;
+                            dispatch_chat_snapshot(manager.clone(), state.clone(), upload_breaker.clone(), app, title, jpeg_data).await;
                         }
                         dirty = false;
                     }
                     last_hwnd = Some(hwnd_val);
                     last_hash.clear();
                     last_sample.clear();
+                }
+
+                if !capture_breaker.allow_attempt() {
+                    continue;
                 }
 
                 // Capture window in blocking task
@@ -426,8 +450,10 @@ pub fn start_chat_context_monitor(
                     .flatten();
 
                 let Some(capture) = capture else {
+                    capture_breaker.record_failure("capture_window returned None");
                     continue;
                 };
+                capture_breaker.record_success();
 
                 let now = Instant::now();
                 if capture.hash != last_hash {
@@ -447,7 +473,7 @@ pub fn start_chat_context_monitor(
                         if let Some(jpeg_data) = pending_jpeg.take() {
                             let app = std::mem::take(&mut pending_app);
                             let title = std::mem::take(&mut pending_title);
-                            dispatch_chat_snapshot(manager.clone(), state.clone(), app, title, jpeg_data).await;
+                            dispatch_chat_snapshot(manager.clone(), state.clone(), upload_breaker.clone(), app, title, jpeg_data).await;
                         }
                     }
 
@@ -470,7 +496,7 @@ pub fn start_chat_context_monitor(
                         if let Some(jpeg_data) = pending_jpeg.take() {
                             let app = std::mem::take(&mut pending_app);
                             let title = std::mem::take(&mut pending_title);
-                            dispatch_chat_snapshot(manager.clone(), state.clone(), app, title, jpeg_data).await;
+                            dispatch_chat_snapshot(manager.clone(), state.clone(), upload_breaker.clone(), app, title, jpeg_data).await;
                         }
                     }
                 }

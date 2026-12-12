@@ -1,8 +1,9 @@
 use crate::core::models::{ClipboardItem, SearchFilters, Workbench};
 use crate::core::tokenizer;
+use crate::repository::filter_sql;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-    SqlitePool,
+    QueryBuilder, Sqlite, SqlitePool,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -37,10 +38,6 @@ const LIGHT_CONTENT_PREVIEW_CHARS: i32 = 4000;
 const LIGHT_OCR_PREVIEW_CHARS: i32 = 3000;
 const DEFAULT_WORKBENCH_NAME: &str = "default";
 
-fn escape_sql_literal(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
 fn normalize_user_tag(raw: &str) -> Option<String> {
     let normalized = raw.trim();
     if normalized.is_empty() || normalized.starts_with("AI:") {
@@ -61,178 +58,49 @@ fn parse_user_tags(tags_json: Option<&str>) -> HashSet<String> {
         .collect()
 }
 
-fn build_tag_filter_expression(tag_filter: Option<&Vec<String>>, column: &str) -> Option<String> {
-    let tags = tag_filter?;
-    let expressions: Vec<String> = tags
-        .iter()
-        .filter_map(|raw| {
-            let normalized = raw.trim().to_lowercase();
-            if normalized.is_empty() {
-                return None;
-            }
-            let escaped = escape_sql_literal(&normalized);
-            Some(format!("LOWER({}) LIKE '%\"{}\"%'", column, escaped))
-        })
-        .collect();
+fn backup_database_before_migration(
+    db_path: &std::path::Path,
+    from_version: i64,
+    max_retained: usize,
+) -> Result<Option<PathBuf>, String> {
+    let meta = match std::fs::metadata(db_path) {
+        Ok(m) if m.len() > 0 => m,
+        _ => return Ok(None),
+    };
+    let _ = meta;
 
-    if expressions.is_empty() {
-        None
-    } else {
-        Some(expressions.join(" OR "))
-    }
-}
+    let Some(parent) = db_path.parent() else {
+        return Ok(None);
+    };
+    let Some(file_name) = db_path.file_name().and_then(|s| s.to_str()) else {
+        return Ok(None);
+    };
 
-fn build_source_filter_expression(
-    source_filter: Option<&Vec<String>>,
-    metadata_column: &str,
-) -> Option<String> {
-    let sources = source_filter?;
-    let expressions: Vec<String> = sources
-        .iter()
-        .filter_map(|raw| {
-            let normalized = raw.trim().to_lowercase();
-            if normalized.is_empty() {
-                return None;
-            }
-            let escaped = escape_sql_literal(&normalized);
-            Some(format!(
-                "LOWER(REPLACE(COALESCE(json_extract({}, '$.source_app'), ''), '.exe', '')) = '{}'",
-                metadata_column, escaped
-            ))
-        })
-        .collect();
+    let prefix = format!("{}.pre-v", file_name);
+    let backup_path = parent.join(format!("{}{}.bak", prefix, from_version));
+    std::fs::copy(db_path, &backup_path).map_err(|e| format!("copy failed: {}", e))?;
 
-    if expressions.is_empty() {
-        None
-    } else {
-        Some(expressions.join(" OR "))
-    }
-}
-
-fn build_type_list_filter_expression(
-    type_filter: Option<&Vec<String>>,
-    type_column: &str,
-) -> Option<String> {
-    let types = type_filter?;
-    let expressions: Vec<String> = types
-        .iter()
-        .filter_map(|raw| {
-            let normalized = raw.trim().to_lowercase();
-            if normalized.is_empty() {
-                return None;
-            }
-            let escaped = escape_sql_literal(&normalized);
-            Some(format!("LOWER({}) = '{}'", type_column, escaped))
-        })
-        .collect();
-
-    if expressions.is_empty() {
-        None
-    } else {
-        Some(expressions.join(" OR "))
-    }
-}
-
-fn build_selected_tag_clause(
-    filters: &SearchFilters,
-    tags_column: &str,
-    metadata_column: &str,
-    type_column: &str,
-) -> Option<String> {
-    let mut expressions: Vec<String> = Vec::new();
-
-    if let Some(tag_expr) = build_tag_filter_expression(filters.tag_filter.as_ref(), tags_column) {
-        expressions.push(format!("({})", tag_expr));
-    }
-    if let Some(source_expr) =
-        build_source_filter_expression(filters.source_filter.as_ref(), metadata_column)
-    {
-        expressions.push(format!("({})", source_expr));
-    }
-    if let Some(type_expr) =
-        build_type_list_filter_expression(filters.type_tag_filter.as_ref(), type_column)
-    {
-        expressions.push(format!("({})", type_expr));
-    }
-
-    if expressions.is_empty() {
-        None
-    } else {
-        Some(format!(" AND ({})", expressions.join(" OR ")))
-    }
-}
-
-fn append_common_search_filters(
-    sql: &mut String,
-    filters: &SearchFilters,
-    type_column: &str,
-    code_language_column: &str,
-    pinned_column: &str,
-    favorite_column: &str,
-    workbench_column: &str,
-    tags_column: &str,
-    metadata_column: &str,
-    created_at_column: &str,
-) {
-    if let Some(type_filter) = &filters.type_filter {
-        let escaped = escape_sql_literal(type_filter.trim());
-        if !escaped.is_empty() {
-            sql.push_str(&format!(" AND {} = '{}'", type_column, escaped));
-        }
-    }
-
-    if let Some(require_code_language) = filters.require_code_language {
-        if require_code_language {
-            sql.push_str(&format!(
-                " AND {} IS NOT NULL AND TRIM({}) != ''",
-                code_language_column, code_language_column
-            ));
-        }
-    }
-
-    if let Some(is_pinned) = filters.is_pinned {
-        sql.push_str(&format!(
-            " AND {} = {}",
-            pinned_column,
-            if is_pinned { 1 } else { 0 }
-        ));
-    }
-
-    if let Some(is_favorite) = filters.is_favorite {
-        sql.push_str(&format!(
-            " AND {} = {}",
-            favorite_column,
-            if is_favorite { 1 } else { 0 }
-        ));
-    }
-
-    if let Some(workbench_id) = &filters.workbench_id {
-        let escaped = escape_sql_literal(workbench_id.trim());
-        if !escaped.is_empty() {
-            if escaped == "default" {
-                sql.push_str(&format!(
-                    " AND ({} = 'default' OR {} IS NULL OR TRIM({}) = '')",
-                    workbench_column, workbench_column, workbench_column
-                ));
-            } else {
-                sql.push_str(&format!(" AND {} = '{}'", workbench_column, escaped));
+    // Prune older pre-migration backups, keeping the latest `max_retained` by version number.
+    let mut backups: Vec<(i64, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Some(rest) = name.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".bak")) {
+                if let Ok(ver) = rest.parse::<i64>() {
+                    backups.push((ver, path));
+                }
             }
         }
     }
-
-    if let Some(selected_tag_clause) =
-        build_selected_tag_clause(filters, tags_column, metadata_column, type_column)
-    {
-        sql.push_str(&selected_tag_clause);
+    backups.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_path) in backups.into_iter().skip(max_retained.max(1)) {
+        let _ = std::fs::remove_file(old_path);
     }
 
-    if let Some(date_range) = &filters.date_range {
-        sql.push_str(&format!(
-            " AND {} >= {}",
-            created_at_column, date_range.start
-        ));
-        sql.push_str(&format!(" AND {} <= {}", created_at_column, date_range.end));
-    }
+    Ok(Some(backup_path))
 }
 
 impl ClipboardRepository {
@@ -262,6 +130,21 @@ impl ClipboardRepository {
 
         let repo = Self { pool, db_path };
         repo.init_database().await?;
+
+        match repo.run_quick_check().await {
+            Ok((true, _)) => {}
+            Ok((false, msg)) => {
+                eprintln!("[DB] startup PRAGMA quick_check warning: {}", msg);
+                crate::crash_log::record_lifecycle_event("STARTUP_DB_INTEGRITY_WARN", &msg);
+                crate::crash_log::log_runtime("ERROR", "db_integrity", &msg);
+            }
+            Err(err) => {
+                let msg = format!("PRAGMA quick_check failed: {}", err);
+                eprintln!("[DB] {}", msg);
+                crate::crash_log::log_runtime("WARN", "db_integrity", &msg);
+            }
+        }
+
         Ok(repo)
     }
 
@@ -390,6 +273,38 @@ impl ClipboardRepository {
                 db_version, Self::CURRENT_SCHEMA_VERSION
             );
             return Ok(());
+        }
+
+        if db_version > 0 && db_version < Self::CURRENT_SCHEMA_VERSION {
+            let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .execute(&self.pool)
+                .await;
+            match backup_database_before_migration(&self.db_path, db_version, 2) {
+                Ok(Some(backup_path)) => {
+                    println!(
+                        "[Schema] created pre-migration backup: {}",
+                        backup_path.display()
+                    );
+                    crate::crash_log::log_runtime(
+                        "INFO",
+                        "db_migration",
+                        &format!(
+                            "backed up v{} DB before upgrading to v{}",
+                            db_version,
+                            Self::CURRENT_SCHEMA_VERSION
+                        ),
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("[Schema] pre-migration backup skipped: {}", err);
+                    crate::crash_log::log_runtime(
+                        "WARN",
+                        "db_migration",
+                        &format!("pre-migration backup failed: {}", err),
+                    );
+                }
+            }
         }
 
         if db_version < 1 {
@@ -1169,10 +1084,10 @@ impl ClipboardRepository {
                 return Ok(tags);
             }
 
-            let like_pattern = format!("%{}%", normalized_query);
+            let like_pattern = filter_sql::like_contains_pattern(&normalized_query);
             let tags = sqlx::query_scalar::<_, String>(
                 "SELECT tag FROM user_tag_index
-                 WHERE LOWER(tag) LIKE ?
+                 WHERE LOWER(tag) LIKE ? ESCAPE '\\'
                  ORDER BY updated_at DESC, tag COLLATE NOCASE ASC
                  LIMIT ?",
             )
@@ -1183,7 +1098,7 @@ impl ClipboardRepository {
             return Ok(tags);
         }
 
-        let like_pattern = format!("%{}%", normalized_query);
+        let like_pattern = filter_sql::like_contains_pattern(&normalized_query);
         let empty_query = normalized_query.is_empty();
         let tags = sqlx::query_scalar::<_, String>(
             r#"
@@ -1201,7 +1116,7 @@ impl ClipboardRepository {
                   AND CAST(j.value AS TEXT) NOT LIKE 'AI:%'
                   AND (? = 0 OR ci.is_favorite = 1)
                   AND (? = 0 OR ci.is_pinned = 1)
-                  AND (? = 1 OR LOWER(CAST(j.value AS TEXT)) LIKE ?)
+                  AND (? = 1 OR LOWER(CAST(j.value AS TEXT)) LIKE ? ESCAPE '\')
                 GROUP BY TRIM(CAST(j.value AS TEXT))
             ) AS t
             ORDER BY latest_updated_at DESC, tag COLLATE NOCASE ASC
@@ -1302,8 +1217,8 @@ impl ClipboardRepository {
             }
         }
 
-        // Fallback: LIKE-based search over the lightweight projection.
-        let mut sql = format!(
+        // Fallback: parameterized LIKE-based search over the lightweight projection.
+        let mut qb = QueryBuilder::<Sqlite>::new(format!(
             "SELECT id, type,
                     CASE
                         WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
@@ -1332,37 +1247,30 @@ impl ClipboardRepository {
              FROM clipboard_items WHERE is_deleted = 0",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        );
+        ));
 
-        append_common_search_filters(
-            &mut sql,
-            filters,
-            "type",
-            "code_language",
-            "is_pinned",
-            "is_favorite",
-            "workbench_id",
-            "tags",
-            "metadata",
-            "created_at",
-        );
+        filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
 
         if !query.is_empty() {
-            let escaped_query = query.replace('\'', "''");
-            sql.push_str(&format!(
-                " AND (content LIKE '%{}%' OR ocr_text LIKE '%{}%' OR user_note LIKE '%{}%')",
-                escaped_query, escaped_query, escaped_query
-            ));
+            let pattern = filter_sql::like_contains_pattern(query);
+            qb.push(" AND (content LIKE ");
+            qb.push_bind(pattern.clone());
+            qb.push(" ESCAPE '\\' OR ocr_text LIKE ");
+            qb.push_bind(pattern.clone());
+            qb.push(" ESCAPE '\\' OR user_note LIKE ");
+            qb.push_bind(pattern);
+            qb.push(" ESCAPE '\\')");
         }
 
-        let order_clause = if !query.is_empty() {
-            " ORDER BY is_favorite DESC, updated_at DESC LIMIT "
+        if !query.is_empty() {
+            qb.push(" ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
         } else {
-            " ORDER BY updated_at DESC LIMIT "
-        };
-        sql.push_str(&format!("{}{}", order_clause, limit));
+            qb.push(" ORDER BY updated_at DESC LIMIT ");
+        }
+        qb.push_bind(limit);
 
-        let mut items = sqlx::query_as::<_, ClipboardItem>(&sql)
+        let mut items = qb
+            .build_query_as::<ClipboardItem>()
             .fetch_all(&self.pool)
             .await?;
 
@@ -1405,8 +1313,8 @@ impl ClipboardRepository {
         }
 
         // Tag search should be case-insensitive for mixed upper/lower tag text.
-        let escaped_query = query.to_lowercase().replace('\'', "''");
-        let mut sql = format!(
+        let pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+        let mut qb = QueryBuilder::<Sqlite>::new(format!(
             "SELECT id, type,
                     CASE
                         WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
@@ -1435,25 +1343,17 @@ impl ClipboardRepository {
              FROM clipboard_items WHERE is_deleted = 0 AND tags IS NOT NULL",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        );
+        ));
 
-        append_common_search_filters(
-            &mut sql,
-            filters,
-            "type",
-            "code_language",
-            "is_pinned",
-            "is_favorite",
-            "workbench_id",
-            "tags",
-            "metadata",
-            "created_at",
-        );
+        filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
 
-        sql.push_str(&format!(" AND LOWER(tags) LIKE '%{}%'", escaped_query));
-        sql.push_str(&format!(" ORDER BY is_favorite DESC, updated_at DESC LIMIT {}", limit));
+        qb.push(" AND LOWER(tags) LIKE ");
+        qb.push_bind(pattern);
+        qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+        qb.push_bind(limit);
 
-        let items = sqlx::query_as::<_, ClipboardItem>(&sql)
+        let items = qb
+            .build_query_as::<ClipboardItem>()
             .fetch_all(&self.pool)
             .await?;
 
@@ -1470,8 +1370,8 @@ impl ClipboardRepository {
             return Ok(vec![]);
         }
 
-        let escaped_query = query.to_lowercase().replace('\'', "''");
-        let mut sql = format!(
+        let pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+        let mut qb = QueryBuilder::<Sqlite>::new(format!(
             "SELECT id, type,
                     CASE
                         WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
@@ -1500,25 +1400,17 @@ impl ClipboardRepository {
              FROM clipboard_items WHERE is_deleted = 0 AND user_note IS NOT NULL AND TRIM(user_note) != ''",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        );
+        ));
 
-        append_common_search_filters(
-            &mut sql,
-            filters,
-            "type",
-            "code_language",
-            "is_pinned",
-            "is_favorite",
-            "workbench_id",
-            "tags",
-            "metadata",
-            "created_at",
-        );
+        filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
 
-        sql.push_str(&format!(" AND LOWER(user_note) LIKE '%{}%'", escaped_query));
-        sql.push_str(&format!(" ORDER BY is_favorite DESC, updated_at DESC LIMIT {}", limit));
+        qb.push(" AND LOWER(user_note) LIKE ");
+        qb.push_bind(pattern);
+        qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+        qb.push_bind(limit);
 
-        let items = sqlx::query_as::<_, ClipboardItem>(&sql)
+        let items = qb
+            .build_query_as::<ClipboardItem>()
             .fetch_all(&self.pool)
             .await?;
 
@@ -2533,21 +2425,7 @@ impl ClipboardRepository {
             return Ok(vec![]);
         }
 
-        let mut filter_sql = String::new();
-        append_common_search_filters(
-            &mut filter_sql,
-            filters,
-            "ci.type",
-            "ci.code_language",
-            "ci.is_pinned",
-            "ci.is_favorite",
-            "ci.workbench_id",
-            "ci.tags",
-            "ci.metadata",
-            "ci.created_at",
-        );
-
-        let sql = format!(
+        let mut qb = QueryBuilder::<Sqlite>::new(format!(
             r#"SELECT ci.id, ci.type,
                       CASE
                           WHEN ci.content IS NOT NULL AND LENGTH(ci.content) > {content_limit}
@@ -2576,18 +2454,17 @@ impl ClipboardRepository {
                FROM clipboard_items ci
                INNER JOIN clipboard_fts fts ON ci.id = fts.item_id
                WHERE ci.is_deleted = 0
-               AND clipboard_fts MATCH ?
-               {}
-               ORDER BY ci.is_favorite DESC, ci.updated_at DESC
-               LIMIT ?"#,
-            filter_sql,
+               AND clipboard_fts MATCH "#,
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS
-        );
+        ));
+        qb.push_bind(match_expr);
+        filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::ALIASED_CI_COLUMNS);
+        qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC LIMIT ");
+        qb.push_bind(limit);
 
-        let items = sqlx::query_as::<_, ClipboardItem>(&sql)
-            .bind(&match_expr)
-            .bind(limit)
+        let items = qb
+            .build_query_as::<ClipboardItem>()
             .fetch_all(&self.pool)
             .await?;
 
@@ -2882,6 +2759,33 @@ mod tests {
         assert!(repo.find_by_id(&old_favorite.id).await.unwrap().is_some());
         assert!(repo.find_by_id(&old_pinned.id).await.unwrap().is_some());
 
+        // Wildcard & quote safety test: searching literal "100%" or "O'Brien" must not over-match or error
+        let mut wildcard_item = ClipboardItem::new_text(
+            "discount 100% off for O'Brien_test".to_string(),
+            test_metadata("Chrome.exe"),
+        );
+        wildcard_item.tags = Some(serde_json::json!(["promo_100%"]).to_string());
+        let distractor_item = ClipboardItem::new_text(
+            "discount 1000 off for OBrienXtest".to_string(),
+            test_metadata("Chrome.exe"),
+        );
+        repo.insert(&wildcard_item).await.unwrap();
+        repo.insert(&distractor_item).await.unwrap();
+
+        let tag_hits = repo
+            .search(
+                "",
+                &SearchFilters {
+                    tag_filter: Some(vec!["promo_100%".to_string()]),
+                    ..Default::default()
+                },
+                20,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tag_hits.len(), 1);
+        assert_eq!(tag_hits[0].id, wildcard_item.id);
+
         // Clean shutdown checkpoints WAL and closes pool
         repo.close().await;
 
@@ -2892,6 +2796,27 @@ mod tests {
         let mut shm = db_path.as_os_str().to_os_string();
         shm.push("-shm");
         let _ = std::fs::remove_file(PathBuf::from(shm));
+    }
+
+    #[test]
+    fn pre_migration_backup_retains_latest_two_snapshots() {
+        let dir = std::env::temp_dir().join(format!(
+            "qollect_backup_prune_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("qollect.db");
+        std::fs::write(&db_path, b"sqlite-dummy-payload-bytes").unwrap();
+
+        backup_database_before_migration(&db_path, 7, 2).unwrap();
+        backup_database_before_migration(&db_path, 8, 2).unwrap();
+        backup_database_before_migration(&db_path, 9, 2).unwrap();
+
+        assert!(!dir.join("qollect.db.pre-v7.bak").exists());
+        assert!(dir.join("qollect.db.pre-v8.bak").exists());
+        assert!(dir.join("qollect.db.pre-v9.bak").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
