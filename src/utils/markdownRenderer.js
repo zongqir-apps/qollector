@@ -1,4 +1,4 @@
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 
 const MARKDOWN_EXT_REGEX = /\.(?:md|markdown|mdown|mkdn)$/i;
@@ -6,10 +6,76 @@ const MARKDOWN_EXT_REGEX = /\.(?:md|markdown|mdown|mkdn)$/i;
 // Circuit breaker limit: 80KB max to avoid UI freeze on monstrous clipboard text
 const MAX_MARKDOWN_RENDER_LENGTH = 80 * 1024;
 
-marked.setOptions({
+// Only allow inline raster data URIs or local blob URLs for images in pasted Markdown.
+// Blocking http:/https:/svg/file/asset prevents remote tracking pixels and SSRF/beacon leaks.
+const SAFE_DATA_IMAGE_REGEX = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]+$/i;
+
+export function isSafeMarkdownImageSrc(src) {
+  if (typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase().startsWith('blob:')) {
+    return true;
+  }
+  return SAFE_DATA_IMAGE_REGEX.test(trimmed);
+}
+
+function escapeHtmlAttr(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+const safeMarked = new Marked({
   gfm: true,
   breaks: true,
+  renderer: {
+    image({ href, title, text }) {
+      const altText = escapeHtmlAttr(text || title || 'image');
+      if (!isSafeMarkdownImageSrc(href)) {
+        return `<span class="markdown-blocked-image" data-blocked-image="true">[Image blocked: ${altText}]</span>`;
+      }
+      const safeHref = escapeHtmlAttr(href.trim());
+      const titleAttr = title ? ` title="${escapeHtmlAttr(title)}"` : '';
+      return `<img src="${safeHref}" alt="${altText}"${titleAttr} />`;
+    },
+  },
 });
+
+export function registerMarkdownPurifyHooks(purifyInstance) {
+  if (!purifyInstance || typeof purifyInstance.addHook !== 'function') {
+    return;
+  }
+  purifyInstance.addHook('uponSanitizeAttribute', (node, data) => {
+    const tag = (node?.tagName || '').toUpperCase();
+    const attr = (data?.attrName || '').toLowerCase();
+    if (
+      (tag === 'IMG' || tag === 'SOURCE' || tag === 'IMAGE')
+      && (attr === 'src' || attr === 'xlink:href' || attr === 'href')
+    ) {
+      if (!isSafeMarkdownImageSrc(data.attrValue)) {
+        data.keepAttr = false;
+      }
+    }
+  });
+  purifyInstance.addHook('afterSanitizeAttributes', (node) => {
+    if ((node?.tagName || '').toUpperCase() === 'A') {
+      node.setAttribute('rel', 'noopener noreferrer');
+    }
+  });
+}
+
+registerMarkdownPurifyHooks(DOMPurify);
+
+const PURIFY_CONFIG = {
+  USE_PROFILES: { html: true },
+  ADD_ATTR: ['target', 'rel', 'data-blocked-image'],
+  FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', 'audio', 'video', 'source', 'picture', 'link', 'meta'],
+  FORBID_ATTR: ['style', 'srcset', 'poster', 'background', 'ping'],
+};
 
 /**
  * Checks whether a given file path or file name corresponds to a Markdown document.
@@ -56,9 +122,9 @@ export function isLikelyMarkdown(text) {
 
 /**
  * Renders Markdown source text into sanitized, safe HTML.
- * Includes performance length guards and XSS protection.
+ * Includes performance length guards, XSS protection, and remote image tracking protection.
  */
-export function renderMarkdownToHtml(markdownText) {
+export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify) {
   if (typeof markdownText !== 'string' || !markdownText.trim()) {
     return '';
   }
@@ -72,11 +138,11 @@ export function renderMarkdownToHtml(markdownText) {
   }
 
   try {
-    const rawHtml = marked.parse(textToParse);
-    let sanitizedHtml = DOMPurify.sanitize(rawHtml, {
-      USE_PROFILES: { html: true },
-      ADD_ATTR: ['target', 'rel'],
-    });
+    const rawHtml = safeMarked.parse(textToParse);
+    const hasSanitizer = sanitizer && typeof sanitizer.sanitize === 'function';
+    let sanitizedHtml = hasSanitizer
+      ? sanitizer.sanitize(rawHtml, PURIFY_CONFIG)
+      : rawHtml;
 
     if (isTruncated) {
       sanitizedHtml += '<p class="markdown-truncated-notice"><em>(Markdown preview truncated for performance)</em></p>';
@@ -85,6 +151,9 @@ export function renderMarkdownToHtml(markdownText) {
     return sanitizedHtml;
   } catch (error) {
     console.error('Markdown rendering error:', error);
-    return `<pre class="markdown-error-fallback">${DOMPurify.sanitize(markdownText)}</pre>`;
+    const fallbackText = sanitizer && typeof sanitizer.sanitize === 'function'
+      ? sanitizer.sanitize(markdownText)
+      : escapeHtmlAttr(markdownText);
+    return `<pre class="markdown-error-fallback">${fallbackText}</pre>`;
   }
 }

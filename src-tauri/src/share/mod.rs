@@ -6,7 +6,7 @@ pub mod service;
 #[allow(unused_imports)]
 pub use config::{S3Config, ShareConfig, ShareProvider};
 #[allow(unused_imports)]
-pub use service::{ShareMethod, ShareResult, UploadResponse};
+pub use service::{ShareMethod, ShareResult};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShareError {

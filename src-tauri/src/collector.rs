@@ -81,7 +81,30 @@ pub fn event_url(config: &CollectorConfig) -> String {
     )
 }
 
+pub fn is_allowed_collector_endpoint(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host().is_some(),
+        "http" => match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(domain)) => {
+                let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+                lower == "localhost" || lower.ends_with(".localhost")
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 pub async fn test_connection(config: &CollectorConfig) -> Result<(), String> {
+    if !is_allowed_collector_endpoint(&config.endpoint) {
+        return Err("远程 Collector 端点必须使用 HTTPS（仅本机 loopback 允许 HTTP）".to_string());
+    }
     let endpoint = format!("{}/healthz", config.endpoint.trim_end_matches('/'));
     let response = http_client::client()
         .get(endpoint)
@@ -100,12 +123,19 @@ pub async fn upload_item(config: &CollectorConfig, item: Arc<ClipboardItem>) -> 
     if !is_ready(config) || !is_recent(&item, Utc::now().timestamp()) {
         return Ok(());
     }
+    if !is_allowed_collector_endpoint(&config.endpoint) {
+        return Err("远程 Collector 端点必须使用 HTTPS（仅本机 loopback 允许 HTTP）".to_string());
+    }
     if item.type_ != "text" && item.type_ != "link" {
         return Ok(());
     }
     let Some(content) = item.content.as_deref() else {
         return Ok(());
     };
+    // Never upload detected API keys, JWTs, private keys, or Authorization tokens.
+    if crate::core::content_policy::is_sensitive_credential_candidate(content) {
+        return Ok(());
+    }
 
     let source_app = item
         .get_metadata()
@@ -186,5 +216,16 @@ mod tests {
 
         let without_tags = serde_json::to_value(base_event(Vec::new())).unwrap();
         assert!(without_tags.get("ai_tags").is_none());
+    }
+
+    #[test]
+    fn enforces_https_for_remote_collector_endpoints() {
+        assert!(is_allowed_collector_endpoint("https://collector.example.com"));
+        assert!(is_allowed_collector_endpoint("http://127.0.0.1:18080"));
+        assert!(is_allowed_collector_endpoint("http://localhost:18080"));
+        assert!(is_allowed_collector_endpoint("http://[::1]:18080"));
+        assert!(!is_allowed_collector_endpoint("http://collector.example.com"));
+        assert!(!is_allowed_collector_endpoint("http://192.168.1.10:18080"));
+        assert!(!is_allowed_collector_endpoint("ftp://collector.example.com"));
     }
 }

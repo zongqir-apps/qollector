@@ -1,9 +1,7 @@
 use crate::core::clipboard_manager::ClipboardManager;
 use crate::repository::config_repo::ConfigRepository;
 use crate::share::config::ShareConfig;
-use crate::share::service::{ShareResult, UploadResponse};
-use base64::Engine;
-use std::collections::HashMap;
+use crate::share::service::ShareResult;
 use std::sync::Arc;
 
 pub struct ShareState {
@@ -66,6 +64,12 @@ pub async fn get_item_share_data(
                 .get("original")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "No original in image_paths".to_string())?;
+            if !crate::core::safe_open::is_path_within_dir(
+                std::path::Path::new(original),
+                manager.image_dir(),
+            ) {
+                return Err("Image path outside managed image directory".to_string());
+            }
             let bytes = tokio::fs::read(original).await.map_err(|e| e.to_string())?;
             let ext = std::path::Path::new(original)
                 .extension()
@@ -86,31 +90,6 @@ pub async fn get_item_share_data(
         image_bytes,
         image_ext.as_deref(),
     )
-    .map_err(|e| e.to_string())
-}
-
-/// Generic multipart upload proxy. Frontend sends provider details,
-/// backend just does the HTTP POST and returns raw response.
-#[tauri::command]
-pub async fn upload_to_free_host(
-    url: String,
-    file_field: String,
-    file_data_base64: String,
-    filename: String,
-    extra_fields: HashMap<String, String>,
-) -> Result<UploadResponse, String> {
-    let file_data = base64::engine::general_purpose::STANDARD
-        .decode(&file_data_base64)
-        .map_err(|e| format!("Invalid base64: {}", e))?;
-
-    crate::share::service::upload_to_free_host(
-        &url,
-        &file_field,
-        file_data,
-        &filename,
-        extra_fields,
-    )
-    .await
     .map_err(|e| e.to_string())
 }
 
@@ -153,6 +132,12 @@ pub async fn share_via_s3(
                 .get("original")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "No original in image_paths".to_string())?;
+            if !crate::core::safe_open::is_path_within_dir(
+                std::path::Path::new(original),
+                manager.image_dir(),
+            ) {
+                return Err("Image path outside managed image directory".to_string());
+            }
             let bytes = tokio::fs::read(original).await.map_err(|e| e.to_string())?;
             let ext = std::path::Path::new(original)
                 .extension()

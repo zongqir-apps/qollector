@@ -165,16 +165,142 @@ pub fn should_apply_ai_title(content: &str) -> bool {
     trimmed.chars().count() >= 25
 }
 
-/// Fast pre-flight check to detect potential credentials or sensitive tokens.
+fn is_secret_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '=')
+}
+
+fn contains_prefixed_token(content: &str, prefix: &str, min_tail_len: usize) -> bool {
+    let mut search_start = 0usize;
+    while let Some(rel) = content[search_start..].find(prefix) {
+        let start = search_start + rel;
+        let prev_char = content[..start].chars().next_back();
+        let boundary_ok = prev_char.map(|c| !c.is_ascii_alphanumeric()).unwrap_or(true);
+        if boundary_ok {
+            let tail = &content[start + prefix.len()..];
+            let tail_len = tail.chars().take_while(|&c| is_secret_token_char(c)).count();
+            if tail_len >= min_tail_len {
+                return true;
+            }
+        }
+        search_start = start + prefix.len();
+    }
+    false
+}
+
+fn contains_aws_access_key(content: &str) -> bool {
+    for prefix in ["AKIA", "ASIA"] {
+        let mut search_start = 0usize;
+        while let Some(rel) = content[search_start..].find(prefix) {
+            let start = search_start + rel;
+            let prev_ok = content[..start]
+                .chars()
+                .next_back()
+                .map(|c| !c.is_ascii_alphanumeric())
+                .unwrap_or(true);
+            if prev_ok {
+                let tail = &content[start + prefix.len()..];
+                let alnum_count = tail
+                    .chars()
+                    .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                    .count();
+                if alnum_count == 16 {
+                    let after = tail.chars().nth(16);
+                    if after.map(|c| !c.is_ascii_alphanumeric()).unwrap_or(true) {
+                        return true;
+                    }
+                }
+            }
+            search_start = start + prefix.len();
+        }
+    }
+    false
+}
+
+fn contains_auth_header_secret(content: &str, scheme: &str, min_token_len: usize) -> bool {
+    let mut search_start = 0usize;
+    while let Some(rel) = content[search_start..].find(scheme) {
+        let start = search_start + rel;
+        let prev_ok = content[..start]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_ascii_alphanumeric())
+            .unwrap_or(true);
+        if prev_ok {
+            let after_scheme = content[start + scheme.len()..].trim_start_matches([' ', '\t']);
+            let token_len = after_scheme
+                .chars()
+                .take_while(|&c| is_secret_token_char(c))
+                .count();
+            if token_len >= min_token_len {
+                return true;
+            }
+        }
+        search_start = start + scheme.len();
+    }
+    false
+}
+
+/// Fast pre-flight check to detect potential credentials or sensitive tokens,
+/// including secrets embedded inside multi-line snippets (e.g. `.env`, curl, YAML, PEM).
 pub fn is_sensitive_credential_candidate(content: &str) -> bool {
     let trimmed = content.trim();
-    trimmed.starts_with("-----BEGIN ")
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Whole-string legacy prefix checks
+    if trimmed.starts_with("-----BEGIN ")
         || trimmed.starts_with("eyJhbGciOi")
         || trimmed.starts_with("AKIA")
         || trimmed.starts_with("ghp_")
         || trimmed.starts_with("glpat-")
         || trimmed.starts_with("sk-")
         || trimmed.starts_with("Bearer ")
+    {
+        return true;
+    }
+
+    // Embedded multi-line PEM private keys
+    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
+        return true;
+    }
+
+    // Embedded AWS access keys
+    if contains_aws_access_key(trimmed) {
+        return true;
+    }
+
+    // Embedded JWTs, GitHub/GitLab/OpenAI/Anthropic/Stripe/Slack tokens
+    const TOKEN_PREFIXES: [(&str, usize); 13] = [
+        ("eyJhbGciOi", 20),
+        ("ghp_", 20),
+        ("gho_", 20),
+        ("ghu_", 20),
+        ("ghs_", 20),
+        ("ghr_", 20),
+        ("github_pat_", 20),
+        ("glpat-", 16),
+        ("sk-", 16),
+        ("sk_live_", 16),
+        ("sk_test_", 16),
+        ("rk_live_", 16),
+        ("xoxb-", 16),
+    ];
+    if TOKEN_PREFIXES
+        .iter()
+        .any(|(prefix, min_len)| contains_prefixed_token(trimmed, prefix, *min_len))
+    {
+        return true;
+    }
+
+    // Embedded Authorization: Bearer/Basic secrets
+    if contains_auth_header_secret(trimmed, "Bearer ", 16)
+        || contains_auth_header_secret(trimmed, "Basic ", 16)
+    {
+        return true;
+    }
+
+    false
 }
 
 /// Pre-flight guard determining if a text snippet qualifies for AI enrichment.
@@ -183,4 +309,31 @@ pub fn should_trigger_ai_enrichment(content: &str) -> bool {
         return false;
     }
     should_apply_ai_title(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_embedded_multiline_credentials_and_tokens() {
+        assert!(is_sensitive_credential_candidate(
+            "OPENAI_API_KEY=sk-proj-1234567890abcdef1234567890\nENV=prod"
+        ));
+        assert!(is_sensitive_credential_candidate(
+            "export GITHUB_TOKEN=ghp_1234567890abcdef1234567890abcdef1234"
+        ));
+        assert!(is_sensitive_credential_candidate(
+            "aws_access_key_id = AKIAIOSFODNN7EXAMPLE"
+        ));
+        assert!(is_sensitive_credential_candidate(
+            "key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----"
+        ));
+        assert!(is_sensitive_credential_candidate(
+            "curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.aaa.bbb' https://api.example.com"
+        ));
+        assert!(!is_sensitive_credential_candidate(
+            "Regular project meeting notes discussing Bearer auth concepts and sk-1 item codes."
+        ));
+    }
 }

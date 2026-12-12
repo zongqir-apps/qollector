@@ -14,6 +14,11 @@ pub fn should_auto_translate(text: &str, source_lang: &str, target_lang: &str) -
         return false;
     }
 
+    // Never send credentials, API keys, or private keys to external translation providers
+    if crate::core::content_policy::is_sensitive_credential_candidate(trimmed) {
+        return false;
+    }
+
     // If source and target language are the same, skip translation
     if source_lang != "auto" && normalize_lang(source_lang) == normalize_lang(target_lang) {
         return false;
@@ -455,6 +460,20 @@ mod tests {
     fn test_skip_chinese_when_expecting_english() {
         assert!(!should_auto_translate(
             "这是一段中文文本，不需要当成英文来翻译",
+            "en",
+            "zh-CN"
+        ));
+    }
+
+    #[test]
+    fn test_skip_embedded_credentials() {
+        assert!(!should_auto_translate(
+            "Please rotate this token soon: ghp_1234567890abcdef1234567890abcdef1234",
+            "en",
+            "zh-CN"
+        ));
+        assert!(!should_auto_translate(
+            "Use header Authorization: Bearer super_secret_token_value_1234567890",
             "en",
             "zh-CN"
         ));

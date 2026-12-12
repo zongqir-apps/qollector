@@ -1,19 +1,29 @@
 use crate::commands::ai_commands::AIState;
 use crate::core::app_lock::AppLockState;
 use crate::core::clipboard_manager::ClipboardManager;
+use aes_gcm::aead::rand_core::RngCore;
+use aes_gcm::aead::OsRng;
+use argon2::password_hash::SaltString;
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use std::sync::Arc;
 use tauri::State;
-use uuid::Uuid;
 
 const LEGACY_SALT: &str = "qollect_lock_salt_2024";
+
+fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 fn hash_password_legacy(password: &str) -> String {
     let input = format!("{}{}", LEGACY_SALT, password);
     blake3::hash(input.as_bytes()).to_hex().to_string()
-}
-
-fn generate_password_salt() -> [u8; 16] {
-    *Uuid::new_v4().as_bytes()
 }
 
 fn hash_password_v2(password: &str, salt: &[u8; 16]) -> String {
@@ -23,13 +33,32 @@ fn hash_password_v2(password: &str, salt: &[u8; 16]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-fn encode_password_hash(password: &str) -> String {
-    let salt = generate_password_salt();
-    let hash = hash_password_v2(password, &salt);
-    format!("v2:{}:{}", hex::encode(salt), hash)
+fn encode_password_hash(password: &str) -> Result<String, String> {
+    let mut salt_bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes)
+        .map_err(|e| format!("failed to encode password salt: {}", e))?;
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), salt.as_salt())
+        .map_err(|e| format!("failed to hash password: {}", e))?;
+    Ok(hash.to_string())
+}
+
+fn needs_password_rehash(stored_hash: &str) -> bool {
+    !stored_hash.starts_with("$argon2id$")
 }
 
 fn verify_password_hash(stored_hash: &str, password: &str) -> bool {
+    if stored_hash.starts_with("$argon2") {
+        let parsed = match PasswordHash::new(stored_hash) {
+            Ok(h) => h,
+            Err(_) => return false,
+        };
+        return Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok();
+    }
+
     if let Some(rest) = stored_hash.strip_prefix("v2:") {
         let mut parts = rest.splitn(2, ':');
         let salt_hex = parts.next().unwrap_or_default();
@@ -46,10 +75,12 @@ fn verify_password_hash(stored_hash: &str, password: &str) -> bool {
         }
         let mut salt = [0u8; 16];
         salt.copy_from_slice(&salt_vec);
-        return hash_password_v2(password, &salt) == hash_hex;
+        let computed = hash_password_v2(password, &salt);
+        return constant_time_eq_bytes(computed.as_bytes(), hash_hex.as_bytes());
     }
 
-    hash_password_legacy(password) == stored_hash
+    let computed = hash_password_legacy(password);
+    constant_time_eq_bytes(computed.as_bytes(), stored_hash.as_bytes())
 }
 
 #[tauri::command]
@@ -90,15 +121,34 @@ pub async fn verify_lock_password(
     password: String,
 ) -> Result<bool, String> {
     lock_state.check_rate_limit()?;
-    let config = ai_state
+    let mut config = ai_state
         .config_repo
         .load_general_config()
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    match config.lock_password_hash {
+    match config.lock_password_hash.clone() {
         Some(hash) => {
-            if verify_password_hash(&hash, &password) {
+            let hash_for_verify = hash.clone();
+            let password_for_verify = password.clone();
+            let verified = tokio::task::spawn_blocking(move || {
+                verify_password_hash(&hash_for_verify, &password_for_verify)
+            })
+            .await
+            .map_err(|e| format!("password verification task failed: {}", e))?;
+
+            if verified {
+                // Transparently upgrade legacy BLAKE3 hashes to Argon2id on successful unlock.
+                if needs_password_rehash(&hash) {
+                    let pwd_upgrade = password;
+                    if let Ok(Ok(upgraded_hash)) =
+                        tokio::task::spawn_blocking(move || encode_password_hash(&pwd_upgrade))
+                            .await
+                    {
+                        config.lock_password_hash = Some(upgraded_hash);
+                        let _ = ai_state.config_repo.save_general_config(&config).await;
+                    }
+                }
                 lock_state.record_success();
                 Ok(true)
             } else {
@@ -129,8 +179,12 @@ pub async fn set_lock_password(
         .unwrap_or_default();
 
     // 验证旧密码
-    if let Some(ref hash) = config.lock_password_hash {
-        if !verify_password_hash(hash, &old_password) {
+    if let Some(hash) = config.lock_password_hash.clone() {
+        let verified =
+            tokio::task::spawn_blocking(move || verify_password_hash(&hash, &old_password))
+                .await
+                .map_err(|e| format!("password verification task failed: {}", e))?;
+        if !verified {
             return Err("旧密码不正确".to_string());
         }
     }
@@ -139,7 +193,10 @@ pub async fn set_lock_password(
     if new_password.is_empty() {
         config.lock_password_hash = None;
     } else {
-        config.lock_password_hash = Some(encode_password_hash(&new_password));
+        let encoded = tokio::task::spawn_blocking(move || encode_password_hash(&new_password))
+            .await
+            .map_err(|e| format!("password hashing task failed: {}", e))??;
+        config.lock_password_hash = Some(encoded);
     }
 
     ai_state
@@ -178,4 +235,32 @@ pub async fn reset_all_data(
 
     lock_state.unlock();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argon2id_hash_roundtrip_and_rejects_wrong_password() {
+        let encoded = encode_password_hash("s3cr3t-pass!").expect("argon2 hash");
+        assert!(encoded.starts_with("$argon2id$"));
+        assert!(!needs_password_rehash(&encoded));
+        assert!(verify_password_hash(&encoded, "s3cr3t-pass!"));
+        assert!(!verify_password_hash(&encoded, "wrong-pass"));
+    }
+
+    #[test]
+    fn verifies_legacy_v2_and_v1_hashes_and_flags_rehash() {
+        let salt = [7u8; 16];
+        let v2 = format!("v2:{}:{}", hex::encode(salt), hash_password_v2("legacy2", &salt));
+        assert!(needs_password_rehash(&v2));
+        assert!(verify_password_hash(&v2, "legacy2"));
+        assert!(!verify_password_hash(&v2, "bad"));
+
+        let v1 = hash_password_legacy("legacy1");
+        assert!(needs_password_rehash(&v1));
+        assert!(verify_password_hash(&v1, "legacy1"));
+        assert!(!verify_password_hash(&v1, "bad"));
+    }
 }

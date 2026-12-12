@@ -6,7 +6,8 @@ use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 use tauri::State;
 
-const MAGIC: &[u8; 8] = b"QOLLECT\0";
+const MAGIC_V1: &[u8; 8] = b"QOLLECT\0";
+const MAGIC_V2: &[u8; 8] = b"QOLLEC2\0";
 const MAX_IMPORT_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT_JSON_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMPORT_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
@@ -111,14 +112,24 @@ impl From<&ClipboardItem> for ExportItem {
     }
 }
 
+fn derive_export_key_v2(password: &str, salt: &[u8; 16]) -> Result<[u8; 32], String> {
+    let mut key = [0u8; 32];
+    argon2::Argon2::default()
+        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|e| format!("key derivation failed: {}", e))?;
+    Ok(key)
+}
+
 fn encrypt_data(data: &[u8], password: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::rand_core::RngCore;
     use aes_gcm::aead::OsRng;
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
 
-    let key_bytes = blake3::hash(password.as_bytes());
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let key_bytes = derive_export_key_v2(password, &salt)?;
 
-    let cipher = Aes256Gcm::new_from_slice(key_bytes.as_bytes())
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
         .map_err(|e| format!("encrypt init failed: {}", e))?;
 
     // 生成随机 96-bit nonce
@@ -130,9 +141,10 @@ fn encrypt_data(data: &[u8], password: &str) -> Result<Vec<u8>, String> {
         .encrypt(nonce, data)
         .map_err(|e| format!("加密失败: {}", e))?;
 
-    // 输出: MAGIC(8) + nonce(12) + ciphertext
-    let mut output = Vec::with_capacity(8 + 12 + ciphertext.len());
-    output.extend_from_slice(MAGIC);
+    // 输出: MAGIC_V2(8) + salt(16) + nonce(12) + ciphertext
+    let mut output = Vec::with_capacity(8 + 16 + 12 + ciphertext.len());
+    output.extend_from_slice(MAGIC_V2);
+    output.extend_from_slice(&salt);
     output.extend_from_slice(&nonce_bytes);
     output.extend_from_slice(&ciphertext);
     Ok(output)
@@ -141,25 +153,35 @@ fn encrypt_data(data: &[u8], password: &str) -> Result<Vec<u8>, String> {
 fn decrypt_data(data: &[u8], password: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
 
-    if data.len() < 20 || &data[..8] != MAGIC {
-        return Err("not a valid Qollect encrypted file".to_string());
+    if data.len() >= 36 && &data[..8] == MAGIC_V2 {
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&data[8..24]);
+        let key_bytes = derive_export_key_v2(password, &salt)?;
+        let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+            .map_err(|e| format!("decrypt init failed: {}", e))?;
+        let nonce = aes_gcm::Nonce::from_slice(&data[24..36]);
+        let ciphertext = &data[36..];
+        return cipher
+            .decrypt(nonce, ciphertext)
+            .map_err(|_| "解密失败，密码可能不正确".to_string());
     }
 
-    let key_bytes = blake3::hash(password.as_bytes());
+    if data.len() >= 20 && &data[..8] == MAGIC_V1 {
+        let key_bytes = blake3::hash(password.as_bytes());
+        let cipher = Aes256Gcm::new_from_slice(key_bytes.as_bytes())
+            .map_err(|e| format!("decrypt init failed: {}", e))?;
+        let nonce = aes_gcm::Nonce::from_slice(&data[8..20]);
+        let ciphertext = &data[20..];
+        return cipher
+            .decrypt(nonce, ciphertext)
+            .map_err(|_| "解密失败，密码可能不正确".to_string());
+    }
 
-    let cipher = Aes256Gcm::new_from_slice(key_bytes.as_bytes())
-        .map_err(|e| format!("decrypt init failed: {}", e))?;
-
-    let nonce = aes_gcm::Nonce::from_slice(&data[8..20]);
-    let ciphertext = &data[20..];
-
-    cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| "解密失败，密码可能不正确".to_string())
+    Err("not a valid Qollect encrypted file".to_string())
 }
 
 fn is_encrypted(data: &[u8]) -> bool {
-    data.len() >= 8 && &data[..8] == MAGIC
+    data.len() >= 8 && (&data[..8] == MAGIC_V2 || &data[..8] == MAGIC_V1)
 }
 
 #[tauri::command]
@@ -176,11 +198,15 @@ pub async fn export_data(
         "ZIP Archive"
     };
 
-    let save_path = rfd::FileDialog::new()
-        .set_file_name(&format!("qollect_export.{}", default_ext))
-        .add_filter(filter_name, &[default_ext])
-        .save_file()
-        .ok_or_else(|| "CANCELLED".to_string())?;
+    let save_path = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_file_name(&format!("qollect_export.{}", default_ext))
+            .add_filter(filter_name, &[default_ext])
+            .save_file()
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败: {}", e))?
+    .ok_or_else(|| "CANCELLED".to_string())?;
 
     // 查询所有未删除条目
     let items = manager
@@ -284,7 +310,7 @@ pub async fn export_data(
         let export_data = ExportData {
             version: 2,
             exported_at: chrono::Utc::now().to_rfc3339(),
-            app_version: "0.1.0".to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
             items: export_items,
         };
 
@@ -299,14 +325,18 @@ pub async fn export_data(
         zip.finish().map_err(|e| format!("完成 zip 失败: {}", e))?;
     }
 
-    // 加密或直接写入
-    let final_data = if let Some(ref pwd) = password {
-        encrypt_data(&zip_buf, pwd)?
-    } else {
-        zip_buf
-    };
-
-    std::fs::write(&save_path, &final_data).map_err(|e| format!("写入文件失败: {}", e))?;
+    // 加密或直接写入（卸载到 blocking 线程，避免 Argon2id / 磁盘 I/O 阻塞 Tokio worker）
+    let save_path_for_io = save_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let final_data = if let Some(ref pwd) = password {
+            encrypt_data(&zip_buf, pwd)?
+        } else {
+            zip_buf
+        };
+        std::fs::write(&save_path_for_io, &final_data).map_err(|e| format!("写入文件失败: {}", e))
+    })
+    .await
+    .map_err(|e| format!("导出写入任务失败: {}", e))??;
 
     Ok(save_path.to_string_lossy().to_string())
 }
@@ -321,28 +351,39 @@ pub async fn import_data(
     let file_path = if let Some(p) = file_path {
         std::path::PathBuf::from(p)
     } else {
-        rfd::FileDialog::new()
-            .add_filter("Qollect Files", &["zip", "qollect"])
-            .pick_file()
-            .ok_or_else(|| "CANCELLED".to_string())?
+        tokio::task::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .add_filter("Qollect Files", &["zip", "qollect"])
+                .pick_file()
+        })
+        .await
+        .map_err(|e| format!("打开文件对话框失败: {}", e))?
+        .ok_or_else(|| "CANCELLED".to_string())?
     };
 
-    let file_meta = std::fs::metadata(&file_path)
-        .map_err(|e| format!("读取文件信息失败: {}", e))?;
-    if file_meta.len() > MAX_IMPORT_ARCHIVE_BYTES {
-        return Err("导入文件超过 256MB 安全上限".to_string());
-    }
-    let raw_data = std::fs::read(&file_path).map_err(|e| format!("读取文件失败: {}", e))?;
+    let file_path_for_io = file_path.clone();
+    let password_for_io = password.clone();
+    let zip_data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let file_meta = std::fs::metadata(&file_path_for_io)
+            .map_err(|e| format!("读取文件信息失败: {}", e))?;
+        if file_meta.len() > MAX_IMPORT_ARCHIVE_BYTES {
+            return Err("导入文件超过 256MB 安全上限".to_string());
+        }
+        let raw_data =
+            std::fs::read(&file_path_for_io).map_err(|e| format!("读取文件失败: {}", e))?;
 
-    // 检测是否加密
-    let zip_data = if is_encrypted(&raw_data) {
-        let pwd = password
-            .as_deref()
-            .ok_or_else(|| format!("ENCRYPTED:{}", file_path.to_string_lossy()))?;
-        decrypt_data(&raw_data, pwd)?
-    } else {
-        raw_data
-    };
+        // 检测是否加密
+        if is_encrypted(&raw_data) {
+            let pwd = password_for_io
+                .as_deref()
+                .ok_or_else(|| format!("ENCRYPTED:{}", file_path_for_io.to_string_lossy()))?;
+            decrypt_data(&raw_data, pwd)
+        } else {
+            Ok(raw_data)
+        }
+    })
+    .await
+    .map_err(|e| format!("导入读取任务失败: {}", e))??;
 
     // 解压 zip（防 Zip Slip & Zip Bomb）
     let cursor = Cursor::new(&zip_data);
@@ -549,5 +590,38 @@ mod tests {
         assert!(safe_zip_image_filename("images/..\\evil.exe").is_none());
         assert!(safe_zip_image_filename("images/.hidden.png").is_none());
         assert!(safe_zip_image_filename("other/photo.png").is_none());
+    }
+
+    #[test]
+    fn encrypt_and_decrypt_v2_argon2id_roundtrip() {
+        let plaintext = b"Qollect backup payload with unicode \xE4\xB8\xAD\xE6\x96\x87";
+        let encrypted = encrypt_data(plaintext, "strong-passphrase").expect("encrypt v2");
+        assert!(is_encrypted(&encrypted));
+        assert_eq!(&encrypted[..8], MAGIC_V2);
+
+        let decrypted = decrypt_data(&encrypted, "strong-passphrase").expect("decrypt v2");
+        assert_eq!(decrypted, plaintext);
+        assert!(decrypt_data(&encrypted, "wrong-passphrase").is_err());
+    }
+
+    #[test]
+    fn decrypt_supports_legacy_v1_archive_format() {
+        use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
+
+        let plaintext = b"legacy v1 backup";
+        let key = blake3::hash(b"old-password");
+        let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).unwrap();
+        let nonce_bytes = [42u8; 12];
+        let ciphertext = cipher
+            .encrypt(aes_gcm::Nonce::from_slice(&nonce_bytes), plaintext.as_slice())
+            .unwrap();
+        let mut blob = Vec::new();
+        blob.extend_from_slice(MAGIC_V1);
+        blob.extend_from_slice(&nonce_bytes);
+        blob.extend_from_slice(&ciphertext);
+
+        assert!(is_encrypted(&blob));
+        assert_eq!(decrypt_data(&blob, "old-password").unwrap(), plaintext);
+        assert!(decrypt_data(&blob, "wrong").is_err());
     }
 }

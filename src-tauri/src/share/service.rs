@@ -1,6 +1,5 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 use crate::share::qr_generator::generate_qr_base64;
 use crate::share::s3_uploader::upload_to_s3;
@@ -38,12 +37,6 @@ pub struct ShareResult {
     pub data_base64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UploadResponse {
-    pub status_code: u16,
-    pub body: String,
 }
 
 /// Prepare item data for sharing. For short text, returns LocalQr directly.
@@ -141,42 +134,6 @@ pub fn prepare_share_data(
             content_type
         ))),
     }
-}
-
-/// Generic multipart upload proxy. Posts file data to the given URL and returns
-/// the raw response status + body for the frontend to parse.
-pub async fn upload_to_free_host(
-    url: &str,
-    file_field: &str,
-    file_data: Vec<u8>,
-    filename: &str,
-    extra_fields: HashMap<String, String>,
-) -> Result<UploadResponse, ShareError> {
-    let part = reqwest::multipart::Part::bytes(file_data)
-        .file_name(filename.to_string())
-        .mime_str("application/octet-stream")
-        .map_err(|e| ShareError::Upload(e.to_string()))?;
-
-    let mut form = reqwest::multipart::Form::new();
-    for (key, value) in extra_fields {
-        form = form.text(key, value);
-    }
-    form = form.part(file_field.to_string(), part);
-
-    let resp = crate::http_client::client()
-        .post(url)
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| ShareError::Upload(e.to_string()))?;
-
-    let status_code = resp.status().as_u16();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| ShareError::Upload(format!("Failed to read response: {}", e)))?;
-
-    Ok(UploadResponse { status_code, body })
 }
 
 /// S3 one-shot: read item, upload, generate QR, return result.

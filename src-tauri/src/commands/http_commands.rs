@@ -1,12 +1,15 @@
-use crate::http_client;
+use crate::commands::mcp_commands::McpState;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
+use tauri::State;
+use url::Host;
 
 const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024; // 5 MB limit
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Deserialize)]
 pub struct HttpRequestOptions {
@@ -28,9 +31,75 @@ pub struct HttpResponsePayload {
     pub is_json: bool,
 }
 
-#[tauri::command]
-pub async fn send_http_request(
+fn is_cloud_metadata_target(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => v4.is_link_local(),
+        Some(Host::Ipv6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_link_local();
+            }
+            // AWS IPv6 IMDS (fd00:ec2::254) and IPv6 link-local (fe80::/10)
+            let segs = v6.segments();
+            (segs[0] == 0xfd00 && segs[1] == 0x0ec2) || (segs[0] & 0xffc0) == 0xfe80
+        }
+        Some(Host::Domain(domain)) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            host == "metadata.google.internal"
+                || host == "metadata.goog"
+                || host == "metadata.azure.internal"
+                || host == "metadata"
+                || host == "instance-data"
+        }
+        None => true,
+    }
+}
+
+fn is_loopback_host(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => v4.is_loopback() || v4.is_unspecified(),
+        Some(Host::Ipv6(v6)) => {
+            if v6.is_loopback() || v6.is_unspecified() {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_loopback() || v4.is_unspecified();
+            }
+            false
+        }
+        Some(Host::Domain(domain)) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            host == "localhost" || host.ends_with(".localhost")
+        }
+        None => false,
+    }
+}
+
+pub fn validate_http_request_target(
+    parsed: &url::Url,
+    blocked_loopback_ports: &[u16],
+) -> Result<(), String> {
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("URL must start with http:// or https://".to_string());
+    }
+    if is_cloud_metadata_target(parsed) {
+        return Err("Blocked request to cloud metadata / link-local endpoint".to_string());
+    }
+    if is_loopback_host(parsed) {
+        if let Some(port) = parsed.port_or_known_default() {
+            if blocked_loopback_ports.contains(&port) {
+                return Err(format!(
+                    "Blocked request to internal Qollect MCP loopback port {}",
+                    port
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn send_http_request_with_policy(
     request: HttpRequestOptions,
+    blocked_loopback_ports: Vec<u16>,
 ) -> Result<HttpResponsePayload, String> {
     let raw_url = request.url.trim();
     if raw_url.is_empty() {
@@ -40,6 +109,10 @@ pub async fn send_http_request(
     if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
         return Err("URL must start with http:// or https://".to_string());
     }
+
+    let parsed_url =
+        url::Url::parse(raw_url).map_err(|e| format!("Invalid URL: {}", e))?;
+    validate_http_request_target(&parsed_url, &blocked_loopback_ports)?;
 
     let normalized_method = request.method.trim().to_uppercase();
     let method = match normalized_method.as_str() {
@@ -54,11 +127,34 @@ pub async fn send_http_request(
     };
 
     let timeout = Duration::from_millis(
-        request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(100, 120_000),
+        request
+            .timeout_ms
+            .unwrap_or(DEFAULT_TIMEOUT_MS)
+            .clamp(100, 120_000),
     );
 
-    let client = http_client::client();
-    let mut req_builder = client.request(method.clone(), raw_url).timeout(timeout);
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.stop();
+        }
+        if let Err(msg) = validate_http_request_target(attempt.url(), &blocked_loopback_ports) {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                msg,
+            ));
+        }
+        attempt.follow()
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent("Qollect/1.0")
+        .redirect(redirect_policy)
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let mut req_builder = client.request(method.clone(), parsed_url).timeout(timeout);
 
     let mut header_map = HeaderMap::new();
     if let Some(headers) = request.headers {
@@ -134,6 +230,32 @@ pub async fn send_http_request(
     })
 }
 
+#[tauri::command]
+pub async fn send_http_request(
+    request: HttpRequestOptions,
+    mcp_state: State<'_, McpState>,
+) -> Result<HttpResponsePayload, String> {
+    let mut blocked_ports = Vec::new();
+    {
+        let cfg = mcp_state.config.lock().await;
+        if let Some(p) = cfg.port {
+            blocked_ports.push(p);
+        }
+    }
+    if let Some(server) = &mcp_state.server {
+        if let Some(active_port) = server.get_current_port().await {
+            if !blocked_ports.contains(&active_port) {
+                blocked_ports.push(active_port);
+            }
+        }
+    }
+    if blocked_ports.is_empty() {
+        blocked_ports.push(38470);
+    }
+
+    send_http_request_with_policy(request, blocked_ports).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,7 +269,7 @@ mod tests {
             body: None,
             timeout_ms: None,
         };
-        let res = send_http_request(req).await;
+        let res = send_http_request_with_policy(req, vec![38470]).await;
         assert!(res.is_err());
         assert_eq!(res.unwrap_err(), "URL cannot be empty");
     }
@@ -161,7 +283,7 @@ mod tests {
             body: None,
             timeout_ms: None,
         };
-        let res = send_http_request(req).await;
+        let res = send_http_request_with_policy(req, vec![38470]).await;
         assert!(res.is_err());
         assert_eq!(res.unwrap_err(), "URL must start with http:// or https://");
     }
@@ -175,9 +297,60 @@ mod tests {
             body: None,
             timeout_ms: None,
         };
-        let res = send_http_request(req).await;
+        let res = send_http_request_with_policy(req, vec![38470]).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("Invalid HTTP method"));
+    }
+
+    #[test]
+    fn blocks_cloud_metadata_and_own_mcp_loopback_port() {
+        let blocked = [38470u16];
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://169.254.169.254/latest/meta-data/").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://[::ffff:169.254.169.254]/").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://[fd00:ec2::254]/latest/meta-data/").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://metadata.google.internal/computeMetadata/v1/").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://127.0.0.1:38470/mcp").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://localhost:38470/mcp").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://[::1]:38470/mcp").unwrap(),
+            &blocked
+        )
+        .is_err());
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://[::ffff:127.0.0.1]:38470/mcp").unwrap(),
+            &blocked
+        )
+        .is_err());
+        // Legitimate developer local API on another port remains allowed for CurlBox
+        assert!(validate_http_request_target(
+            &url::Url::parse("http://localhost:3000/api/health").unwrap(),
+            &blocked
+        )
+        .is_ok());
     }
 }
 

@@ -1,6 +1,9 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 use url::Host;
 
 const LINK_PREVIEW_MAX_BYTES: usize = 262_144;
+const MAX_REDIRECT_HOPS: usize = 3;
 
 pub fn extract_link_preview_title_from_metadata(metadata_json: &str) -> Option<String> {
     let value = serde_json::from_str::<serde_json::Value>(metadata_json).ok()?;
@@ -40,81 +43,168 @@ pub fn merge_link_preview_metadata(
 }
 
 pub async fn fetch_link_title(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok()?;
-    let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    if is_local_or_private_host(&parsed) {
-        return None;
-    }
+    let mut current_url = url::Url::parse(url).ok()?;
 
-    let client = crate::http_client::client();
+    for _hop in 0..=MAX_REDIRECT_HOPS {
+        let scheme = current_url.scheme();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        if is_local_or_private_host(&current_url) {
+            return None;
+        }
 
-    let mut response = client
-        .get(parsed)
-        .header(
-            reqwest::header::ACCEPT,
-            "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-        )
-        .send()
-        .await
-        .ok()?;
+        let host_str = current_url.host_str()?;
+        let port = current_url.port_or_known_default()?;
 
-    if !response.status().is_success() {
-        return None;
-    }
+        // Resolve DNS up-front and verify EVERY resolved IP is public before connecting,
+        // then pin the validated addresses into reqwest so DNS rebinding cannot pivot into
+        // loopback / LAN / cloud-metadata addresses.
+        let resolved_addrs: Vec<SocketAddr> = match current_url.host()? {
+            Host::Ipv4(v4) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
+            Host::Ipv6(v6) => vec![SocketAddr::new(IpAddr::V6(v6), port)],
+            Host::Domain(domain) => tokio::net::lookup_host((domain, port))
+                .await
+                .ok()?
+                .collect(),
+        };
+        if resolved_addrs.is_empty()
+            || resolved_addrs
+                .iter()
+                .any(|addr| is_local_or_private_ip(addr.ip()))
+        {
+            return None;
+        }
 
-    if let Some(content_type) = response.headers().get(reqwest::header::CONTENT_TYPE) {
-        if let Ok(value) = content_type.to_str() {
-            let normalized = value.to_ascii_lowercase();
-            if !normalized.contains("text/html") && !normalized.contains("application/xhtml+xml") {
-                return None;
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .user_agent("Qollect/1.0");
+        if matches!(current_url.host(), Some(Host::Domain(_))) {
+            builder = builder.resolve_to_addrs(host_str, &resolved_addrs);
+        }
+        let client = builder.build().ok()?;
+
+        let mut response = client
+            .get(current_url.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            )
+            .send()
+            .await
+            .ok()?;
+
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())?;
+            current_url = current_url.join(location).ok()?;
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return None;
+        }
+
+        if let Some(content_type) = response.headers().get(reqwest::header::CONTENT_TYPE) {
+            if let Ok(value) = content_type.to_str() {
+                let normalized = value.to_ascii_lowercase();
+                if !normalized.contains("text/html")
+                    && !normalized.contains("application/xhtml+xml")
+                {
+                    return None;
+                }
             }
         }
-    }
 
-    let mut bytes = Vec::with_capacity(8192);
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                let remaining = LINK_PREVIEW_MAX_BYTES.saturating_sub(bytes.len());
-                if remaining == 0 {
-                    break;
+        let mut bytes = Vec::with_capacity(8192);
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    let remaining = LINK_PREVIEW_MAX_BYTES.saturating_sub(bytes.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    if chunk.len() > remaining {
+                        bytes.extend_from_slice(&chunk[..remaining]);
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk);
                 }
-                if chunk.len() > remaining {
-                    bytes.extend_from_slice(&chunk[..remaining]);
-                    break;
-                }
-                bytes.extend_from_slice(&chunk);
+                Ok(None) => break,
+                Err(_) => return None,
             }
-            Ok(None) => break,
-            Err(_) => return None,
         }
+
+        if bytes.is_empty() {
+            return None;
+        }
+
+        let html = String::from_utf8_lossy(&bytes);
+        return extract_title_from_html(&html);
     }
 
-    if bytes.is_empty() {
-        return None;
-    }
+    None
+}
 
-    let html = String::from_utf8_lossy(&bytes);
-    extract_title_from_html(&html)
+pub fn is_local_or_private_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    let is_benchmarking = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+    let is_this_network = octets[0] == 0;
+    let is_future_reserved = octets[0] >= 240;
+
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_cgnat
+        || is_benchmarking
+        || is_this_network
+        || is_future_reserved
+}
+
+pub fn is_local_or_private_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unique_local() || ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_local_or_private_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    let is_site_local = (seg0 & 0xffc0) == 0xfec0;
+
+    is_link_local || is_site_local
+}
+
+pub fn is_local_or_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_local_or_private_ipv4(v4),
+        IpAddr::V6(v6) => is_local_or_private_ipv6(v6),
+    }
 }
 
 pub fn is_local_or_private_host(parsed: &url::Url) -> bool {
     match parsed.host() {
-        Some(Host::Ipv4(ip)) => {
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || ip.is_unspecified()
-        }
-        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unspecified(),
+        Some(Host::Ipv4(ip)) => is_local_or_private_ipv4(ip),
+        Some(Host::Ipv6(ip)) => is_local_or_private_ipv6(ip),
         Some(Host::Domain(domain)) => {
-            let host = domain.to_ascii_lowercase();
-            host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local")
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            host.is_empty()
+                || host == "localhost"
+                || host == "metadata"
+                || host.ends_with(".localhost")
+                || host.ends_with(".local")
+                || host.ends_with(".internal")
+                || host.ends_with(".lan")
+                || !host.contains('.')
         }
         None => true,
     }
@@ -231,7 +321,18 @@ mod tests {
         assert!(is_local_or_private_host(&url::Url::parse("http://192.168.1.10/admin").unwrap()));
         assert!(is_local_or_private_host(&url::Url::parse("http://10.0.0.1/status").unwrap()));
         assert!(is_local_or_private_host(&url::Url::parse("http://localhost:3000").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://localhost.:3000").unwrap()));
         assert!(is_local_or_private_host(&url::Url::parse("http://nas.local/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://100.64.0.1/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://169.254.169.254/latest/meta-data/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://[::1]/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://[::ffff:127.0.0.1]/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://[::ffff:169.254.169.254]/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://[fe80::1]/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://[fd00:ec2::254]/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://metadata.google.internal/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://router.lan/").unwrap()));
+        assert!(is_local_or_private_host(&url::Url::parse("http://intranet/").unwrap()));
         assert!(!is_local_or_private_host(&url::Url::parse("https://github.com/").unwrap()));
     }
 

@@ -10,7 +10,7 @@ pub struct EmailRelayConfig {
     pub smtp_port: u16,
     #[serde(default = "default_encryption")]
     pub encryption: String, // "none" | "starttls" | "tls"
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_insecure_certs: bool,
     #[serde(default)]
     pub username: String,
@@ -55,7 +55,7 @@ impl Default for EmailRelayConfig {
             smtp_host: String::new(),
             smtp_port: 465,
             encryption: "tls".to_string(),
-            allow_insecure_certs: true,
+            allow_insecure_certs: false,
             username: String::new(),
             password: String::new(),
             from_address: String::new(),
@@ -79,5 +79,17 @@ impl EmailRelayConfig {
             return Err("发件人企业邮箱不能为空".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_strict_tls_certificate_verification() {
+        assert!(!EmailRelayConfig::default().allow_insecure_certs);
+        let parsed: EmailRelayConfig = serde_json::from_str("{}").expect("deserialize default");
+        assert!(!parsed.allow_insecure_certs);
     }
 }
