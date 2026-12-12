@@ -2,6 +2,31 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.7.15",
+      "publishedAt": "2026-12-13",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-7-15",
+      "summary": {
+        "zh-CN": "全仓纵深重构与安全稳定性加固：落地后端强锁屏门禁与 Argon2id 加密升级、修复休眠唤醒断联与多类前后端竞态及崩溃、主包体积压降 65.7%，并全面升级多语言、样式、类型与三路 CI 发布门禁。",
+        "en-US": "Comprehensive repository-wide refactoring and security/stability hardening: enforced backend IPC lock gates and Argon2id encryption, fixed sleep/wake listener recovery and frontend/backend races, cut main bundle size by 65.7%, and tightened i18n, style, type, and 3-way CI release gates."
+      },
+      "highlights": {
+        "zh-CN": [
+          "全链路安全纵深加固：后端默认拒绝式应用锁屏 IPC 中间件与暴力破解指数限流；锁屏密码与加密导出全面升级至 Argon2id（兼容旧版无缝迁移）；移除高危外部命令/PowerShell 调用与无校验上传代理，补齐 Zip Slip、DNS 固定防 SSRF、SMTP 严格证书校验、MCP 鉴权/Host 隔离与 Markdown 远程追踪像素拦截。",
+          "核心稳定性与 Windows 生命周期修复：解决睡眠/唤醒后剪贴板监听失灵、剪贴板并发写入与 260 字符路径截断、Rust 异常日志死锁、多字节 UTF-8 截断 panic 与后台阻塞 Tokio 线程问题；修复数据库内容哈希同步、元数据 FTS 实时检索与事务原子清理。",
+          "前端交互、筛选与状态竞态根治：修复 PreviewPanel Hook 崩溃、EditModal 截断覆写与列表加载乱序竞态；补齐开放日期区间、拼音筛选绕过、收藏区解耦、Ctrl+C 劫持与 Mini 模式分享弹层适配。",
+          "架构重构与极速瘦身：消除 Rust lib/bin 双重编译并拆分核心模块；前端修复 StrictMode 极性、按需懒加载次级面板与更新日志并清理 94 个死文件与冗余依赖，主包体积由 1,170 kB 降至 403.5 kB（-65.7%）。",
+          "质量防线与 Collector 服务端加固：补齐全部缺失中英文文案并强制 100% i18n 键值一致性校验；全仓 40 个 CSS 纳入样式守卫、核心 JS 接入真实 TypeScript 检查；Collector 服务端完成限流前置、常量时间鉴权、可信代理 XFF 与有界工作池加固并纳入 CI 竞态测试。"
+        ],
+        "en-US": [
+          "End-to-End Security Hardening: Added default-deny backend AppLockState IPC gating with exponential brute-force rate limiting; upgraded lock passwords and encrypted exports to Argon2id (with seamless legacy migration); eliminated shell/PowerShell execution and dead SSRF upload proxies; hardened Zip Slip guards, DNS-pinned SSRF protection, strict SMTP TLS, MCP Host/Origin/Bearer auth, and Markdown tracking-pixel blocking.",
+          "Core Stability & Windows Lifecycle Fixes: Recovered Windows clipboard listening across sleep/wake cycles, serialized clipboard writes, lifted 260-char MAX_PATH limits, fixed panic-hook deadlocks and UTF-8 boundary panics, offloaded blocking I/O off Tokio workers, and fixed SQLite hash recomputation, metadata FTS re-indexing, and atomic transactional cleanup.",
+          "Frontend Races, Filters & UX Fixes: Resolved PreviewPanel Rules-of-Hooks crashes, EditModal truncation clobbering, loadItems revision races, open-ended date filter bugs, Pinyin filter bypasses, native Ctrl+C hijacking, Collection decoupling, and 320x450 Mini ShareModal layout.",
+          "Structural Refactoring & -65.7% Main Bundle Reduction: Eliminated duplicate Rust lib/bin compilation and extracted core modules; fixed inverted React StrictMode, lazy-loaded secondary panels & release notes, and purged 94 dead files and unused crates, shrinking the main JS chunk from 1,170 kB to 403.5 kB.",
+          "Quality Gates & Collector Hardening: Achieved 100% zh-CN/en-US locale key parity with automated tests, expanded CSS style guard across all 40 stylesheets, enabled real checkJs typechecking on core modules, hardened Go Collector rate-limiting/auth/XFF/bounded workers, and upgraded CI/Release parity gates."
+        ]
+      }
+    },
+    {
       "version": "0.7.14",
       "publishedAt": "2026-12-12",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-7-14",

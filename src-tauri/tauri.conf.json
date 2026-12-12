@@ -1,6 +1,6 @@
 {
   "productName": "Qollect",
-  "version": "0.7.14",
+  "version": "0.7.15",
   "identifier": "com.qollect.clipboard",
   "build": {
     "beforeDevCommand": "npm run dev:ensure",
