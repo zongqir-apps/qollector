@@ -6,6 +6,47 @@ use crate::share::s3_uploader::upload_to_s3;
 use crate::share::ShareError;
 
 const LOCAL_QR_TEXT_LIMIT: usize = 450;
+const MAX_SHARE_FILE_BYTES: u64 = 25 * 1024 * 1024; // 25 MB share cap
+
+fn validate_and_read_share_file(first_path: &str) -> Result<(Vec<u8>, String), ShareError> {
+    let canonical_initial = crate::core::safe_open::canonicalize_non_unc_path(first_path)
+        .map_err(ShareError::InvalidConfig)?;
+
+    // Resolve .lnk shortcuts safely on Windows and re-validate the resolved target.
+    let actual_path = if let Some(target) = resolve_lnk_target(&canonical_initial) {
+        let target_str = target.to_string_lossy().to_string();
+        crate::core::safe_open::canonicalize_non_unc_path(&target_str)
+            .map_err(ShareError::InvalidConfig)?
+    } else {
+        canonical_initial
+    };
+
+    if crate::core::safe_open::is_sensitive_app_data_path(&actual_path) {
+        return Err(ShareError::InvalidConfig(
+            "Sharing internal application data files is blocked for security".into(),
+        ));
+    }
+
+    let meta = std::fs::metadata(&actual_path)?;
+    if !meta.is_file() {
+        return Err(ShareError::InvalidConfig(
+            "Share target must be a regular file".into(),
+        ));
+    }
+    if meta.len() > MAX_SHARE_FILE_BYTES {
+        return Err(ShareError::InvalidConfig(
+            "File exceeds 25MB share limit".into(),
+        ));
+    }
+
+    let bytes = std::fs::read(&actual_path)?;
+    let filename = actual_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    Ok((bytes, filename))
+}
 
 /// Resolve a .lnk shortcut to its target path natively on Windows (without PowerShell).
 /// Returns None if not a .lnk or resolution fails.
@@ -97,28 +138,7 @@ pub fn prepare_share_data(
             if first_path.is_empty() {
                 return Err(ShareError::InvalidConfig("Empty file path".into()));
             }
-            let path = std::path::Path::new(first_path);
-            if !path.exists() {
-                return Err(ShareError::InvalidConfig(format!(
-                    "File not found: {}",
-                    first_path
-                )));
-            }
-            // Resolve .lnk shortcuts to their target on Windows
-            let resolved = resolve_lnk_target(path);
-            let actual_path = resolved.as_deref().unwrap_or(path);
-            if !actual_path.exists() {
-                return Err(ShareError::InvalidConfig(format!(
-                    "Shortcut target not found: {}",
-                    actual_path.display()
-                )));
-            }
-            let bytes = std::fs::read(actual_path)?;
-            let filename = actual_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file")
-                .to_string();
+            let (bytes, filename) = validate_and_read_share_file(first_path)?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok(ShareResult {
                 method: ShareMethod::NeedUpload,
@@ -176,24 +196,13 @@ pub async fn share_via_s3(
         }
         "file" => {
             let paths_str = content.unwrap_or("");
-            let first_path = paths_str.lines().next().unwrap_or("").trim();
+            let first_path = paths_str.lines().next().unwrap_or("").trim().to_string();
             if first_path.is_empty() {
                 return Err(ShareError::InvalidConfig("No file paths".into()));
             }
-            let path = std::path::Path::new(first_path);
-            if !path.exists() {
-                return Err(ShareError::InvalidConfig(format!(
-                    "File not found: {}",
-                    first_path
-                )));
-            }
-            let bytes = tokio::fs::read(path).await?;
-            let fname = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file")
-                .to_string();
-            (bytes, fname)
+            tokio::task::spawn_blocking(move || validate_and_read_share_file(&first_path))
+                .await
+                .map_err(|e| ShareError::InvalidConfig(format!("Share file task failed: {}", e)))??
         }
         _ => {
             return Err(ShareError::InvalidConfig(format!(

@@ -107,11 +107,40 @@ pub async fn update_ocr_config(
     Ok("OCR config updated".to_string())
 }
 
+const MAX_OCR_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
+fn validate_managed_ocr_image_path(
+    image_path: &str,
+    image_dir: &std::path::Path,
+) -> Result<String, String> {
+    let canonical = crate::core::safe_open::canonicalize_non_unc_path(image_path)?;
+    if !crate::core::safe_open::is_path_within_dir(&canonical, image_dir) {
+        return Err("OCR image path must reside inside managed image directory".to_string());
+    }
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to inspect OCR image file: {}", e))?;
+    if !meta.is_file() {
+        return Err("OCR target is not a regular file".to_string());
+    }
+    if meta.len() > MAX_OCR_IMAGE_BYTES {
+        return Err("OCR image exceeds 32MB size limit".to_string());
+    }
+    Ok(canonical.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub async fn recognize_image(
     image_path: String,
     state: State<'_, OcrState>,
+    manager: State<'_, Arc<ClipboardManager>>,
 ) -> Result<String, String> {
+    let image_dir = manager.image_dir().to_path_buf();
+    let safe_path = tokio::task::spawn_blocking(move || {
+        validate_managed_ocr_image_path(&image_path, &image_dir)
+    })
+    .await
+    .map_err(|e| format!("OCR path validation failed: {}", e))??;
+
     let service_opt = {
         let service_guard = state.service.lock();
         service_guard.clone()
@@ -119,7 +148,7 @@ pub async fn recognize_image(
 
     if let Some(service) = service_opt {
         let result = service
-            .recognize(&image_path)
+            .recognize(&safe_path)
             .await
             .map_err(|e| format!("OCR recognition failed: {}", e))?;
         Ok(result.text)
@@ -135,6 +164,13 @@ pub async fn recognize_and_update(
     state: State<'_, OcrState>,
     manager: State<'_, Arc<ClipboardManager>>,
 ) -> Result<String, String> {
+    let image_dir = manager.image_dir().to_path_buf();
+    let safe_path = tokio::task::spawn_blocking(move || {
+        validate_managed_ocr_image_path(&image_path, &image_dir)
+    })
+    .await
+    .map_err(|e| format!("OCR path validation failed: {}", e))??;
+
     // OCR recognition
     let service_opt = {
         let service_guard = state.service.lock();
@@ -143,7 +179,7 @@ pub async fn recognize_and_update(
 
     let ocr_text = if let Some(service) = service_opt {
         let result = service
-            .recognize(&image_path)
+            .recognize(&safe_path)
             .await
             .map_err(|e| format!("OCR recognition failed: {}", e))?;
         result.text

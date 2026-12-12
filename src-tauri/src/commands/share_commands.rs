@@ -29,6 +29,16 @@ pub async fn update_share_config(
     config: ShareConfig,
     state: tauri::State<'_, ShareState>,
 ) -> Result<String, String> {
+    if let Some(ref relay) = config.relay_url {
+        let trimmed = relay.trim();
+        if !trimmed.is_empty() {
+            let parsed = url::Url::parse(trimmed)
+                .map_err(|_| "Relay URL must be a valid HTTPS URL".to_string())?;
+            if parsed.scheme() != "https" || parsed.host().is_none() {
+                return Err("Relay URL must use https://".to_string());
+            }
+        }
+    }
     if config.provider == crate::share::ShareProvider::S3 {
         if let Some(ref s3) = config.s3_config {
             s3.validate().map_err(|e| e.to_string())?;
@@ -84,13 +94,19 @@ pub async fn get_item_share_data(
         (None, None)
     };
 
-    crate::share::service::prepare_share_data(
-        &item.type_,
-        item.content.as_deref(),
-        image_bytes,
-        image_ext.as_deref(),
-    )
-    .map_err(|e| e.to_string())
+    let item_type = item.type_.clone();
+    let item_content = item.content.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::share::service::prepare_share_data(
+            &item_type,
+            item_content.as_deref(),
+            image_bytes,
+            image_ext.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Share preparation task failed: {}", e))?
 }
 
 /// Generate a QR code from arbitrary text. Returns base64 PNG data URL.

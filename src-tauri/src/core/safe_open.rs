@@ -1,9 +1,56 @@
 use std::path::{Path, PathBuf};
 
 const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
-    "exe", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "scr",
-    "msi", "msp", "com", "pif", "hta", "lnk", "reg", "inf", "cpl", "jar", "sh", "command", "app",
+    "exe",
+    "bat",
+    "cmd",
+    "ps1",
+    "psm1",
+    "psd1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "scr",
+    "msi",
+    "msp",
+    "com",
+    "pif",
+    "hta",
+    "lnk",
+    "reg",
+    "inf",
+    "cpl",
+    "jar",
+    "sh",
+    "command",
+    "app",
     "desktop",
+    "url",
+    "scf",
+    "library-ms",
+    "searchconnector-ms",
+    "settingcontent-ms",
+    "chm",
+    "msc",
+    "diagcab",
+    "msix",
+    "appx",
+    "appinstaller",
+    "application",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "py",
+    "pyw",
+    "pkg",
+    "dmg",
+    "workflow",
+    "scpt",
+    "appimage",
 ];
 
 /// Validate an external web URL strictly to `http` or `https` with zero control characters.
@@ -47,6 +94,44 @@ pub fn is_path_within_dir(candidate: &Path, base_dir: &Path) -> bool {
         return false;
     };
     canonical_candidate.starts_with(&canonical_base)
+}
+
+/// Canonicalize a local filesystem path while rejecting both literal UNC paths and symlinks
+/// resolving to remote UNC shares (`\\?\UNC\...`).
+pub fn canonicalize_non_unc_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("File path is empty".to_string());
+    }
+    if is_unc_or_network_path(trimmed) {
+        return Err("Remote UNC/network paths are blocked for security".to_string());
+    }
+    let canonical = std::fs::canonicalize(Path::new(trimmed))
+        .map_err(|_| "Local file or directory does not exist".to_string())?;
+    let canonical_str = canonical.to_string_lossy();
+    if canonical_str.starts_with("\\\\?\\UNC\\") {
+        return Err("Remote UNC/network paths are blocked for security".to_string());
+    }
+    Ok(canonical)
+}
+
+/// Returns `true` when `canonical` points inside Qollect's private app data directory
+/// (`qollect.db`, `config.master.key`, logs, etc.), excluding the managed `images/` folder.
+pub fn is_sensitive_app_data_path(canonical: &Path) -> bool {
+    let app_dir = crate::config::secure_store::authoritative_app_data_dir();
+    let Ok(canonical_app_dir) = std::fs::canonicalize(&app_dir) else {
+        return false;
+    };
+    if !canonical.starts_with(&canonical_app_dir) {
+        return false;
+    }
+    let images_dir = app_dir.join("images");
+    if let Ok(canonical_images) = std::fs::canonicalize(&images_dir) {
+        if canonical.starts_with(&canonical_images) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(target_os = "windows")]

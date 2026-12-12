@@ -93,13 +93,13 @@ impl DeepSeekOcr {
         let image_data = tokio::fs::read(image_path).await?;
         tokio::task::spawn_blocking(move || super::preprocess_image_for_vlm(&image_data))
             .await
-            .map_err(|e| OcrError::ImageError(format!("Image preprocess task failed: {}", e)))
+            .map_err(|e| OcrError::ImageError(format!("Image preprocess task failed: {}", e)))?
     }
 
     async fn bytes_to_base64_async(&self, image_data: Vec<u8>) -> Result<String, OcrError> {
         tokio::task::spawn_blocking(move || super::preprocess_image_for_vlm(&image_data))
             .await
-            .map_err(|e| OcrError::ImageError(format!("Image preprocess task failed: {}", e)))
+            .map_err(|e| OcrError::ImageError(format!("Image preprocess task failed: {}", e)))?
     }
 
     async fn call_api(&self, image_base64: String) -> Result<OcrResult, OcrError> {
