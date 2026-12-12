@@ -1,4 +1,4 @@
-import { parseSystemTag } from './tagHelpers';
+import { parseSystemTag } from './tagHelpers.js';
 
 const TYPE_KEYS = ['text', 'image', 'file', 'link', 'code'];
 const normalizeText = (value) => (typeof value === 'string' ? value : '');

@@ -433,6 +433,11 @@ pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<bool, String>
 
         if !foreground_is_external {
             println!("[AutoPaste] Foreground did not switch to an external window; aborting paste");
+            crate::crash_log::log_runtime(
+                "WARN",
+                "auto_paste",
+                "foreground did not switch to an external window; aborted paste",
+            );
             if should_restore_pinned_window {
                 if self_fg_hwnd_val != 0 {
                     unsafe {

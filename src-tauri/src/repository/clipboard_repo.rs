@@ -15,8 +15,22 @@ pub struct CleanupTarget {
     pub image_paths: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DatabaseHealthStats {
+    pub db_size_bytes: u64,
+    pub wal_size_bytes: u64,
+    pub shm_size_bytes: u64,
+    pub schema_version: i64,
+    pub total_items: i64,
+    pub pinned_items: i64,
+    pub favorite_items: i64,
+    pub quick_check_ok: bool,
+    pub quick_check_message: String,
+}
+
 pub struct ClipboardRepository {
     pool: SqlitePool,
+    db_path: PathBuf,
 }
 
 const LIGHT_CONTENT_PREVIEW_CHARS: i32 = 4000;
@@ -246,9 +260,94 @@ impl ClipboardRepository {
             .connect_with(options)
             .await?;
 
-        let repo = Self { pool };
+        let repo = Self { pool, db_path };
         repo.init_database().await?;
         Ok(repo)
+    }
+
+    pub fn db_path(&self) -> &std::path::Path {
+        &self.db_path
+    }
+
+    /// Run a lightweight SQLite integrity check (`PRAGMA quick_check(1)`).
+    pub async fn run_quick_check(&self) -> Result<(bool, String), sqlx::Error> {
+        let rows: Vec<(String,)> = sqlx::query_as("PRAGMA quick_check(1)")
+            .fetch_all(&self.pool)
+            .await?;
+        if rows.len() == 1 && rows[0].0.eq_ignore_ascii_case("ok") {
+            Ok((true, "ok".to_string()))
+        } else {
+            let summary = rows
+                .into_iter()
+                .map(|(msg,)| msg)
+                .collect::<Vec<_>>()
+                .join("; ");
+            Ok((
+                false,
+                if summary.is_empty() {
+                    "empty quick_check result".to_string()
+                } else {
+                    summary
+                },
+            ))
+        }
+    }
+
+    /// Collect database storage, row counts, schema version, and optional integrity check stats.
+    pub async fn get_health_stats(
+        &self,
+        run_quick_check: bool,
+    ) -> Result<DatabaseHealthStats, sqlx::Error> {
+        let db_size_bytes = std::fs::metadata(&self.db_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        let mut wal_os = self.db_path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let wal_size_bytes = std::fs::metadata(PathBuf::from(wal_os))
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        let mut shm_os = self.db_path.as_os_str().to_os_string();
+        shm_os.push("-shm");
+        let shm_size_bytes = std::fs::metadata(PathBuf::from(shm_os))
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        let schema_version = self.get_schema_version().await.unwrap_or(0);
+
+        let (total_items, pinned_items, favorite_items): (i64, i64, i64) = sqlx::query_as(
+            r#"
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0)
+            FROM clipboard_items
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        let (quick_check_ok, quick_check_message) = if run_quick_check {
+            match self.run_quick_check().await {
+                Ok(res) => res,
+                Err(err) => (false, format!("quick_check error: {}", err)),
+            }
+        } else {
+            (true, "skipped".to_string())
+        };
+
+        Ok(DatabaseHealthStats {
+            db_size_bytes,
+            wal_size_bytes,
+            shm_size_bytes,
+            schema_version,
+            total_items,
+            pinned_items,
+            favorite_items,
+            quick_check_ok,
+            quick_check_message,
+        })
     }
 
     /// Checkpoint WAL and close all SQLite pool connections cleanly before shutdown header obfuscation.
@@ -2660,22 +2759,139 @@ impl ClipboardRepository {
             })
             .collect();
 
+        let mut tx = self.pool.begin().await?;
         for target in &targets {
-            self.delete_fts(&target.id).await;
+            let _ = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await;
             let _ = sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
                 .bind(&target.id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await;
             let _ = sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
                 .bind(&target.id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await;
         }
+        tx.commit().await?;
 
         self.sync_user_tag_index_for_tags(&affected_user_tags)
             .await?;
 
         Ok(targets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::WindowMetadata;
+
+    fn test_metadata(app: &str) -> WindowMetadata {
+        WindowMetadata {
+            source_app: app.to_string(),
+            window_title: "Test Window".to_string(),
+            source_url: None,
+            is_self: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn migrates_searches_isolates_favorite_vs_pinned_and_cleans_up_transactionally() {
+        let db_path = std::env::temp_dir().join(format!(
+            "qollect_repo_integration_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+
+        let repo = ClipboardRepository::new(db_path.clone())
+            .await
+            .expect("repository should initialize and migrate to v10");
+
+        let mut old_plain = ClipboardItem::new_text(
+            "过期普通文本 alpha".to_string(),
+            test_metadata("Notepad.exe"),
+        );
+        old_plain.created_at = chrono::Utc::now().timestamp() - 10 * 86400;
+        old_plain.updated_at = old_plain.created_at;
+
+        let mut old_favorite = ClipboardItem::new_text(
+            "重要收藏文本 剪贴板检索".to_string(),
+            test_metadata("Chrome.exe"),
+        );
+        old_favorite.created_at = chrono::Utc::now().timestamp() - 30 * 86400;
+        old_favorite.updated_at = old_favorite.created_at;
+        old_favorite.is_favorite = true;
+
+        let mut old_pinned = ClipboardItem::new_text(
+            "工作区置顶任务 剪贴板检索".to_string(),
+            test_metadata("Code.exe"),
+        );
+        old_pinned.created_at = chrono::Utc::now().timestamp() - 30 * 86400;
+        old_pinned.updated_at = old_pinned.created_at;
+        old_pinned.is_pinned = true;
+        old_pinned.workbench_id = Some("default".to_string());
+
+        repo.insert(&old_plain).await.unwrap();
+        repo.insert(&old_favorite).await.unwrap();
+        repo.insert(&old_pinned).await.unwrap();
+
+        // Health stats & integrity check
+        let stats = repo.get_health_stats(true).await.unwrap();
+        assert!(stats.quick_check_ok);
+        assert_eq!(stats.schema_version, ClipboardRepository::CURRENT_SCHEMA_VERSION);
+        assert_eq!(stats.total_items, 3);
+        assert_eq!(stats.favorite_items, 1);
+        assert_eq!(stats.pinned_items, 1);
+
+        // Favorite vs Pinned semantic isolation during search
+        let fav_results = repo
+            .search(
+                "剪贴板检索",
+                &SearchFilters {
+                    is_favorite: Some(true),
+                    ..Default::default()
+                },
+                20,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fav_results.len(), 1);
+        assert_eq!(fav_results[0].id, old_favorite.id);
+
+        let pin_results = repo
+            .search(
+                "剪贴板检索",
+                &SearchFilters {
+                    is_pinned: Some(true),
+                    ..Default::default()
+                },
+                20,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pin_results.len(), 1);
+        assert_eq!(pin_results[0].id, old_pinned.id);
+
+        // Cleanup deletes aged unprotected item but preserves favorite & pinned items
+        let deleted = repo.cleanup_expired_items(100, 7).await.unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].id, old_plain.id);
+
+        assert!(repo.find_by_id(&old_plain.id).await.unwrap().is_none());
+        assert!(repo.find_by_id(&old_favorite.id).await.unwrap().is_some());
+        assert!(repo.find_by_id(&old_pinned.id).await.unwrap().is_some());
+
+        // Clean shutdown checkpoints WAL and closes pool
+        repo.close().await;
+
+        let _ = std::fs::remove_file(&db_path);
+        let mut wal = db_path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let _ = std::fs::remove_file(PathBuf::from(wal));
+        let mut shm = db_path.as_os_str().to_os_string();
+        shm.push("-shm");
+        let _ = std::fs::remove_file(PathBuf::from(shm));
     }
 }
 

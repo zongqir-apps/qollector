@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import DiagnosticsDoctorCard from './DiagnosticsDoctorCard';
 
 function DataSecurityDataSection({
   t,
@@ -225,6 +226,8 @@ function DataSecurityDataSection({
           {(exportResult || importResult)?.message}
         </small>
       )}
+
+      <DiagnosticsDoctorCard t={t} />
 
       <div className="clear-data-zone">
         <label className="setting-label clear-data-title">{t('export.clearData')}</label>

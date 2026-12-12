@@ -1803,6 +1803,11 @@ mod windows_impl {
                         "[CopyOnSelect] Low-level hooks installed on demand (mouse: {}, keyboard: {}, tid: {})",
                         mouse_ok, kbd_ok, tid
                     );
+                    crate::crash_log::log_runtime(
+                        "INFO",
+                        "copy_on_select",
+                        &format!("low-level hooks installed (tid={})", tid),
+                    );
 
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
@@ -1828,6 +1833,14 @@ mod windows_impl {
                     eprintln!(
                         "[CopyOnSelect] Failed to install both low-level hooks (mouse: {}, keyboard: {}); aborted safely",
                         mouse_ok, kbd_ok
+                    );
+                    crate::crash_log::log_runtime(
+                        "ERROR",
+                        "copy_on_select",
+                        &format!(
+                            "failed to install both low-level hooks (mouse={}, keyboard={})",
+                            mouse_ok, kbd_ok
+                        ),
                     );
                 }
             });

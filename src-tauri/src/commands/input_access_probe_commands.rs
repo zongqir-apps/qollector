@@ -27,7 +27,7 @@ impl InputCaptureState {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
-    fn is_enabled(&self) -> bool {
+    pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
     }
 }

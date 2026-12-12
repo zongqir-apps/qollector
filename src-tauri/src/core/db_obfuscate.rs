@@ -65,3 +65,57 @@ pub fn deobfuscate_db(db_path: &Path) -> Result<(), String> {
 pub fn obfuscate_db(db_path: &Path) -> Result<(), String> {
     rewrite_db_header_with_retry(db_path, SQLITE_MAGIC, QOLLECT_MAGIC, "obfuscate")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_idempotent_header_obfuscation() {
+        let path = std::env::temp_dir().join(format!(
+            "qollect_obfuscate_test_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let mut initial = Vec::from(&SQLITE_MAGIC[..]);
+        initial.extend_from_slice(b"payload-bytes-stay-untouched");
+        std::fs::write(&path, &initial).unwrap();
+
+        obfuscate_db(&path).unwrap();
+        let after_obf = std::fs::read(&path).unwrap();
+        assert_eq!(&after_obf[..16], QOLLECT_MAGIC);
+        assert_eq!(&after_obf[16..], b"payload-bytes-stay-untouched");
+
+        // Second obfuscate is idempotent
+        obfuscate_db(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), after_obf);
+
+        // Deobfuscate restores exact SQLite header
+        deobfuscate_db(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), initial);
+
+        // Second deobfuscate is idempotent
+        deobfuscate_db(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), initial);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tolerates_missing_or_short_files_without_panicking() {
+        let missing = std::env::temp_dir().join(format!(
+            "qollect_missing_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        assert!(deobfuscate_db(&missing).is_ok());
+        assert!(obfuscate_db(&missing).is_ok());
+
+        let short = std::env::temp_dir().join(format!(
+            "qollect_short_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&short, b"short").unwrap();
+        assert!(deobfuscate_db(&short).is_ok());
+        assert!(obfuscate_db(&short).is_ok());
+        let _ = std::fs::remove_file(&short);
+    }
+}

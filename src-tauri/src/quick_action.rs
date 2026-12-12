@@ -757,3 +757,35 @@ fn match_translation(text: &str) -> Option<QuickActionResult> {
 
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    #[test]
+    fn base64_long_chinese_text_truncates_on_char_boundary() {
+        // Regression test: previously `&decoded_text[..30]` panicked on multi-byte Chinese UTF-8.
+        let original = "这是一段超过三十个字符的中文剪贴板测试内容用于验证快速动作不会崩溃";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(original.as_bytes());
+
+        let result = detect_quick_action(&encoded).expect("should detect valid base64");
+        assert_eq!(result.match_type, "base64");
+        assert!(result.preview.ends_with("..."));
+        assert_eq!(result.preview.chars().count(), 33);
+        assert_eq!(result.actions[0].payload, original);
+    }
+
+    #[test]
+    fn detects_hex_color_timestamp_and_math() {
+        let color = detect_quick_action("#2F9E44").expect("should detect hex color");
+        assert_eq!(color.match_type, "color");
+
+        let ts = detect_quick_action("1700000000").expect("should detect unix timestamp");
+        assert_eq!(ts.match_type, "timestamp");
+
+        let math = detect_quick_action("(12 + 8) * 3").expect("should detect math expression");
+        assert_eq!(math.match_type, "math");
+        assert!(math.preview.contains("60"));
+    }
+}

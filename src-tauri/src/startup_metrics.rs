@@ -39,6 +39,10 @@ impl StartupMetricsState {
         self.process_started_at.elapsed().as_millis() as u64
     }
 
+    pub fn uptime_secs(&self) -> u64 {
+        self.process_started_at.elapsed().as_secs()
+    }
+
     pub fn mark_core_init_complete(&self) {
         *self.core_init_since_start_ms.lock() = Some(self.elapsed_since_start_ms());
     }

@@ -314,6 +314,63 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'get_startup_metrics':
         return {};
 
+      case 'get_health_report':
+        return {
+          generated_at_utc: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC',
+          app_version: '0.7.14',
+          os: 'windows',
+          arch: 'x86_64',
+          pid: 12345,
+          uptime_secs: 3725,
+          memory: {
+            app_memory_bytes: 28 * 1024 * 1024,
+            webview2_process_count: 5,
+            webview2_memory_bytes_total: 142 * 1024 * 1024,
+          },
+          database: {
+            db_size_bytes: 2.4 * 1024 * 1024,
+            wal_size_bytes: 128 * 1024,
+            shm_size_bytes: 32 * 1024,
+            schema_version: 10,
+            total_items: items.length,
+            pinned_items: items.filter((i) => Boolean(i.is_pinned)).length,
+            favorite_items: items.filter((i) => Boolean(i.is_favorite)).length,
+            quick_check_ok: true,
+            quick_check_message: 'ok',
+          },
+          modules: {
+            clipboard_paused: false,
+            copy_on_select_enabled: false,
+            copy_on_select_key_fallback_enabled: false,
+            input_capture_enabled: false,
+            chat_context_capture_enabled: false,
+            chat_context_capture_mode: 'manual',
+            ai_enabled: false,
+            ocr_enabled: true,
+            mcp_enabled: false,
+            collector_enabled: false,
+            auto_cleanup_enabled: true,
+          },
+          circuit_breakers: [],
+          logs: {
+            crash_log_bytes: 0,
+            runtime_log_bytes: 184,
+            crash_log_tail: '',
+            runtime_log_tail: '[2026-12-12 10:00:00 UTC] [INFO] [clipboard] starting clipboard monitor',
+          },
+        };
+
+      case 'get_crash_log':
+        return '';
+
+      case 'get_runtime_log':
+        return '[2026-12-12 10:00:00 UTC] [INFO] [clipboard] starting clipboard monitor';
+
+      case 'clear_crash_log':
+      case 'clear_runtime_log':
+      case 'report_frontend_error':
+        return null;
+
       case 'get_share_config':
         return {
           upload_service: 's3',

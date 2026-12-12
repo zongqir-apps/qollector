@@ -338,12 +338,14 @@ fn summarize_webview2_roles(
 }
 
 fn command_line_preview(args: &[String], max_len: usize) -> String {
-    let mut joined = args.join(" ");
-    if joined.len() > max_len {
-        joined.truncate(max_len);
-        joined.push_str("...");
+    let joined = args.join(" ");
+    if joined.chars().count() > max_len {
+        let mut out: String = joined.chars().take(max_len).collect();
+        out.push_str("...");
+        out
+    } else {
+        joined
     }
-    joined
 }
 
 #[cfg(target_os = "windows")]
@@ -522,6 +524,146 @@ pub fn collect_runtime_diagnostics_snapshot() -> RuntimeDiagnosticsSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryHealthSummary {
+    pub app_memory_bytes: u64,
+    pub webview2_process_count: usize,
+    pub webview2_memory_bytes_total: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackgroundModulesStatus {
+    pub clipboard_paused: bool,
+    pub copy_on_select_enabled: bool,
+    pub copy_on_select_key_fallback_enabled: bool,
+    pub input_capture_enabled: bool,
+    pub chat_context_capture_enabled: bool,
+    pub chat_context_capture_mode: String,
+    pub ai_enabled: bool,
+    pub ocr_enabled: bool,
+    pub mcp_enabled: bool,
+    pub collector_enabled: bool,
+    pub auto_cleanup_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogFilesHealth {
+    pub crash_log_bytes: u64,
+    pub runtime_log_bytes: u64,
+    pub crash_log_tail: String,
+    pub runtime_log_tail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HealthReport {
+    pub generated_at_utc: String,
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub pid: u32,
+    pub uptime_secs: u64,
+    pub memory: MemoryHealthSummary,
+    pub database: crate::repository::clipboard_repo::DatabaseHealthStats,
+    pub modules: BackgroundModulesStatus,
+    pub circuit_breakers: Vec<crate::core::circuit_breaker::CircuitBreakerSnapshot>,
+    pub logs: LogFilesHealth,
+}
+
+#[tauri::command]
+pub async fn get_health_report(
+    app: AppHandle,
+    ai_state: State<'_, AIState>,
+    startup_metrics: State<'_, Arc<StartupMetricsState>>,
+    manager: State<'_, Arc<crate::core::clipboard_manager::ClipboardManager>>,
+    input_capture_state: State<'_, Arc<InputCaptureState>>,
+    run_quick_check: Option<bool>,
+) -> Result<HealthReport, String> {
+    let check_integrity = run_quick_check.unwrap_or(true);
+
+    let (
+        db_res,
+        runtime_snap_res,
+        general_res,
+        ai_res,
+        ocr_res,
+        mcp_res,
+        collector_res,
+    ) = tokio::join!(
+        manager.get_database_health_stats(check_integrity),
+        tokio::task::spawn_blocking(collect_runtime_diagnostics_snapshot),
+        ai_state.config_repo.load_general_config(),
+        ai_state.config_repo.load_ai_config(),
+        ai_state.config_repo.load_ocr_config(),
+        ai_state.config_repo.load_mcp_config(),
+        ai_state.config_repo.load_collector_config(),
+    );
+
+    let database = db_res.map_err(|e| format!("Failed to collect database health stats: {}", e))?;
+    let runtime_snap = runtime_snap_res
+        .map_err(|e| format!("Failed to collect runtime diagnostics: {}", e))?;
+
+    let general_cfg = general_res.ok().flatten().unwrap_or_default();
+    let ai_cfg = ai_res.ok().flatten().unwrap_or_default();
+    let ocr_cfg = ocr_res.ok().flatten().unwrap_or_default();
+    let mcp_cfg = mcp_res.ok().flatten().unwrap_or_default();
+    let collector_cfg = collector_res.ok().flatten().unwrap_or_default();
+
+    let (copy_on_select_enabled, copy_on_select_key_fallback_enabled) = app
+        .try_state::<Arc<crate::copy_on_select::CopyOnSelectState>>()
+        .map(|s| (s.is_enabled(), s.is_key_fallback_enabled()))
+        .unwrap_or((
+            general_cfg.copy_on_select_enabled,
+            general_cfg.copy_on_select_key_fallback_enabled,
+        ));
+
+    let (chat_context_capture_enabled, chat_context_capture_mode) = app
+        .try_state::<Arc<crate::chat_context_capture::ChatContextCaptureState>>()
+        .map(|s| (s.is_enabled(), s.mode()))
+        .unwrap_or((
+            general_cfg.chat_context_capture_enabled,
+            general_cfg.chat_context_capture_mode.clone(),
+        ));
+
+    let report = HealthReport {
+        generated_at_utc: chrono::Utc::now()
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string(),
+        app_version: app.package_info().version.to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        pid: std::process::id(),
+        uptime_secs: startup_metrics.uptime_secs(),
+        memory: MemoryHealthSummary {
+            app_memory_bytes: runtime_snap.app_memory_bytes,
+            webview2_process_count: runtime_snap.webview2_process_count,
+            webview2_memory_bytes_total: runtime_snap.webview2_memory_bytes_total,
+        },
+        database,
+        modules: BackgroundModulesStatus {
+            clipboard_paused: manager.is_paused(),
+            copy_on_select_enabled,
+            copy_on_select_key_fallback_enabled,
+            input_capture_enabled: input_capture_state.is_enabled(),
+            chat_context_capture_enabled,
+            chat_context_capture_mode,
+            ai_enabled: ai_cfg.enabled,
+            ocr_enabled: ocr_cfg.enabled,
+            mcp_enabled: mcp_cfg.enabled,
+            collector_enabled: collector_cfg.enabled,
+            auto_cleanup_enabled: general_cfg.auto_cleanup_enabled,
+        },
+        circuit_breakers: crate::core::circuit_breaker::all_snapshots(),
+        logs: LogFilesHealth {
+            crash_log_bytes: crate::crash_log::crash_log_size_bytes(),
+            runtime_log_bytes: crate::crash_log::runtime_log_size_bytes(),
+            crash_log_tail: crate::crash_log::read_crash_log_tail(60),
+            runtime_log_tail: crate::crash_log::read_runtime_log_tail(80),
+        },
+    };
+
+    Ok(report)
+}
+
 #[tauri::command]
 pub fn get_runtime_diagnostics() -> Result<RuntimeDiagnosticsSnapshot, String> {
     Ok(collect_runtime_diagnostics_snapshot())
@@ -594,5 +736,21 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
     #[allow(unreachable_code)]
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_preview_truncates_utf8_safely() {
+        let args = vec![
+            "--user-data-dir=C:\\用户\\中文路径\\剪贴板目录".to_string(),
+            "--type=renderer".to_string(),
+        ];
+        let preview = command_line_preview(&args, 15);
+        assert!(preview.ends_with("..."));
+        assert_eq!(preview.chars().count(), 18);
+    }
 }
 

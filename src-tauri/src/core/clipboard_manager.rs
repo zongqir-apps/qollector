@@ -168,6 +168,14 @@ impl ClipboardManager {
         repo.close().await;
     }
 
+    pub async fn get_database_health_stats(
+        &self,
+        run_quick_check: bool,
+    ) -> Result<crate::repository::clipboard_repo::DatabaseHealthStats, sqlx::Error> {
+        let repo = self.repository.lock().await;
+        repo.get_health_stats(run_quick_check).await
+    }
+
     /// Store a settled focused-input snapshot without modifying the system clipboard.
     pub async fn record_input_snapshot(
         &self,

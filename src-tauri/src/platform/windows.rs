@@ -299,6 +299,11 @@ pub mod windows {
                                 tauri::async_runtime::spawn(async move {
                                     if let Err(e) = fut.await {
                                         eprintln!("Callback error: {:?}", e);
+                                        crate::crash_log::log_runtime(
+                                            "ERROR",
+                                            "clipboard",
+                                            &format!("clipboard callback failed: {:?}", e),
+                                        );
                                     }
                                 });
                             }
@@ -316,6 +321,11 @@ pub mod windows {
                                 eprintln!(
                                     "Failed to get clipboard content (sequence={}): {}",
                                     sequence, error
+                                );
+                                crate::crash_log::log_runtime(
+                                    "WARN",
+                                    "clipboard",
+                                    &format!("read failed (sequence={}): {}", sequence, error),
                                 );
                             }
                         }

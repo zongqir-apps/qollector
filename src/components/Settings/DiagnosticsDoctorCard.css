@@ -1,0 +1,171 @@
+.diagnostics-doctor-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-input);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.diagnostics-doctor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diagnostics-doctor-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.diagnostics-doctor-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.diagnostics-doctor-subtitle {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  line-height: 1.4;
+}
+
+.diagnostics-health-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.diagnostics-health-badge.ok {
+  color: var(--success-color, #2f9e44);
+  background: color-mix(in srgb, var(--success-color, #2f9e44) 14%, transparent);
+  border-color: color-mix(in srgb, var(--success-color, #2f9e44) 30%, transparent);
+}
+
+.diagnostics-health-badge.warn {
+  color: var(--danger-color, #d94841);
+  background: color-mix(in srgb, var(--danger-color, #d94841) 14%, transparent);
+  border-color: color-mix(in srgb, var(--danger-color, #d94841) 30%, transparent);
+}
+
+.diagnostics-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.diagnostics-metric-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--modal-bg);
+}
+
+.diagnostics-metric-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.diagnostics-metric-value {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagnostics-breaker-alert {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger-color, #d94841) 35%, var(--border-light));
+  background: color-mix(in srgb, var(--danger-color, #d94841) 10%, transparent);
+  font-size: 12px;
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diagnostics-breaker-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.diagnostics-actions {
+  margin-top: 0;
+}
+
+.diagnostics-actions .test-btn.is-active {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.diagnostics-log-panel {
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--modal-bg);
+  overflow: hidden;
+}
+
+.diagnostics-log-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-light);
+}
+
+.diagnostics-log-viewer {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  .diagnostics-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .diagnostics-actions .test-btn {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .diagnostics-doctor-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .diagnostics-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}

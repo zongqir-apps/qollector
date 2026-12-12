@@ -74,7 +74,7 @@ jobs:
 
       - name: Ensure dist placeholder for tauri::generate_context!
         shell: bash
-        run: mkdir -p dist
+        run: mkdir -p dist && printf '<!doctype html><html></html>\n' > dist/index.html
 
       - name: Cargo check (lib + bin + tests)
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets

@@ -131,6 +131,10 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
           t('export.export'),
           t('export.import'),
           t('export.clearData'),
+          t('diagnostics.title'),
+          t('diagnostics.copyReport'),
+          t('diagnostics.viewCrashLog'),
+          t('diagnostics.viewRuntimeLog'),
         ],
       },
       {

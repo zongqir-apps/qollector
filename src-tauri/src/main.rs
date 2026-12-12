@@ -533,6 +533,7 @@ fn main() {
                     tokio::spawn(async move {
                         if let Err(e) = server_clone.start().await {
                             eprintln!("[MCP] server startup failed: {}", e);
+                            crash_log::log_runtime("ERROR", "mcp", &format!("server startup failed: {}", e));
                         }
                     });
 
@@ -570,6 +571,7 @@ fn main() {
                             }
                             Err(error) => {
                                 eprintln!("[Startup:ocr_prewarm] failed: {}", error);
+                                crash_log::log_runtime("WARN", "ocr", &format!("startup prewarm failed: {}", error));
                             }
                         }
                     });
@@ -611,8 +613,14 @@ fn main() {
                 let manager_for_monitor = manager.clone();
                 tokio::spawn(async move {
                     println!("Starting clipboard monitoring...");
+                    crash_log::log_runtime("INFO", "clipboard", "starting clipboard monitor");
                     if let Err(error) = manager_for_monitor.start_monitoring().await {
                         eprintln!("Failed to start clipboard monitoring: {}", error);
+                        crash_log::log_runtime(
+                            "ERROR",
+                            "clipboard",
+                            &format!("failed to start clipboard monitoring: {}", error),
+                        );
                     }
                 });
                 start_input_capture_monitor(manager.clone(), input_capture_state);
@@ -680,10 +688,20 @@ fn main() {
                         "[Shortcut] Global shortcut plugin initialization failed. Continue without global shortcuts: {}",
                         error
                     );
+                    crash_log::log_runtime(
+                        "WARN",
+                        "shortcut",
+                        &format!("global shortcut plugin init failed: {}", error),
+                    );
                 } else if let Err(error) =
                     apply_shortcut_config(&app_handle, &shortcut_binding_state, &startup_general_config)
                 {
                     eprintln!("[Shortcut] Failed to apply startup shortcut config: {}", error);
+                    crash_log::log_runtime(
+                        "WARN",
+                        "shortcut",
+                        &format!("failed to apply startup shortcut config: {}", error),
+                    );
                 }
                 setup_meter.mark("register_global_shortcuts");
             }
@@ -814,6 +832,7 @@ fn main() {
             sync_collector_items,
             get_startup_metrics,
             get_runtime_diagnostics,
+            get_health_report,
             open_devtools,
             toggle_devtools,
             analyze_quick_action,
@@ -843,6 +862,9 @@ fn main() {
             send_clipboard_item_via_email,
             crash_log::get_crash_log,
             crash_log::clear_crash_log,
+            crash_log::get_runtime_log,
+            crash_log::clear_runtime_log,
+            crash_log::report_frontend_error,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
