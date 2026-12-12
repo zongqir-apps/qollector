@@ -49,6 +49,23 @@ pub fn hide_main_window(app: &AppHandle) {
 
 static LAST_EXTERNAL_ACTIVE_HWND: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+static TRACKER_THREAD_ID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+pub fn stop_external_window_tracker() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+        let tid = TRACKER_THREAD_ID.swap(0, Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 pub fn is_ignored_shell_class(name: &str) -> bool {
@@ -180,6 +197,10 @@ pub fn start_external_window_tracker() {
         record_external_active_window();
 
         std::thread::spawn(|| unsafe {
+            use windows::Win32::System::Threading::GetCurrentThreadId;
+            let tid = GetCurrentThreadId();
+            TRACKER_THREAD_ID.store(tid, Ordering::SeqCst);
+
             let hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
@@ -190,6 +211,12 @@ pub fn start_external_window_tracker() {
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
             if hook.is_invalid() {
+                let _ = TRACKER_THREAD_ID.compare_exchange(
+                    tid,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
                 eprintln!("[WindowLifecycle] Failed to install foreground window tracker");
                 return;
             }
@@ -200,6 +227,12 @@ pub fn start_external_window_tracker() {
                 DispatchMessageW(&msg);
             }
             let _ = UnhookWinEvent(hook);
+            let _ = TRACKER_THREAD_ID.compare_exchange(
+                tid,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
         });
     }
 }

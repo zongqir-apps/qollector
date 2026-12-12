@@ -75,7 +75,17 @@ mod platform_impl {
 
             // Get primary screen height for coordinate conversion (bottom-left -> top-left)
             let screens: cocoa::base::id = msg_send![class!(NSScreen), screens];
+            if screens == nil {
+                return CursorPosition { x: 0, y: 0 };
+            }
+            let count: usize = msg_send![screens, count];
+            if count == 0 {
+                return CursorPosition { x: 0, y: 0 };
+            }
             let primary: cocoa::base::id = msg_send![screens, objectAtIndex: 0usize];
+            if primary == nil {
+                return CursorPosition { x: 0, y: 0 };
+            }
             let frame: NSRect = msg_send![primary, frame];
 
             let y = frame.size.height - location.y;

@@ -20,12 +20,23 @@ pub mod windows {
     /// Event-driven WM_CLIPBOARDUPDATE wakeup channel (bounded & non-blocking in WndProc).
     static CLIPBOARD_EVENT_TX: LazyLock<Mutex<Option<mpsc::SyncSender<()>>>> =
         LazyLock::new(|| Mutex::new(None));
+    /// Win32 thread ID hosting the hidden clipboard listener window (for clean WM_QUIT shutdown).
+    static LISTENER_THREAD_ID: AtomicU32 = AtomicU32::new(0);
     /// Low-frequency fallback check solely for rare remote-desktop clipboard-chain edge cases.
     const CLIPBOARD_FALLBACK_POLL_MS: u64 = 3000;
     const CLIPBOARD_READ_RETRIES: usize = 8;
     const CLIPBOARD_READ_RETRY_DELAY_MS: u64 = 25;
     const INTERNAL_SEQUENCE_CAPTURE_RETRIES: usize = 20;
     const INTERNAL_SEQUENCE_CAPTURE_DELAY_MS: u64 = 5;
+
+    pub fn stop_windows_clipboard_listener() {
+        let tid = LISTENER_THREAD_ID.swap(0, Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
 
     unsafe extern "system" fn clipboard_wnd_proc(
         hwnd: HWND,
@@ -38,6 +49,24 @@ pub mod windows {
                 let _ = tx.try_send(());
             }
             return LRESULT(0);
+        }
+        if msg == WM_POWERBROADCAST {
+            let power_event = wparam.0 as u32;
+            if power_event == PBT_APMRESUMEAUTOMATIC || power_event == PBT_APMRESUMESUSPEND {
+                // Re-register clipboard format listener after sleep/hibernate/resume so Windows
+                // resumes delivering WM_CLIPBOARDUPDATE reliably after overnight suspension.
+                let _ = RemoveClipboardFormatListener(hwnd);
+                let _ = AddClipboardFormatListener(hwnd);
+                if let Some(tx) = CLIPBOARD_EVENT_TX.try_lock().and_then(|g| g.clone()) {
+                    let _ = tx.try_send(());
+                }
+                crate::crash_log::log_runtime(
+                    "INFO",
+                    "clipboard",
+                    "re-registered clipboard listener after power resume",
+                );
+            }
+            return LRESULT(1);
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
@@ -77,6 +106,7 @@ pub mod windows {
         hwnd: SendHwnd,
         last_sequence: Arc<Mutex<u32>>,
         skip_sequence: Arc<AtomicU32>,
+        write_mutex: Arc<tokio::sync::Mutex<()>>,
     }
 
     unsafe impl Send for WindowsClipboard {}
@@ -86,10 +116,14 @@ pub mod windows {
         pub fn new() -> Result<Self, ClipboardError> {
             let (tx, rx) = mpsc::channel();
 
-            // Create a dedicated message-only window with a custom WndProc so Windows
-            // delivers WM_CLIPBOARDUPDATE directly to our event-driven listener.
+            // Create a hidden top-level WS_OVERLAPPED tool window (NOT HWND_MESSAGE) so Windows
+            // delivers both WM_CLIPBOARDUPDATE and broadcast WM_POWERBROADCAST sleep/wake events.
             std::thread::spawn(move || {
                 unsafe {
+                    use windows::Win32::System::Threading::GetCurrentThreadId;
+                    let tid = GetCurrentThreadId();
+                    LISTENER_THREAD_ID.store(tid, Ordering::SeqCst);
+
                     let class_name = w!("QollectClipboardListenerClass");
                     let wc = WNDCLASSW {
                         lpfnWndProc: Some(clipboard_wnd_proc),
@@ -99,15 +133,15 @@ pub mod windows {
                     let _ = RegisterClassW(&wc);
 
                     let hwnd = CreateWindowExW(
-                        WINDOW_EX_STYLE(0),
+                        WS_EX_TOOLWINDOW,
                         class_name,
                         w!("Qollect Clipboard Listener"),
-                        WINDOW_STYLE(0),
+                        WS_OVERLAPPED,
                         0,
                         0,
                         0,
                         0,
-                        HWND_MESSAGE,
+                        None,
                         None,
                         None,
                         None,
@@ -118,19 +152,26 @@ pub mod windows {
                             // Send as usize to make it Send-safe
                             let _ = tx.send(Ok(hwnd.0 as usize));
 
-                            // Keep thread alive with message loop (> 0 exits cleanly on 0 or -1)
+                            // Keep thread alive with message loop (> 0 exits cleanly on WM_QUIT or error)
                             let mut msg = MSG::default();
                             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                                 let _ = TranslateMessage(&msg);
                                 DispatchMessageW(&msg);
                             }
                             let _ = RemoveClipboardFormatListener(hwnd);
+                            let _ = DestroyWindow(hwnd);
                         } else {
                             let _ = tx.send(Err("Invalid window handle".to_string()));
                         }
                     } else {
                         let _ = tx.send(Err("Failed to create window".to_string()));
                     }
+                    let _ = LISTENER_THREAD_ID.compare_exchange(
+                        tid,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
                 }
             });
 
@@ -147,6 +188,7 @@ pub mod windows {
                 hwnd: SendHwnd(hwnd),
                 last_sequence: Arc::new(Mutex::new(0)),
                 skip_sequence: Arc::new(AtomicU32::new(0)),
+                write_mutex: Arc::new(tokio::sync::Mutex::new(())),
             })
         }
 
@@ -176,7 +218,11 @@ pub mod windows {
             }))
         }
 
-        fn mark_internal_sequence_for_skip(&self, sequence_before: u32) {
+        fn mark_internal_sequence_for_skip_sync(
+            last_sequence: &Mutex<u32>,
+            skip_sequence: &AtomicU32,
+            sequence_before: u32,
+        ) {
             let mut observed_sequence = 0u32;
             for _ in 0..INTERNAL_SEQUENCE_CAPTURE_RETRIES {
                 let current = unsafe { GetClipboardSequenceNumber() };
@@ -190,15 +236,14 @@ pub mod windows {
             }
 
             if observed_sequence != 0 {
-                *self.last_sequence.lock() = observed_sequence;
-                self.skip_sequence
-                    .store(observed_sequence, Ordering::SeqCst);
+                *last_sequence.lock() = observed_sequence;
+                skip_sequence.store(observed_sequence, Ordering::SeqCst);
                 println!(
                     "Marked internal clipboard sequence for skip: {}",
                     observed_sequence
                 );
             } else {
-                self.skip_sequence.store(0, Ordering::SeqCst);
+                skip_sequence.store(0, Ordering::SeqCst);
             }
         }
     }
@@ -341,28 +386,56 @@ pub mod windows {
         }
 
         async fn set_content(&self, content: ClipboardContent) -> Result<(), ClipboardError> {
-            let sequence_before = unsafe { GetClipboardSequenceNumber() };
-            // Mark "pending internal write" first, then narrow down to exact sequence.
-            self.skip_sequence.store(u32::MAX, Ordering::SeqCst);
+            // Serialize concurrent clipboard writes so skip_sequence sentinel cannot interleave.
+            let _write_guard = self.write_mutex.lock().await;
+            let last_sequence = self.last_sequence.clone();
+            let skip_sequence = self.skip_sequence.clone();
 
-            // Use block_in_place to run synchronously, avoid cross-thread clipboard issues
-            let write_result = tokio::task::block_in_place(|| {
+            tokio::task::spawn_blocking(move || -> Result<(), ClipboardError> {
+                struct SkipSequenceResetGuard {
+                    skip_sequence: Arc<AtomicU32>,
+                    disarmed: bool,
+                }
+                impl Drop for SkipSequenceResetGuard {
+                    fn drop(&mut self) {
+                        if !self.disarmed {
+                            self.skip_sequence.store(0, Ordering::SeqCst);
+                        }
+                    }
+                }
+
+                let sequence_before = unsafe { GetClipboardSequenceNumber() };
+                // Mark "pending internal write" first; RAII guard guarantees cleanup on error/panic.
+                skip_sequence.store(u32::MAX, Ordering::SeqCst);
+                let mut reset_guard = SkipSequenceResetGuard {
+                    skip_sequence: skip_sequence.clone(),
+                    disarmed: false,
+                };
+
                 match content {
                     ClipboardContent::Text { plain, raw_formats } => {
                         if let Some(ref formats) = raw_formats {
                             if !formats.is_empty() {
                                 println!("[Paste] Restoring {} rich format(s)", formats.len());
-                                return Self::set_multi_format_text(&plain, formats);
+                                Self::set_multi_format_text(&plain, formats)?;
+                            } else {
+                                println!("[Paste] Plain text only (no rich formats)");
+                                use arboard::Clipboard;
+                                let mut clipboard = Clipboard::new()
+                                    .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
+                                clipboard
+                                    .set_text(plain)
+                                    .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
                             }
+                        } else {
+                            println!("[Paste] Plain text only (no rich formats)");
+                            use arboard::Clipboard;
+                            let mut clipboard = Clipboard::new()
+                                .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
+                            clipboard
+                                .set_text(plain)
+                                .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
                         }
-                        println!("[Paste] Plain text only (no rich formats)");
-                        // Fallback: plain text only via arboard
-                        use arboard::Clipboard;
-                        let mut clipboard = Clipboard::new()
-                            .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
-                        clipboard
-                            .set_text(plain)
-                            .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
                     }
                     ClipboardContent::Image(data) => {
                         use arboard::Clipboard;
@@ -383,16 +456,17 @@ pub mod windows {
                         Self::set_file_paths(&paths)?;
                     }
                 }
+
+                Self::mark_internal_sequence_for_skip_sync(
+                    &last_sequence,
+                    &skip_sequence,
+                    sequence_before,
+                );
+                reset_guard.disarmed = true;
                 Ok(())
-            });
-
-            if let Err(error) = write_result {
-                self.skip_sequence.store(0, Ordering::SeqCst);
-                return Err(error);
-            }
-
-            self.mark_internal_sequence_for_skip(sequence_before);
-            Ok(())
+            })
+            .await
+            .map_err(|e| ClipboardError::PlatformError(format!("Clipboard write task failed: {}", e)))?
         }
 
         fn get_active_window_info(&self) -> Result<WindowMetadata, ClipboardError> {
@@ -1238,7 +1312,15 @@ pub mod windows {
 
                 let mut files = Vec::new();
                 for i in 0..file_count {
-                    let mut buffer = vec![0u16; 260];
+                    let needed = windows::Win32::UI::Shell::DragQueryFileW(
+                        windows::Win32::UI::Shell::HDROP(hdrop_ptr),
+                        i,
+                        None,
+                    );
+                    if needed == 0 {
+                        continue;
+                    }
+                    let mut buffer = vec![0u16; needed as usize + 1];
                     let len = windows::Win32::UI::Shell::DragQueryFileW(
                         windows::Win32::UI::Shell::HDROP(hdrop_ptr),
                         i,
@@ -1341,21 +1423,25 @@ pub mod windows {
                 )
                 .map_err(|e| ClipboardError::PlatformError(e.to_string()))?;
 
-                let mut name = vec![0u16; 260];
-                let mut size = name.len() as u32;
-                let pwstr = PWSTR(name.as_mut_ptr());
+                let mut cap = 512usize;
+                let result_path = loop {
+                    let mut name = vec![0u16; cap];
+                    let mut size = name.len() as u32;
+                    let pwstr = PWSTR(name.as_mut_ptr());
 
-                match QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, pwstr, &mut size) {
-                    Ok(_) => {
-                        let _ = CloseHandle(handle);
-                        let path = String::from_utf16_lossy(&name[..size as usize]);
-                        Ok(path)
+                    match QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, pwstr, &mut size) {
+                        Ok(_) => break Ok(String::from_utf16_lossy(&name[..size as usize])),
+                        Err(err)
+                            if err.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult()
+                                && cap < 32_768 =>
+                        {
+                            cap *= 2;
+                        }
+                        Err(_) => break Ok("Unknown".to_string()),
                     }
-                    Err(_) => {
-                        let _ = CloseHandle(handle);
-                        Ok("Unknown".to_string())
-                    }
-                }
+                };
+                let _ = CloseHandle(handle);
+                result_path
             }
         }
 

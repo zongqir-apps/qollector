@@ -583,24 +583,33 @@ mod windows_impl {
             let handle =
                 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
 
-            let mut name = vec![0u16; 260];
-            let mut size = name.len() as u32;
-            let pwstr = PWSTR(name.as_mut_ptr());
+            let mut cap = 512usize;
+            let full_path = loop {
+                let mut name = vec![0u16; cap];
+                let mut size = name.len() as u32;
+                let pwstr = PWSTR(name.as_mut_ptr());
 
-            let res = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, pwstr, &mut size);
+                match QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, pwstr, &mut size) {
+                    Ok(_) => break Some(String::from_utf16_lossy(&name[..size as usize])),
+                    Err(err)
+                        if err.code()
+                            == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult()
+                            && cap < 32_768 =>
+                    {
+                        cap *= 2;
+                    }
+                    Err(_) => break None,
+                }
+            };
             let _ = CloseHandle(handle);
 
-            if res.is_ok() {
-                let full_path = String::from_utf16_lossy(&name[..size as usize]);
-                let exe_name = full_path
+            full_path.map(|full_path| {
+                full_path
                     .rsplit(['\\', '/'])
                     .next()
                     .unwrap_or(&full_path)
-                    .to_lowercase();
-                Some(exe_name)
-            } else {
-                None
-            }
+                    .to_lowercase()
+            })
         }
     }
 

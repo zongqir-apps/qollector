@@ -6,29 +6,41 @@ pub struct LinuxClipboard;
 
 impl LinuxClipboard {
     pub fn new() -> Result<Self, ClipboardError> {
-        todo!("Linux clipboard not yet implemented")
+        Err(ClipboardError::PlatformError(
+            "Linux clipboard backend is not yet implemented".to_string(),
+        ))
     }
 }
 
 #[async_trait]
 impl PlatformClipboard for LinuxClipboard {
     fn register_listener(&self, _callback: ClipboardCallback) -> Result<(), ClipboardError> {
-        todo!("Linux clipboard listener not yet implemented")
+        Err(ClipboardError::PlatformError(
+            "Linux clipboard listener is not yet implemented".to_string(),
+        ))
     }
 
     async fn get_content(&self) -> Result<ClipboardContent, ClipboardError> {
-        todo!("Linux get_content not yet implemented")
+        Err(ClipboardError::PlatformError(
+            "Linux clipboard get_content is not yet implemented".to_string(),
+        ))
     }
 
     async fn set_content(&self, _content: ClipboardContent) -> Result<(), ClipboardError> {
-        todo!("Linux set_content not yet implemented")
+        Err(ClipboardError::PlatformError(
+            "Linux clipboard set_content is not yet implemented".to_string(),
+        ))
     }
 
     fn get_active_window_info(&self) -> Result<WindowMetadata, ClipboardError> {
-        todo!("Linux get_active_window_info not yet implemented")
+        Err(ClipboardError::PlatformError(
+            "Linux active window detection is not yet implemented".to_string(),
+        ))
     }
 
     async fn clear(&self) -> Result<(), ClipboardError> {
-        todo!("Linux clear not yet implemented")
+        Err(ClipboardError::PlatformError(
+            "Linux clipboard clear is not yet implemented".to_string(),
+        ))
     }
 }

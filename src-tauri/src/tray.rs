@@ -364,6 +364,9 @@ fn toggle_main_window(app: &tauri::AppHandle) {
 pub fn perform_shutdown(app: &tauri::AppHandle) {
     crate::crash_log::record_lifecycle_event("SHUTDOWN_START", "perform_shutdown entered");
     crate::copy_on_select::stop_copy_on_select_monitor();
+    crate::window_lifecycle::stop_external_window_tracker();
+    #[cfg(target_os = "windows")]
+    crate::platform::windows::windows::stop_windows_clipboard_listener();
 
     println!("[Shutdown] Cleaning up tray icon");
     if let Some(_tray) = app.tray_by_id("main") {
