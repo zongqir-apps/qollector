@@ -1,11 +1,27 @@
 import { buildItemDerivations } from './itemsIndex';
+import {
+  COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
+  HISTORY_RECENT_SEARCHES_STORAGE_KEY,
+  QUICK_NOTE_DRAFT_STORAGE_KEY,
+  WORKBENCH_RECENT_SEARCHES_STORAGE_KEY,
+} from '../../constants/storageKeys';
 
 export const createRuntimeActions = (set, clearHistorySnapshot) => ({
   resetRuntimeStateAfterDataReset: () => {
     clearHistorySnapshot();
+    try {
+      localStorage.removeItem(QUICK_NOTE_DRAFT_STORAGE_KEY);
+      localStorage.removeItem(HISTORY_RECENT_SEARCHES_STORAGE_KEY);
+      localStorage.removeItem(COLLECTION_RECENT_SEARCHES_STORAGE_KEY);
+      localStorage.removeItem(WORKBENCH_RECENT_SEARCHES_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors during reset.
+    }
     set((state) => ({
       items: [],
       ...buildItemDerivations([]),
+      historyRecentSearches: [],
+      collectionRecentSearches: [],
       loading: false,
       hasMore: true,
       loadingMore: false,

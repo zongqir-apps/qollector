@@ -60,6 +60,9 @@ pub async fn update_general_config(
     }
 
     input_capture_state.set_enabled(config.input_capture_enabled);
+    crate::platform::clipboard_trait::set_ignore_sensitive_clipboard(
+        config.ignore_sensitive_clipboard_enabled,
+    );
 
     if let Some(chat_context_capture_state) =
         app.try_state::<Arc<crate::chat_context_capture::ChatContextCaptureState>>()
@@ -71,12 +74,15 @@ pub async fn update_general_config(
     if let Some(copy_on_select_state) =
         app.try_state::<Arc<crate::copy_on_select::CopyOnSelectState>>()
     {
-        copy_on_select_state.update(
-            config.copy_on_select_enabled,
-            config.copy_on_select_double_click_enabled,
-            config.copy_on_select_smart_replace_enabled,
-            config.copy_on_select_key_fallback_enabled,
-        );
+        let cos_state = copy_on_select_state.inner().clone();
+        let enabled = config.copy_on_select_enabled;
+        let dbl = config.copy_on_select_double_click_enabled;
+        let smart = config.copy_on_select_smart_replace_enabled;
+        let key_fb = config.copy_on_select_key_fallback_enabled;
+        let _ = tokio::task::spawn_blocking(move || {
+            cos_state.update(enabled, dbl, smart, key_fb);
+        })
+        .await;
     }
 
     // Update tray menu language if it changed

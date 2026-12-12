@@ -7,6 +7,7 @@ import {
   mergeUniqueById,
 } from './historyListRuntime';
 import {
+  clearHistorySnapshot,
   persistHistorySnapshot,
 } from './historySnapshot';
 import { buildItemDerivations } from './itemsIndex';
@@ -101,7 +102,11 @@ export const createDataLoadingActions = (set, get) => ({
         historyLoadStopReason: null,
         itemsRevision: state.itemsRevision + 1,
       }));
-      persistHistorySnapshot(mergedItems);
+      if (get().lockStatusLoaded && !get().hasPassword) {
+        persistHistorySnapshot(mergedItems);
+      } else {
+        clearHistorySnapshot();
+      }
 
       logItemsMemoryProbe('loadItems', mergedItems, {
         fetched: result.length,
@@ -161,7 +166,11 @@ export const createDataLoadingActions = (set, get) => ({
         };
       });
       if (mergedItemsSnapshot) {
-        persistHistorySnapshot(mergedItemsSnapshot);
+        if (get().lockStatusLoaded && !get().hasPassword) {
+          persistHistorySnapshot(mergedItemsSnapshot);
+        } else {
+          clearHistorySnapshot();
+        }
         logItemsMemoryProbe('loadMore', mergedItemsSnapshot, {
           fetched: more.length,
           offset: requestOffset,

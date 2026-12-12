@@ -91,59 +91,88 @@ fn preview_text(text: String) -> (String, bool) {
 }
 
 #[cfg(target_os = "windows")]
+struct UiaComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl UiaComGuard {
+    fn init_multithreaded() -> Result<Self, String> {
+        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(format!("CoInitializeEx failed: {hr:?}"))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for UiaComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn read_focused_text_snapshot_sync() -> Result<Option<FocusedTextSnapshot>, String> {
     use uiautomation::patterns::{UITextPattern, UIValuePattern};
     use uiautomation::UIAutomation;
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .map_err(|e| format!("CoInitializeEx failed: {e}"))?;
+    let _com_guard = UiaComGuard::init_multithreaded()?;
+
+    let automation =
+        UIAutomation::new_direct().map_err(|e| format!("UIAutomation::new_direct failed: {e}"))?;
+    let Ok(element) = automation.get_focused_element() else {
+        return Ok(None);
+    };
+    // Fail closed when UIA cannot confirm whether the control is a password field.
+    if element.is_password().unwrap_or(true) {
+        return Ok(None);
     }
 
-    let snapshot_result = (|| -> Result<Option<FocusedTextSnapshot>, String> {
-        let automation =
-            UIAutomation::new_direct().map_err(|e| format!("UIAutomation::new_direct failed: {e}"))?;
-        let Ok(element) = automation.get_focused_element() else {
-            return Ok(None);
-        };
-        if element.is_password().unwrap_or(false) {
-            return Ok(None);
-        }
+    let Ok(text) = element
+        .get_pattern::<UIValuePattern>()
+        .and_then(|pattern| pattern.get_value())
+        .or_else(|_| {
+            element
+                .get_pattern::<UITextPattern>()
+                .and_then(|pattern| pattern.get_document_range())
+                .and_then(|range| range.get_text(MAX_CAPTURE_CHARS + 1))
+        })
+    else {
+        return Ok(None);
+    };
+    let text: String = text.chars().take(MAX_CAPTURE_CHARS as usize).collect();
 
-        let Ok(text) = element
-            .get_pattern::<UIValuePattern>()
-            .and_then(|pattern| pattern.get_value())
-            .or_else(|_| {
-                element
-                    .get_pattern::<UITextPattern>()
-                    .and_then(|pattern| pattern.get_document_range())
-                    .and_then(|range| range.get_text(MAX_CAPTURE_CHARS + 1))
-            })
-        else {
-            return Ok(None);
-        };
-        let text: String = text.chars().take(MAX_CAPTURE_CHARS as usize).collect();
-
-        let Ok(runtime_id) = element.get_runtime_id() else {
-            return Ok(None);
-        };
-        Ok(Some(FocusedTextSnapshot {
-            element_id: runtime_id
-                .iter()
-                .map(i32::to_string)
-                .collect::<Vec<_>>()
-                .join("."),
-            text,
-        }))
-    })();
-
-    unsafe {
-        CoUninitialize();
+    if crate::core::content_policy::is_sensitive_credential_candidate(&text) {
+        return Ok(None);
     }
 
-    snapshot_result
+    let Ok(runtime_id) = element.get_runtime_id() else {
+        return Ok(None);
+    };
+    Ok(Some(FocusedTextSnapshot {
+        element_id: runtime_id
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join("."),
+        text,
+    }))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -286,110 +315,115 @@ pub fn start_input_capture_monitor(
 fn probe_focused_text_sync() -> Result<InputAccessProbeResult, String> {
     use uiautomation::patterns::{UITextPattern, UIValuePattern};
     use uiautomation::UIAutomation;
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .map_err(|error| format!("Unable to initialize Windows UI Automation: {error}"))?;
+    let _com_guard = UiaComGuard::init_multithreaded()
+        .map_err(|error| format!("Unable to initialize Windows UI Automation: {error}"))?;
+
+    let automation = UIAutomation::new_direct()
+        .map_err(|error| format!("Unable to create Windows UI Automation client: {error}"))?;
+    let element = automation
+        .get_focused_element()
+        .map_err(|error| format!("Unable to inspect the focused control: {error}"))?;
+
+    let element_name = element.get_name().unwrap_or_default();
+    let control_type = element
+        .get_control_type()
+        .map(|value| format!("{value:?}"))
+        .unwrap_or_default();
+    let class_name = element.get_classname().unwrap_or_default();
+    let framework_id = element.get_framework_id().unwrap_or_default();
+    let process_id = element.get_process_id().ok();
+    // Fail closed when UIA cannot confirm whether the focused control is a password field.
+    let is_password = element.is_password().unwrap_or(true);
+
+    if is_password {
+        return Ok(InputAccessProbeResult {
+            supported: true,
+            readable: false,
+            is_password: true,
+            value_kind: None,
+            text_preview: None,
+            text_truncated: false,
+            element_name,
+            control_type,
+            class_name,
+            framework_id,
+            process_id,
+            read_error: Some("The focused control is marked as a password field.".to_string()),
+        });
     }
 
-    let result = (|| {
-        let automation = UIAutomation::new_direct()
-            .map_err(|error| format!("Unable to create Windows UI Automation client: {error}"))?;
-        let element = automation
-            .get_focused_element()
-            .map_err(|error| format!("Unable to inspect the focused control: {error}"))?;
-
-        let element_name = element.get_name().unwrap_or_default();
-        let control_type = element
-            .get_control_type()
-            .map(|value| format!("{value:?}"))
-            .unwrap_or_default();
-        let class_name = element.get_classname().unwrap_or_default();
-        let framework_id = element.get_framework_id().unwrap_or_default();
-        let process_id = element.get_process_id().ok();
-        let is_password = element.is_password().unwrap_or(false);
-
-        if is_password {
-            return Ok(InputAccessProbeResult {
-                supported: true,
-                readable: false,
-                is_password: true,
-                value_kind: None,
-                text_preview: None,
-                text_truncated: false,
-                element_name,
-                control_type,
-                class_name,
-                framework_id,
-                process_id,
-                read_error: Some("The focused control is marked as a password field.".to_string()),
-            });
-        }
-
-        let value_result = element
-            .get_pattern::<UIValuePattern>()
-            .and_then(|pattern| pattern.get_value());
-        let (text_result, value_kind) = match value_result {
-            Ok(text) => (Ok(text), "value"),
-            Err(value_error) => {
-                let text_result = element
-                    .get_pattern::<UITextPattern>()
-                    .and_then(|pattern| pattern.get_document_range())
-                    .and_then(|range| range.get_text(MAX_PREVIEW_CHARS as i32 + 1));
-                match text_result {
-                    Ok(text) => (Ok(text), "text"),
-                    Err(text_error) => (
-                        Err(format!(
-                            "Value pattern: {value_error}; Text pattern: {text_error}"
-                        )),
-                        "none",
-                    ),
-                }
+    let value_result = element
+        .get_pattern::<UIValuePattern>()
+        .and_then(|pattern| pattern.get_value());
+    let (text_result, value_kind) = match value_result {
+        Ok(text) => (Ok(text), "value"),
+        Err(value_error) => {
+            let text_result = element
+                .get_pattern::<UITextPattern>()
+                .and_then(|pattern| pattern.get_document_range())
+                .and_then(|range| range.get_text(MAX_PREVIEW_CHARS as i32 + 1));
+            match text_result {
+                Ok(text) => (Ok(text), "text"),
+                Err(text_error) => (
+                    Err(format!(
+                        "Value pattern: {value_error}; Text pattern: {text_error}"
+                    )),
+                    "none",
+                ),
             }
-        };
+        }
+    };
 
-        match text_result {
-            Ok(text) => {
-                let (text_preview, text_truncated) = preview_text(text);
-                Ok(InputAccessProbeResult {
+    match text_result {
+        Ok(text) => {
+            if crate::core::content_policy::is_sensitive_credential_candidate(&text) {
+                return Ok(InputAccessProbeResult {
                     supported: true,
-                    readable: true,
-                    is_password: false,
-                    value_kind: Some(value_kind.to_string()),
-                    text_preview: Some(text_preview),
-                    text_truncated,
+                    readable: false,
+                    is_password: true,
+                    value_kind: None,
+                    text_preview: None,
+                    text_truncated: false,
                     element_name,
                     control_type,
                     class_name,
                     framework_id,
                     process_id,
-                    read_error: None,
-                })
+                    read_error: Some("Sensitive credential text suppressed.".to_string()),
+                });
             }
-            Err(read_error) => Ok(InputAccessProbeResult {
+            let (text_preview, text_truncated) = preview_text(text);
+            Ok(InputAccessProbeResult {
                 supported: true,
-                readable: false,
+                readable: true,
                 is_password: false,
-                value_kind: None,
-                text_preview: None,
-                text_truncated: false,
+                value_kind: Some(value_kind.to_string()),
+                text_preview: Some(text_preview),
+                text_truncated,
                 element_name,
                 control_type,
                 class_name,
                 framework_id,
                 process_id,
-                read_error: Some(read_error),
-            }),
+                read_error: None,
+            })
         }
-    })();
-
-    unsafe {
-        CoUninitialize();
+        Err(read_error) => Ok(InputAccessProbeResult {
+            supported: true,
+            readable: false,
+            is_password: false,
+            value_kind: None,
+            text_preview: None,
+            text_truncated: false,
+            element_name,
+            control_type,
+            class_name,
+            framework_id,
+            process_id,
+            read_error: Some(read_error),
+        }),
     }
-
-    result
 }
 
 #[cfg(not(target_os = "windows"))]

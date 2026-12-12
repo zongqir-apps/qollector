@@ -1,4 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
+import useAppStore from '../../store/useAppStore';
+import { clearHistorySnapshot } from '../../store/modules/historySnapshot';
+import { QUICK_NOTE_DRAFT_STORAGE_KEY } from '../../constants/storageKeys';
 
 function DataSecuritySecuritySection({
   t,
@@ -15,6 +18,7 @@ function DataSecuritySecuritySection({
   setLockSuccess,
   setLockHasPassword,
 }) {
+  const setStoreHasPassword = useAppStore((s) => s.setHasPassword);
   return (
     <div className="settings-content domain-section">
       <div className="domain-section-header">{t('settings.tabs.security')}</div>
@@ -81,6 +85,13 @@ function DataSecuritySecuritySection({
               }
               try {
                 await invoke('set_lock_password', { oldPassword: lockOldPassword, newPassword: lockNewPassword });
+                setStoreHasPassword(true);
+                clearHistorySnapshot();
+                try {
+                  localStorage.removeItem(QUICK_NOTE_DRAFT_STORAGE_KEY);
+                } catch {
+                  // Ignore storage failures.
+                }
                 setLockSuccess(t('lock.setSuccess'));
                 setLockHasPassword(true);
                 setLockOldPassword('');
@@ -107,6 +118,7 @@ function DataSecuritySecuritySection({
               }
               try {
                 await invoke('set_lock_password', { oldPassword: lockOldPassword, newPassword: '' });
+                setStoreHasPassword(false);
                 setLockSuccess(t('lock.removeSuccess'));
                 setLockHasPassword(false);
                 setLockOldPassword('');

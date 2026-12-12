@@ -22,12 +22,13 @@ import {
   readCollectionRecentSearches,
   clearHistorySnapshot,
   readHistoryRecentSearches,
-  readHistorySnapshot,
   readHistoryStreamEnabled,
   readSavedFilterViews,
 } from './modules';
 
-const initialHistorySnapshot = readHistorySnapshot();
+// Never hydrate cleartext clipboard history from localStorage before backend
+// `has_lock_password` resolves; live items load immediately once unlocked.
+const initialHistorySnapshot = [];
 const initialHistoryRecentSearches = readHistoryRecentSearches();
 const initialCollectionRecentSearches = readCollectionRecentSearches();
 const initialSavedFilterViews = readSavedFilterViews();

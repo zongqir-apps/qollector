@@ -1,6 +1,13 @@
+use crate::ai::AIConfig;
 use crate::commands::ai_commands::AIState;
+use crate::commands::email_commands::EmailState;
+use crate::commands::mcp_commands::McpState;
+use crate::commands::ocr_commands::OcrState;
+use crate::config::secure_store;
 use crate::core::app_lock::AppLockState;
 use crate::core::clipboard_manager::ClipboardManager;
+use crate::email::EmailRelayConfig;
+use crate::mcp::McpConfig;
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::OsRng;
 use argon2::password_hash::SaltString;
@@ -213,12 +220,45 @@ pub async fn set_lock_password(
 #[tauri::command]
 pub async fn reset_all_data(
     ai_state: State<'_, AIState>,
+    ocr_state: State<'_, OcrState>,
+    email_state: State<'_, EmailState>,
+    mcp_state: State<'_, McpState>,
     manager: State<'_, Arc<ClipboardManager>>,
     lock_state: State<'_, Arc<AppLockState>>,
 ) -> Result<(), String> {
-    // Wipe all clipboard data & image artifacts FIRST; never unlock or clear password
-    // if wiping data fails, otherwise a failed wipe could bypass the lock screen.
+    // Wipe all clipboard data, stored integration secrets, workbenches, temp artifacts,
+    // and the encryption master key FIRST; never unlock or clear the lock password if
+    // wiping fails, otherwise a failed wipe or forgot-password reset could expose secrets.
     manager.clear_all_data().await?;
+
+    ai_state
+        .config_repo
+        .clear_sensitive_configs_and_workbenches()
+        .await
+        .map_err(|e| format!("Failed to clear sensitive configs: {}", e))?;
+
+    // Shut down running MCP server and rotate/reset all in-memory credential states.
+    if let Some(server) = &mcp_state.server {
+        server.shutdown().await;
+    }
+    {
+        let mut mcp_cfg = mcp_state.config.lock().await;
+        *mcp_cfg = McpConfig::default();
+    }
+    {
+        let default_ai = AIConfig::default();
+        *ai_state.config.lock() = default_ai.clone();
+        manager.update_ai_config(default_ai);
+    }
+    {
+        *ocr_state.service.lock() = None;
+        manager.update_ocr_service(None);
+    }
+    {
+        *email_state.config.lock() = EmailRelayConfig::default();
+    }
+
+    secure_store::purge_master_key()?;
 
     let mut config = ai_state
         .config_repo

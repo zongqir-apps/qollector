@@ -13,3 +13,4 @@ export const WORKBENCH_FILTER_COLLAPSED_STORAGE_KEY = 'qollect-workbench-filter-
 export const WORKBENCH_PRIMARY_ACTION_STORAGE_KEY = 'qollect-workbench-primary-action-v1';
 export const ACTIVE_WORKBENCH_ID_STORAGE_KEY = 'qollect-active-workbench-id-v1';
 export const WORKBENCH_SEARCH_SCOPE_STORAGE_KEY = 'qollect-workbench-search-scope-v1';
+export const QUICK_NOTE_DRAFT_STORAGE_KEY = 'qollect-quick-input-draft-v1';

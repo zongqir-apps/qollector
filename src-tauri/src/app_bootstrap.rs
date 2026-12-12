@@ -507,6 +507,9 @@ pub fn run() {
                 let app_lock_state = Arc::new(core::app_lock::AppLockState::new(
                     general_config.lock_password_hash.is_some(),
                 ));
+                platform::clipboard_trait::set_ignore_sensitive_clipboard(
+                    general_config.ignore_sensitive_clipboard_enabled,
+                );
 
                 // MCP config.
                 let mut mcp_config = mcp_config_opt.unwrap_or_default();

@@ -2418,6 +2418,14 @@ impl ClipboardManager {
                     }
                 }
             }
+            // Also purge temporary drag-out text/link files that could hold clipboard plaintext.
+            let sys_temp = std::env::temp_dir();
+            for temp_dir_name in ["qollect_drag_text", "qollect_drag_links"] {
+                let temp_path = sys_temp.join(temp_dir_name);
+                if temp_path.exists() {
+                    let _ = std::fs::remove_dir_all(&temp_path);
+                }
+            }
             Ok(())
         })
         .await

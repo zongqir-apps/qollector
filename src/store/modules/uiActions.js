@@ -10,6 +10,7 @@ export const createUiActions = (set) => ({
   setPinBeforeMini: (v) => set({ pinBeforeMini: v }),
   setWorkbenchPanelBeforeMini: (v) => set({ workbenchPanelBeforeMini: v }),
   setIsLocked: (v) => set({ isLocked: v }),
+  setHasPassword: (v) => set({ hasPassword: Boolean(v) }),
   setThemeMode: (v) => set({ themeMode: v }),
   setEditNote: (v) => set({ editNote: v }),
   setNewTagInput: (v) => set({ newTagInput: v }),

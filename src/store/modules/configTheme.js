@@ -26,8 +26,17 @@ export const createLoadConfigsAction = ({
     ]);
 
     const hasPasswordResolved = hasLockRaw === null ? null : Boolean(hasLockRaw);
-    if (hasPasswordResolved === true && typeof clearHistorySnapshot === 'function') {
-      clearHistorySnapshot();
+    if (hasPasswordResolved === true) {
+      if (typeof clearHistorySnapshot === 'function') {
+        clearHistorySnapshot();
+      }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem('qollect-quick-input-draft-v1');
+        } catch {
+          // Ignore storage failures.
+        }
+      }
     }
 
     let nextLocked = false;

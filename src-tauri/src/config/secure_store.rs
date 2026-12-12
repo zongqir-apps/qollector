@@ -23,6 +23,30 @@ pub fn init_secure_store(app_dir: &Path) {
     let _ = AUTHORITATIVE_APP_DATA_DIR.set(app_dir.to_path_buf());
 }
 
+/// Return the authoritative application data directory.
+pub fn authoritative_app_data_dir() -> PathBuf {
+    app_data_dir()
+}
+
+/// Purge cached in-memory master key and delete persisted master key file(s).
+/// Called during full data reset so previously encrypted credentials cannot be recovered.
+pub fn purge_master_key() -> Result<(), String> {
+    let mut cache_guard = master_key_state().lock();
+    *cache_guard = None;
+
+    let key_path = master_key_path();
+    if key_path.exists() {
+        fs::remove_file(&key_path).map_err(|e| format!("删除主密钥失败: {}", e))?;
+    }
+
+    let legacy_key_path = legacy_app_data_dir().join(KEY_FILE_NAME);
+    if legacy_key_path != key_path && legacy_key_path.exists() {
+        let _ = fs::remove_file(&legacy_key_path);
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct SealedEnvelope {
     marker: String,

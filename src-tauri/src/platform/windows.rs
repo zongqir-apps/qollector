@@ -327,6 +327,20 @@ pub mod windows {
 
                         println!("Clipboard change detected (sequence: {})", sequence);
 
+                        // Synchronously honor password-manager ignore formats BEFORE reading
+                        // clipboard content to eliminate the async TOCTOU window.
+                        if should_ignore_sensitive_clipboard()
+                            && Self::is_sensitive_ignore_format_present()
+                        {
+                            let mut last = last_sequence.lock();
+                            *last = sequence;
+                            println!(
+                                "[Clipboard] Skip capture synchronously: sensitive format present (sequence: {})",
+                                sequence
+                            );
+                            continue;
+                        }
+
                         // Capture window info immediately in polling thread
                         let metadata = Self::get_active_window_info_static();
 
@@ -489,22 +503,71 @@ pub mod windows {
     }
 
     impl WindowsClipboard {
-        /// Sniff if password managers (Bitwarden, 1Password, KeePassXC) have tagged the clipboard with ignore formats
+        /// Sniff if password managers (Bitwarden, 1Password, KeePassXC, Chrome/Edge Incognito)
+        /// have tagged the clipboard with standard ignore formats.
         fn is_sensitive_ignore_format_present() -> bool {
             use std::ffi::OsStr;
             use std::os::windows::ffi::OsStrExt;
+            use std::sync::OnceLock;
+            use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
-            const SENSITIVE_FORMAT_NAMES: &[&str] = &[
-                "Clipboard Viewer Ignore",
-                "ExcludeClipboardContentFromMonitor",
-            ];
+            fn cached_format(slot: &'static OnceLock<u32>, name: &str) -> u32 {
+                *slot.get_or_init(|| {
+                    let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+                    unsafe { RegisterClipboardFormatW(windows::core::PCWSTR(wide.as_ptr())) }
+                })
+            }
+
+            static FMT_VIEWER_IGNORE: OnceLock<u32> = OnceLock::new();
+            static FMT_EXCLUDE_MONITOR: OnceLock<u32> = OnceLock::new();
+            static FMT_CAN_INCLUDE_HISTORY: OnceLock<u32> = OnceLock::new();
+
+            let viewer_ignore = cached_format(&FMT_VIEWER_IGNORE, "Clipboard Viewer Ignore");
+            let exclude_monitor = cached_format(
+                &FMT_EXCLUDE_MONITOR,
+                "ExcludeClipboardContentFromMonitorProcessing",
+            );
+            let can_include_history =
+                cached_format(&FMT_CAN_INCLUDE_HISTORY, "CanIncludeInClipboardHistory");
 
             unsafe {
-                for fmt_name in SENSITIVE_FORMAT_NAMES {
-                    let wide: Vec<u16> = OsStr::new(fmt_name).encode_wide().chain(Some(0)).collect();
-                    let fmt = RegisterClipboardFormatW(windows::core::PCWSTR(wide.as_ptr()));
-                    if fmt != 0 && IsClipboardFormatAvailable(fmt).is_ok() {
-                        return true;
+                if (viewer_ignore != 0 && IsClipboardFormatAvailable(viewer_ignore).is_ok())
+                    || (exclude_monitor != 0 && IsClipboardFormatAvailable(exclude_monitor).is_ok())
+                {
+                    return true;
+                }
+
+                // Microsoft Cloud Clipboard / modern password managers set
+                // `CanIncludeInClipboardHistory` with a DWORD value of 0 to suppress capture.
+                if can_include_history != 0
+                    && IsClipboardFormatAvailable(can_include_history).is_ok()
+                {
+                    for attempt in 0..3 {
+                        if let Ok(_clip_guard) = ClipboardGuard::open(None) {
+                            if let Ok(handle) = GetClipboardData(can_include_history) {
+                                if !handle.is_invalid() {
+                                    let hglobal = HGLOBAL(handle.0);
+                                    let ptr = GlobalLock(hglobal);
+                                    if !ptr.is_null() {
+                                        let size = GlobalSize(hglobal);
+                                        let excluded = if size >= 4 {
+                                            let bytes = std::slice::from_raw_parts(ptr as *const u8, 4);
+                                            u32::from_le_bytes([
+                                                bytes[0], bytes[1], bytes[2], bytes[3],
+                                            ]) == 0
+                                        } else {
+                                            false
+                                        };
+                                        let _ = GlobalUnlock(hglobal);
+                                        return excluded;
+                                    }
+                                }
+                            }
+                            return false;
+                        }
+                        if attempt < 2 {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
                     }
                 }
             }

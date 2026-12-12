@@ -4,8 +4,9 @@ import { Check, Palette, X } from 'lucide-react';
 import { saveQuickNote } from '../services/quickNoteService';
 import { QUICK_INPUT_SOURCE } from '../utils/sourceConstants';
 import useAppStore from '../store/useAppStore';
+import { QUICK_NOTE_DRAFT_STORAGE_KEY } from '../constants/storageKeys';
 
-const DRAFT_KEY = 'qollect-quick-input-draft-v1';
+const DRAFT_KEY = QUICK_NOTE_DRAFT_STORAGE_KEY;
 const NOTE_COLOR_KEY = 'qollect-quick-note-color-v1';
 const GLASS_STORAGE_KEY = 'qollect-glass-opacity';
 const GLASS_DEFAULT = 1.0;
@@ -75,6 +76,7 @@ function QuickNoteOverlay({
   onSaved,
 }) {
   const { t } = useTranslation();
+  const hasPassword = useAppStore((s) => s.hasPassword);
   const textareaRef = useRef(null);
   const colorPanelRef = useRef(null);
   const [content, setContent] = useState('');
@@ -99,8 +101,12 @@ function QuickNoteOverlay({
     if (!isOpen) return;
     let draft = '';
     try {
-      const rawDraft = localStorage.getItem(DRAFT_KEY);
-      draft = typeof rawDraft === 'string' ? rawDraft : '';
+      if (hasPassword) {
+        localStorage.removeItem(DRAFT_KEY);
+      } else {
+        const rawDraft = localStorage.getItem(DRAFT_KEY);
+        draft = typeof rawDraft === 'string' ? rawDraft : '';
+      }
       setContent(draft);
     } catch {
       setContent('');
@@ -110,7 +116,7 @@ function QuickNoteOverlay({
       textareaRef.current?.setSelectionRange(draft.length, draft.length);
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [isOpen]);
+  }, [hasPassword, isOpen]);
 
   useEffect(() => {
     if (isOpen) return;
@@ -122,7 +128,7 @@ function QuickNoteOverlay({
     if (!isOpen) return;
     const trimmed = content.trim();
     try {
-      if (trimmed) {
+      if (trimmed && !hasPassword) {
         localStorage.setItem(DRAFT_KEY, content);
       } else {
         localStorage.removeItem(DRAFT_KEY);
@@ -130,7 +136,7 @@ function QuickNoteOverlay({
     } catch {
       // Ignore storage failures.
     }
-  }, [content, isOpen]);
+  }, [content, hasPassword, isOpen]);
 
   useEffect(() => {
     try {

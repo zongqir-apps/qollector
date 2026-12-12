@@ -28,14 +28,21 @@ fn encode_storage_error(message: String) -> sqlx::Error {
     )))
 }
 
-fn decode_config_value(value: &str, sensitive: bool) -> Result<String, sqlx::Error> {
+fn decode_config_value_with_status(
+    value: &str,
+    sensitive: bool,
+) -> Result<(String, bool), sqlx::Error> {
     if !sensitive {
-        return Ok(value.to_string());
+        return Ok((value.to_string(), false));
     }
     match unseal_json(value).map_err(decode_storage_error)? {
-        Some(plain) => Ok(plain),
-        None => Ok(value.to_string()),
+        Some(plain) => Ok((plain, false)),
+        None => Ok((value.to_string(), true)),
     }
+}
+
+fn decode_config_value(value: &str, sensitive: bool) -> Result<String, sqlx::Error> {
+    decode_config_value_with_status(value, sensitive).map(|(plain, _)| plain)
 }
 
 fn encode_config_value<T: Serialize>(config: &T, sensitive: bool) -> Result<String, sqlx::Error> {
@@ -98,17 +105,19 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, true)?;
-            // 使用迁移逻辑加载配置
+            let (decoded_value, was_plaintext) = decode_config_value_with_status(&value, true)?;
+            // Try current schema first so randomized HashMap key order never triggers
+            // spurious re-encryption writes on every pure read.
+            if let Ok(config) = serde_json::from_str::<AIConfig>(&decoded_value) {
+                if was_plaintext {
+                    let _ = self.save_ai_config(&config).await;
+                }
+                return Ok(Some(config));
+            }
             match AIConfig::from_legacy(&decoded_value) {
                 Ok(config) => {
-                    // 如果是从旧格式迁移的，保存新格式
-                    if let Ok(new_json) = serde_json::to_string(&config) {
-                        if new_json != decoded_value {
-                            println!("迁移 AI 配置到新格式");
-                            let _ = self.save_ai_config(&config).await;
-                        }
-                    }
+                    println!("迁移 AI 配置到新格式");
+                    let _ = self.save_ai_config(&config).await;
                     Ok(Some(config))
                 }
                 Err(e) => {
@@ -151,17 +160,17 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, true)?;
-            // 使用迁移逻辑加载配置
+            let (decoded_value, was_plaintext) = decode_config_value_with_status(&value, true)?;
+            if let Ok(config) = serde_json::from_str::<OcrConfig>(&decoded_value) {
+                if was_plaintext {
+                    let _ = self.save_ocr_config(&config).await;
+                }
+                return Ok(Some(config));
+            }
             match OcrConfig::from_legacy(&decoded_value) {
                 Ok(config) => {
-                    // 如果是从旧格式迁移的，保存新格式
-                    if let Ok(new_json) = serde_json::to_string(&config) {
-                        if new_json != decoded_value {
-                            println!("迁移 OCR 配置到新格式");
-                            let _ = self.save_ocr_config(&config).await;
-                        }
-                    }
+                    println!("迁移 OCR 配置到新格式");
+                    let _ = self.save_ocr_config(&config).await;
                     Ok(Some(config))
                 }
                 Err(e) => {
@@ -204,9 +213,12 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, true)?;
+            let (decoded_value, was_plaintext) = decode_config_value_with_status(&value, true)?;
             let config: McpConfig = serde_json::from_str(&decoded_value)
                 .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            if was_plaintext {
+                let _ = self.save_mcp_config(&config).await;
+            }
             Ok(Some(config))
         } else {
             Ok(None)
@@ -281,10 +293,13 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, true)?;
+            let (decoded_value, was_plaintext) = decode_config_value_with_status(&value, true)?;
             let mut config: CollectorConfig = serde_json::from_str(&decoded_value)
                 .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
             config.validate();
+            if was_plaintext {
+                let _ = self.save_collector_config(&config).await;
+            }
             Ok(Some(config))
         } else {
             Ok(None)
@@ -321,9 +336,12 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, true)?;
+            let (decoded_value, was_plaintext) = decode_config_value_with_status(&value, true)?;
             let config: ShareConfig = serde_json::from_str(&decoded_value)
                 .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            if was_plaintext {
+                let _ = self.save_share_config(&config).await;
+            }
             Ok(Some(config))
         } else {
             Ok(None)
@@ -360,12 +378,45 @@ impl ConfigRepository {
                 .await?;
 
         if let Some((value,)) = row {
-            let decoded_value = decode_config_value(&value, true)?;
+            let (decoded_value, was_plaintext) = decode_config_value_with_status(&value, true)?;
             let config: EmailRelayConfig = serde_json::from_str(&decoded_value)
                 .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            if was_plaintext {
+                let _ = self.save_email_relay_config(&config).await;
+            }
             Ok(Some(config))
         } else {
             Ok(None)
         }
+    }
+
+    /// Transactionally purge all stored sensitive integration configs (API keys, SMTP/share/
+    /// collector/MCP credentials) and custom workbenches, then checkpoint & VACUUM SQLite.
+    pub async fn clear_sensitive_configs_and_workbenches(&self) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM app_config WHERE key IN (
+                'ai_config',
+                'ocr_config',
+                'email_relay_config',
+                'share_config',
+                'collector_config',
+                'mcp_config'
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("DELETE FROM workbenches")
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("VACUUM").execute(&self.pool).await;
+        Ok(())
     }
 }
