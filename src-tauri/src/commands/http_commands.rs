@@ -41,8 +41,17 @@ pub async fn send_http_request(
         return Err("URL must start with http:// or https://".to_string());
     }
 
-    let method = Method::from_str(&request.method.trim().to_uppercase())
-        .map_err(|_| format!("Invalid HTTP method: {}", request.method))?;
+    let normalized_method = request.method.trim().to_uppercase();
+    let method = match normalized_method.as_str() {
+        "GET" => Method::GET,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        "HEAD" => Method::HEAD,
+        "OPTIONS" => Method::OPTIONS,
+        _ => return Err(format!("Invalid HTTP method: {}", request.method)),
+    };
 
     let timeout = Duration::from_millis(
         request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(100, 120_000),
@@ -75,7 +84,7 @@ pub async fn send_http_request(
     }
 
     let start_time = Instant::now();
-    let response = req_builder
+    let mut response = req_builder
         .send()
         .await
         .map_err(|e| format!("Request failed: {}", e))?;
@@ -93,19 +102,25 @@ pub async fn send_http_request(
         }
     }
 
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    let mut size_bytes = 0usize;
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| format!("Failed to read response body: {}", e))?;
+        .map_err(|e| format!("Failed to read response body: {}", e))?
+    {
+        size_bytes = size_bytes.saturating_add(chunk.len());
+        let remaining = MAX_RESPONSE_BYTES.saturating_sub(bytes.len());
+        if remaining > 0 {
+            let take = chunk.len().min(remaining);
+            bytes.extend_from_slice(&chunk[..take]);
+        }
+        if bytes.len() >= MAX_RESPONSE_BYTES {
+            break;
+        }
+    }
 
-    let size_bytes = bytes.len();
-    let body_slice = if size_bytes > MAX_RESPONSE_BYTES {
-        &bytes[..MAX_RESPONSE_BYTES]
-    } else {
-        &bytes[..]
-    };
-
-    let body_str = String::from_utf8_lossy(body_slice).to_string();
+    let body_str = String::from_utf8_lossy(&bytes).to_string();
     let is_json = serde_json::from_str::<serde_json::Value>(&body_str).is_ok();
 
     Ok(HttpResponsePayload {
