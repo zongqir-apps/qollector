@@ -251,6 +251,10 @@ fn prune_runtime_log(path: &Path, now: chrono::DateTime<chrono::Utc>) {
 
 fn append_log_entry(path: &Path, entry: &str) {
     let _guard = log_write_lock().lock();
+    write_and_prune_crash_entry(path, entry);
+}
+
+fn write_and_prune_crash_entry(path: &Path, entry: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -264,6 +268,26 @@ fn append_log_entry(path: &Path, entry: &str) {
         let _ = file.flush();
     }
     prune_crash_log(path);
+}
+
+/// Panic-safe crash log writer: avoids self-deadlock if a panic occurs while `LOG_WRITE_LOCK`
+/// is already held on the current or another thread.
+fn append_panic_log_entry(path: &Path, entry: &str) {
+    if let Some(_guard) = log_write_lock().try_lock_for(std::time::Duration::from_millis(200)) {
+        write_and_prune_crash_entry(path, entry);
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(entry.as_bytes());
+        let _ = file.flush();
+    }
 }
 
 fn append_runtime_line_to_path(
@@ -526,7 +550,7 @@ pub fn install_panic_hook() {
             backtrace
         );
 
-        append_log_entry(&log_path, &entry);
+        append_panic_log_entry(&log_path, &entry);
         default_hook(info);
     }));
 }

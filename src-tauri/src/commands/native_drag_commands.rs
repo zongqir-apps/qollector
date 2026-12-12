@@ -131,9 +131,6 @@ fn cleanup_expired_drag_text_files(temp_dir: &std::path::Path) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
         let metadata = match entry.metadata() {
             Ok(metadata) => metadata,
             Err(_) => continue,
@@ -200,9 +197,14 @@ pub async fn start_native_file_drag(
         operation,
     };
 
-    backend
-        .start_file_drag(app, window, request)
-        .map_err(|e| e.to_string())
+    let backend_arc = Arc::clone(backend.inner());
+    tokio::task::spawn_blocking(move || {
+        backend_arc
+            .start_file_drag(app, window, request)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("drag task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -219,15 +221,19 @@ pub async fn start_native_text_drag(
         return Err("text content is empty".to_string());
     }
 
-    let temp_path =
-        create_temp_drag_text_file(&content, language.as_deref(), filename_stem.as_deref())?;
     let operation = parse_operation(operation)?;
-    let request = DragOutRequest {
-        paths: vec![temp_path],
-        operation,
-    };
-
-    backend
-        .start_file_drag(app, window, request)
-        .map_err(|e| e.to_string())
+    let backend_arc = Arc::clone(backend.inner());
+    tokio::task::spawn_blocking(move || {
+        let temp_path =
+            create_temp_drag_text_file(&content, language.as_deref(), filename_stem.as_deref())?;
+        let request = DragOutRequest {
+            paths: vec![temp_path],
+            operation,
+        };
+        backend_arc
+            .start_file_drag(app, window, request)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("drag task failed: {e}"))?
 }

@@ -28,21 +28,72 @@ fn to_wide(s: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 #[cfg(target_os = "windows")]
+const DRAG_LINK_TTL_SECONDS: u64 = 24 * 60 * 60;
+
+#[cfg(target_os = "windows")]
+fn cleanup_expired_link_files(temp_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(elapsed) = modified.elapsed() else {
+            continue;
+        };
+        if elapsed.as_secs() > DRAG_LINK_TTL_SECONDS {
+            if meta.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn create_shortcut(
     target: &std::path::Path,
     lnk_path: &std::path::Path,
 ) -> Result<(), DragOutError> {
     use windows::core::{Interface, GUID, PCWSTR};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::IShellLinkW;
 
     const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_C000_000000000046);
 
+    struct ComInitGuard {
+        should_uninit: bool,
+    }
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
     let target_wide = to_wide(target.as_os_str());
     let lnk_wide = to_wide(lnk_path.as_os_str());
 
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = if hr.is_ok() {
+            true
+        } else if hr == RPC_E_CHANGED_MODE {
+            false
+        } else {
+            return Err(DragOutError::Native(format!("CoInitializeEx failed: {hr:?}")));
+        };
+        let _com_guard = ComInitGuard { should_uninit };
 
         let shell_link: IShellLinkW =
             CoCreateInstance(&CLSID_SHELL_LINK, None, CLSCTX_INPROC_SERVER)
@@ -68,12 +119,17 @@ fn create_link_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, DragOutError> {
     let temp_dir = std::env::temp_dir().join("qollect_drag_links");
     std::fs::create_dir_all(&temp_dir)
         .map_err(|e| DragOutError::Native(format!("create temp dir: {e}")))?;
+    cleanup_expired_link_files(&temp_dir);
+
+    let session_dir = temp_dir.join(format!("links_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&session_dir)
+        .map_err(|e| DragOutError::Native(format!("create link session dir: {e}")))?;
 
     let mut lnk_paths = Vec::with_capacity(paths.len());
     for path in paths {
         let stem = path.file_name().unwrap_or_default().to_string_lossy();
         let lnk_name = format!("{}.lnk", stem);
-        let lnk_path = temp_dir.join(&lnk_name);
+        let lnk_path = session_dir.join(&lnk_name);
         create_shortcut(path, &lnk_path)?;
         lnk_paths.push(lnk_path);
     }

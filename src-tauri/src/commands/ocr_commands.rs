@@ -88,34 +88,23 @@ pub async fn update_ocr_config(
     println!("  language: {}", config.language);
     println!("  auto_ocr: {}", config.auto_ocr);
 
-    let service_opt = {
-        let mut service_guard = state.service.lock();
-        service_guard.take()
-    };
+    // Construct and validate the new OCR service BEFORE mutating active state so an invalid
+    // configuration never wipes out the currently working OCR service.
+    let new_service = OcrService::new(config.clone())
+        .map_err(|e| format!("Failed to update OCR config: {}", e))?;
 
-    if let Some(mut service) = service_opt {
-        service
-            .update_config(config.clone())
-            .map_err(|e| format!("Failed to update OCR config: {}", e))?;
-        *state.service.lock() = Some(service.clone());
+    // Persist before swapping active state or revert cleanly on DB error.
+    state
+        .config_repo
+        .save_ocr_config(&config)
+        .await
+        .map_err(|e| format!("保存配置失败: {}", e))?;
 
-        // 同步更新 ClipboardManager 中的配置
-        manager.update_ocr_service(Some(service));
+    *state.service.lock() = Some(new_service.clone());
+    manager.update_ocr_service(Some(new_service));
 
-        // 持久化到数据库
-        state
-            .config_repo
-            .save_ocr_config(&config)
-            .await
-            .map_err(|e| format!("保存配置失败: {}", e))?;
-
-        println!("OCR 配置更新成功");
-        Ok("OCR config updated".to_string())
-    } else {
-        // 如果服务不存在，创建新服务
-        println!("OCR 服务不存在，创建新服务");
-        init_ocr_service(config, state, manager).await
-    }
+    println!("OCR 配置更新成功");
+    Ok("OCR config updated".to_string())
 }
 
 #[tauri::command]

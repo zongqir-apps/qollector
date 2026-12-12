@@ -202,6 +202,7 @@ impl ClipboardRepository {
                 COALESCE(SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0)
             FROM clipboard_items
+            WHERE is_deleted = 0
             "#,
         )
         .fetch_one(&self.pool)
@@ -1533,12 +1534,25 @@ impl ClipboardRepository {
                 .await?
                 .flatten();
 
-        sqlx::query("UPDATE clipboard_items SET is_deleted = 1 WHERE id = ?")
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
 
-        self.delete_fts(id).await;
         let affected_user_tags = parse_user_tags(existing_tags.as_deref());
         self.sync_user_tag_index_for_tags(&affected_user_tags)
             .await?;

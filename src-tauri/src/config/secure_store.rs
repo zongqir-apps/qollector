@@ -1,16 +1,22 @@
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use uuid::Uuid;
 
 const KEY_FILE_NAME: &str = "config.master.key";
 const ENVELOPE_MARKER: &str = "qollect-sealed-v1";
 
 static AUTHORITATIVE_APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static MASTER_KEY_STATE: OnceLock<Mutex<Option<(PathBuf, [u8; 32])>>> = OnceLock::new();
+
+fn master_key_state() -> &'static Mutex<Option<(PathBuf, [u8; 32])>> {
+    MASTER_KEY_STATE.get_or_init(|| Mutex::new(None))
+}
 
 /// Initialize secure store with authoritative app data directory from Tauri setup.
 pub fn init_secure_store(app_dir: &Path) {
@@ -54,14 +60,49 @@ fn master_key_path() -> PathBuf {
 }
 
 fn generate_master_key() -> [u8; 32] {
+    let key = Aes256Gcm::generate_key(OsRng);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&key);
+    out
+}
+
+fn read_master_key_file(key_path: &Path) -> Result<[u8; 32], String> {
+    let encoded = fs::read_to_string(key_path).map_err(|e| format!("读取密钥失败: {}", e))?;
+    let decoded = STANDARD
+        .decode(encoded.trim())
+        .map_err(|e| format!("解析密钥失败: {}", e))?;
+    if decoded.len() != 32 {
+        return Err("密钥长度无效".to_string());
+    }
     let mut key = [0u8; 32];
-    key[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-    key[16..].copy_from_slice(Uuid::new_v4().as_bytes());
-    key
+    key.copy_from_slice(&decoded);
+    Ok(key)
+}
+
+fn write_key_file_atomically(key_path: &Path, encoded: &str) -> Result<(), std::io::Error> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(key_path)?;
+    file.write_all(encoded.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn load_or_create_master_key() -> Result<[u8; 32], String> {
     let key_path = master_key_path();
+    let mut cache_guard = master_key_state().lock();
+
+    if let Some((ref cached_path, cached_key)) = *cache_guard {
+        if cached_path == &key_path {
+            return Ok(cached_key);
+        }
+    }
+
     if let Some(parent) = key_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建密钥目录失败: {}", e))?;
     }
@@ -71,60 +112,58 @@ fn load_or_create_master_key() -> Result<[u8; 32], String> {
         let legacy_key_path = legacy_app_data_dir().join(KEY_FILE_NAME);
         if legacy_key_path.exists() && legacy_key_path != key_path {
             if let Ok(content) = fs::read_to_string(&legacy_key_path) {
-                if let Err(e) = fs::write(&key_path, &content) {
-                    eprintln!("[SecureStore] Failed to migrate master key: {}", e);
-                } else {
-                    println!(
-                        "[SecureStore] Migrated master key from legacy path {:?} to {:?}",
-                        legacy_key_path, key_path
-                    );
+                match write_key_file_atomically(&key_path, content.trim()) {
+                    Ok(()) => {
+                        println!(
+                            "[SecureStore] Migrated master key from legacy path {:?} to {:?}",
+                            legacy_key_path, key_path
+                        );
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => {
+                        eprintln!("[SecureStore] Failed to migrate master key: {}", e);
+                    }
                 }
             }
         }
     }
 
     if key_path.exists() {
-        let encoded = fs::read_to_string(&key_path).map_err(|e| format!("读取密钥失败: {}", e))?;
-        let decoded = STANDARD
-            .decode(encoded.trim())
-            .map_err(|e| format!("解析密钥失败: {}", e))?;
-        if decoded.len() != 32 {
-            return Err("密钥长度无效".to_string());
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&decoded);
+        let key = read_master_key_file(&key_path)?;
+        *cache_guard = Some((key_path, key));
         return Ok(key);
     }
 
     let key = generate_master_key();
     let encoded = STANDARD.encode(key);
-    fs::write(&key_path, encoded).map_err(|e| format!("写入密钥失败: {}", e))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+    match write_key_file_atomically(&key_path, &encoded) {
+        Ok(()) => {
+            *cache_guard = Some((key_path, key));
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Another instance created the file first; read and cache the winning key.
+            let existing = read_master_key_file(&key_path)?;
+            *cache_guard = Some((key_path, existing));
+            Ok(existing)
+        }
+        Err(e) => Err(format!("写入密钥失败: {}", e)),
     }
-
-    Ok(key)
 }
 
 pub fn seal_json(plain_json: &str) -> Result<String, String> {
     let key = load_or_create_master_key()?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("初始化加密器失败: {}", e))?;
 
-    let uuid = Uuid::new_v4();
-    let mut nonce_bytes = [0u8; 12];
-    nonce_bytes.copy_from_slice(&uuid.as_bytes()[..12]);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
 
     let ciphertext = cipher
-        .encrypt(nonce, plain_json.as_bytes())
+        .encrypt(&nonce, plain_json.as_bytes())
         .map_err(|e| format!("加密失败: {}", e))?;
 
     let envelope = SealedEnvelope {
         marker: ENVELOPE_MARKER.to_string(),
-        nonce: STANDARD.encode(nonce_bytes),
+        nonce: STANDARD.encode(nonce.as_slice()),
         ciphertext: STANDARD.encode(ciphertext),
     };
 
@@ -163,4 +202,37 @@ pub fn unseal_json(stored: &str) -> Result<Option<String>, String> {
     String::from_utf8(plaintext)
         .map(Some)
         .map_err(|e| format!("解密结果不是有效 UTF-8: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_key_creation_and_round_trip_encryption_work_reliably() {
+        let dir = std::env::temp_dir().join(format!("qollect_sec_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join(KEY_FILE_NAME);
+        let key = generate_master_key();
+        let encoded = STANDARD.encode(key);
+
+        write_key_file_atomically(&key_path, &encoded).unwrap();
+        // Second exclusive create must fail with AlreadyExists rather than overwriting key.
+        let dup_err = write_key_file_atomically(&key_path, &encoded).unwrap_err();
+        assert_eq!(dup_err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(read_master_key_file(&key_path).unwrap(), key);
+
+        // Verify unique CSPRNG nonces produce distinct ciphertexts for identical plaintext.
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let n1 = Aes256Gcm::generate_nonce(&mut OsRng);
+        let n2 = Aes256Gcm::generate_nonce(&mut OsRng);
+        assert_ne!(n1.as_slice(), n2.as_slice());
+        let c1 = cipher.encrypt(&n1, b"secret-payload".as_ref()).unwrap();
+        let c2 = cipher.encrypt(&n2, b"secret-payload".as_ref()).unwrap();
+        assert_ne!(c1, c2);
+        assert_eq!(cipher.decrypt(&n1, c1.as_ref()).unwrap(), b"secret-payload");
+        assert_eq!(unseal_json(r#"{"plain":true}"#).unwrap(), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

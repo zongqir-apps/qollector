@@ -525,6 +525,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
       setImportNeedPassword(false);
       setImportPassword('');
       setImportFilePath(null);
+      await useAppStore.getState().loadItems();
       if (onConfigChange) onConfigChange();
     } catch (error) {
       if (typeof error === 'string' && error.startsWith('ENCRYPTED:')) {
@@ -552,6 +553,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     setClearDataResult(null);
     try {
       await invoke('clear_all_data');
+      useAppStore.getState().resetRuntimeStateAfterDataReset();
       setClearDataResult({ success: true, message: t('export.clearSuccess') });
       setClearDataConfirm(false);
       // Notify parent to refresh

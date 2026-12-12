@@ -65,7 +65,14 @@ impl ClipboardManager {
         app_handle: AppHandle,
     ) -> Self {
         let image_dir = app_dir.join("images");
-        std::fs::create_dir_all(&image_dir).expect("Failed to create images directory");
+        if let Err(err) = std::fs::create_dir_all(&image_dir) {
+            eprintln!("[ClipboardManager] Failed to create images directory: {}", err);
+            crate::crash_log::log_runtime(
+                "ERROR",
+                "clipboard",
+                &format!("failed to create images directory: {}", err),
+            );
+        }
 
         Self {
             platform,
@@ -2093,25 +2100,9 @@ impl ClipboardManager {
         }))
     }
 
-    /// Clear all clipboard data.
-    pub async fn clear_all_items(&self) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
-        // Fetch all image items and delete their files before clearing DB
-        let image_items: Vec<ClipboardItem> = sqlx::query_as::<_, ClipboardItem>(
-            "SELECT * FROM clipboard_items WHERE type = 'image'",
-        )
-        .fetch_all(repo.pool())
-        .await
-        .unwrap_or_default();
-        for item in &image_items {
-            Self::cleanup_image_files(&self.image_dir, &item.type_, item.image_paths.as_deref());
-        }
-        sqlx::query("DELETE FROM clipboard_items")
-            .execute(repo.pool())
-            .await?;
-        let _ = repo.clear_user_tag_index().await;
-        let _ = repo.delete_all_raw_formats().await;
-        Ok(())
+    /// Clear all clipboard data (delegates to unified transactional `clear_all_data`).
+    pub async fn clear_all_items(&self) -> Result<(), String> {
+        self.clear_all_data().await
     }
 
     /// Get all non-deleted items (for export).
@@ -2525,43 +2516,86 @@ impl ClipboardManager {
         repo.insert_raw_formats(item_id, formats).await
     }
 
-    /// Clear all clipboard data (items and images).
+    /// Clear all clipboard data (all history/FTS/tags/raw formats/collector/sync tables,
+    /// SQLite freelist/WAL pages via VACUUM, saved images, and pre-migration `.bak` snapshots).
     pub async fn clear_all_data(&self) -> Result<(), String> {
         let repo = self.repository.lock().await;
+        let pool = repo.pool().clone();
 
-        // Delete all items from database
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| format!("Failed to start clear transaction: {}", e))?;
+
         sqlx::query("DELETE FROM clipboard_items")
-            .execute(repo.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to delete items: {}", e))?;
-        let _ = repo
-            .clear_user_tag_index()
+
+        sqlx::query("DELETE FROM clipboard_fts")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to delete FTS index: {}", e))?;
+
+        sqlx::query("DELETE FROM user_tag_index")
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to clear user tags: {}", e))?;
 
-        // Delete all raw formats
         sqlx::query("DELETE FROM clipboard_raw_formats")
-            .execute(repo.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to delete raw formats: {}", e))?;
 
+        sqlx::query("DELETE FROM collector_uploads")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to delete collector uploads: {}", e))?;
+
         sqlx::query("DELETE FROM sync_latest_slot")
-            .execute(repo.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to delete sync latest slot: {}", e))?;
 
         sqlx::query("DELETE FROM sync_paired_devices")
-            .execute(repo.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to delete paired sync devices: {}", e))?;
 
-        // Delete all image files
-        if self.image_dir.exists() {
-            std::fs::remove_dir_all(&self.image_dir)
-                .map_err(|e| format!("Failed to delete images: {}", e))?;
-            std::fs::create_dir_all(&self.image_dir)
-                .map_err(|e| format!("Failed to recreate image directory: {}", e))?;
-        }
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit clear transaction: {}", e))?;
+
+        // Reclaim freed pages & truncate WAL so cleared plaintext cannot linger in SQLite files.
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query("VACUUM").execute(&pool).await;
+        drop(repo);
+
+        // Delete all saved image files and pre-migration DB backups off the async worker.
+        let image_dir = self.image_dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if image_dir.exists() {
+                std::fs::remove_dir_all(&image_dir)
+                    .map_err(|e| format!("Failed to delete images: {}", e))?;
+                std::fs::create_dir_all(&image_dir)
+                    .map_err(|e| format!("Failed to recreate image directory: {}", e))?;
+            }
+            if let Some(app_dir) = image_dir.parent() {
+                if let Ok(entries) = std::fs::read_dir(app_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name.starts_with("qollect.db.pre-v") && name.ends_with(".bak") {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Failed to run file cleanup task: {}", e))??;
 
         Ok(())
     }
