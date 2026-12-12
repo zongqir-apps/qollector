@@ -1,7 +1,8 @@
 pub mod ai;
+pub mod app_bootstrap;
 pub mod chat_context_capture;
-pub mod commands;
 pub mod collector;
+pub mod commands;
 pub mod config;
 pub mod copy_on_select;
 pub mod core;
@@ -18,6 +19,8 @@ pub mod shortcuts;
 pub mod startup_metrics;
 pub mod tray;
 pub mod window_lifecycle;
+
+pub use app_bootstrap::run;
 
 #[cfg(test)]
 mod tests;
