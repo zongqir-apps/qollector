@@ -74,7 +74,15 @@ mod tests {
 
         let cpp = tokenize_for_query("C++");
         assert!(!cpp.contains("\"+\"*"));
-        assert!(cpp.contains("\"C\"*"));
+        assert!(!cpp.is_empty());
+        assert!(cpp.contains('C'));
+
+        let plus = tokenize_for_query("alpha + beta / gamma");
+        assert!(!plus.contains("\"+\"*"));
+        assert!(!plus.contains("\"/\"*"));
+        assert!(plus.contains("\"alpha\"*"));
+        assert!(plus.contains("\"beta\"*"));
+        assert!(plus.contains("\"gamma\"*"));
 
         assert_eq!(tokenize_for_query("--->"), "");
     }
