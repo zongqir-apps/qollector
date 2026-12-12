@@ -151,7 +151,7 @@ fn load_tray_icon(app: &AppHandle, is_paused: bool) -> Image<'static> {
     } else {
         include_bytes!("../icons/32x32.png").as_slice()
     };
-    Image::from_bytes(fallback).unwrap()
+    Image::from_bytes(fallback).unwrap_or_else(|_| Image::new_owned(vec![0, 0, 0, 0], 1, 1))
 }
 
 /// Build a tray menu for the given language and pause state.
@@ -162,6 +162,7 @@ fn build_tray_menu(
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let show_hide = MenuItemBuilder::with_id("toggle", t("toggle", lang)).build(app)?;
     let settings = MenuItemBuilder::with_id("settings", t("settings", lang)).build(app)?;
+    #[cfg(all(debug_assertions, feature = "devtools"))]
     let devtools = MenuItemBuilder::with_id("devtools", t("devtools", lang)).build(app)?;
     let pause_text = if is_paused {
         t("resume", lang)
@@ -171,11 +172,14 @@ fn build_tray_menu(
     let pause = MenuItemBuilder::with_id("pause", pause_text).build(app)?;
     let quit = MenuItemBuilder::with_id("quit", t("quit", lang)).build(app)?;
 
-    MenuBuilder::new(app)
+    let builder = MenuBuilder::new(app)
         .item(&show_hide)
         .separator()
-        .item(&settings)
-        .item(&devtools)
+        .item(&settings);
+    #[cfg(all(debug_assertions, feature = "devtools"))]
+    let builder = builder.item(&devtools);
+
+    builder
         .item(&pause)
         .separator()
         .item(&quit)
@@ -242,6 +246,7 @@ pub fn setup_tray(
                         let _ = app_handle.emit("open-settings", ());
                     });
                 }
+                #[cfg(all(debug_assertions, feature = "devtools"))]
                 "devtools" => {
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -249,7 +254,6 @@ pub fn setup_tray(
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
-                            #[cfg(feature = "devtools")]
                             window.open_devtools();
                         }
                     });

@@ -17,12 +17,14 @@ fn shortcut_fields_changed(next: &GeneralConfig, previous: &GeneralConfig) -> bo
 
 #[tauri::command]
 pub async fn get_general_config(ai_state: State<'_, AIState>) -> Result<GeneralConfig, String> {
-    let config = ai_state
+    let mut config = ai_state
         .config_repo
         .load_general_config()
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
+    // Never expose the lock password hash to the frontend WebView.
+    config.lock_password_hash = None;
     Ok(config)
 }
 
@@ -41,6 +43,9 @@ pub async fn update_general_config(
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
+    // Always preserve authoritative lock password hash on general config saves;
+    // password mutations must go exclusively through `set_lock_password` / `reset_all_data`.
+    config.lock_password_hash = previous_config.lock_password_hash.clone();
     let shortcuts_changed = shortcut_fields_changed(&config, &previous_config);
 
     if shortcuts_changed {
@@ -671,13 +676,13 @@ pub fn get_runtime_diagnostics() -> Result<RuntimeDiagnosticsSnapshot, String> {
 
 #[tauri::command]
 pub fn open_devtools(_window: tauri::WebviewWindow) {
-    #[cfg(feature = "devtools")]
+    #[cfg(all(debug_assertions, feature = "devtools"))]
     _window.open_devtools();
 }
 
 #[tauri::command]
 pub fn toggle_devtools(_window: tauri::WebviewWindow) {
-    #[cfg(feature = "devtools")]
+    #[cfg(all(debug_assertions, feature = "devtools"))]
     if _window.is_devtools_open() {
         _window.close_devtools();
     } else {

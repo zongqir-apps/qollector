@@ -1,4 +1,5 @@
 use crate::commands::ai_commands::AIState;
+use crate::core::app_lock::AppLockState;
 use crate::core::clipboard_manager::ClipboardManager;
 use std::sync::Arc;
 use tauri::State;
@@ -63,9 +64,9 @@ pub async fn has_lock_password(ai_state: State<'_, AIState>) -> Result<bool, Str
 }
 
 #[tauri::command]
-pub async fn verify_lock_password(
+pub async fn lock_app(
     ai_state: State<'_, AIState>,
-    password: String,
+    lock_state: State<'_, Arc<AppLockState>>,
 ) -> Result<bool, String> {
     let config = ai_state
         .config_repo
@@ -73,18 +74,53 @@ pub async fn verify_lock_password(
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
+    if config.lock_password_hash.is_some() {
+        lock_state.lock();
+        Ok(true)
+    } else {
+        lock_state.unlock();
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn verify_lock_password(
+    ai_state: State<'_, AIState>,
+    lock_state: State<'_, Arc<AppLockState>>,
+    password: String,
+) -> Result<bool, String> {
+    lock_state.check_rate_limit()?;
+    let config = ai_state
+        .config_repo
+        .load_general_config()
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     match config.lock_password_hash {
-        Some(hash) => Ok(verify_password_hash(&hash, &password)),
-        None => Ok(true),
+        Some(hash) => {
+            if verify_password_hash(&hash, &password) {
+                lock_state.record_success();
+                Ok(true)
+            } else {
+                lock_state.record_failure();
+                Ok(false)
+            }
+        }
+        None => {
+            lock_state.record_success();
+            Ok(true)
+        }
     }
 }
 
 #[tauri::command]
 pub async fn set_lock_password(
     ai_state: State<'_, AIState>,
+    lock_state: State<'_, Arc<AppLockState>>,
     old_password: String,
     new_password: String,
 ) -> Result<(), String> {
+    lock_state.ensure_unlocked()?;
     let mut config = ai_state
         .config_repo
         .load_general_config()
@@ -111,6 +147,9 @@ pub async fn set_lock_password(
         .save_general_config(&config)
         .await
         .map_err(|e| e.to_string())?;
+    if config.lock_password_hash.is_none() {
+        lock_state.unlock();
+    }
     Ok(())
 }
 
@@ -118,8 +157,12 @@ pub async fn set_lock_password(
 pub async fn reset_all_data(
     ai_state: State<'_, AIState>,
     manager: State<'_, Arc<ClipboardManager>>,
+    lock_state: State<'_, Arc<AppLockState>>,
 ) -> Result<(), String> {
-    // 清除密码
+    // Wipe all clipboard data & image artifacts FIRST; never unlock or clear password
+    // if wiping data fails, otherwise a failed wipe could bypass the lock screen.
+    manager.clear_all_data().await?;
+
     let mut config = ai_state
         .config_repo
         .load_general_config()
@@ -133,8 +176,6 @@ pub async fn reset_all_data(
         .await
         .map_err(|e| e.to_string())?;
 
-    // 清空剪贴板数据
-    manager.clear_all_items().await.map_err(|e| e.to_string())?;
-
+    lock_state.unlock();
     Ok(())
 }

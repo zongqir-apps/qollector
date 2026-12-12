@@ -91,7 +91,7 @@ objc = "0.2"
 drag = "2.1.0"
 
 [features]
-default = ["custom-protocol", "devtools"]
+default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 devtools = ["tauri/devtools"]
 

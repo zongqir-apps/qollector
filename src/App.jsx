@@ -472,19 +472,26 @@ function App() {
       setShowSettings(true);
     });
 
+    const isAppLocked = () => {
+      const state = useAppStore.getState();
+      return !state.lockStatusLoaded || (state.isLocked && state.hasPassword);
+    };
+
     const handleWindowFocusOrVisible = () => {
+      if (isAppLocked()) return;
       loadItems();
     };
     window.addEventListener('focus', handleWindowFocusOrVisible);
 
     const handleVisibilityChange = () => {
-      if (!document.hidden) {
+      if (!document.hidden && !isAppLocked()) {
         loadItems();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const handleDevToolsShortcut = (event) => {
+      if (!import.meta.env.DEV) return;
       if (
         event.key === 'F12' ||
         ((event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === 'I' || event.key === 'i'))
@@ -495,7 +502,9 @@ function App() {
         });
       }
     };
-    window.addEventListener('keydown', handleDevToolsShortcut);
+    if (import.meta.env.DEV) {
+      window.addEventListener('keydown', handleDevToolsShortcut);
+    }
 
     console.log('[Perf:App] Init useEffect COMPLETE at', performance.now().toFixed(1), 'ms');
 

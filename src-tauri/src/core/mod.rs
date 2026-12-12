@@ -1,3 +1,4 @@
+pub mod app_lock;
 pub mod chunk_protocol;
 pub mod circuit_breaker;
 pub mod clipboard_manager;
