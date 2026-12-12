@@ -57,20 +57,36 @@ const createCodeLanguageBatchUpdater = (set) => {
 export const createDataLoadingActions = (set, get) => ({
   loadItems: async () => {
     const requestSeq = ++loadItemsRequestSeq;
+    const startRevision = get().itemsRevision;
     console.log('[Perf:Store] loadItems START at', performance.now().toFixed(1), 'ms');
     try {
       const pageSize = getItemsPageSize();
+      const memoryCap = getItemsMemoryCap();
+      // Preserve loaded pagination depth on window-focus refreshes instead of collapsing back to 1 page.
+      const currentLoadedCount = Array.isArray(get().items) ? get().items.length : 0;
+      const fetchLimit = Math.min(memoryCap, Math.max(pageSize, currentLoadedCount));
       console.log('[Perf:Store] Calling getRecentItemsLight at', performance.now().toFixed(1), 'ms');
       let result;
       try {
-        result = await getRecentItemsLight(pageSize);
+        result = await getRecentItemsLight(fetchLimit);
       } catch (lightError) {
         console.warn('[Perf:Store] getRecentItemsLight failed, falling back to getRecentItems:', lightError);
-        result = await getRecentItems(pageSize);
+        result = await getRecentItems(fetchLimit);
       }
       console.log('[Perf:Store] items returned', result.length, 'items at', performance.now().toFixed(1), 'ms');
       if (requestSeq !== loadItemsRequestSeq) {
         console.log('[Perf:Store] drop stale loadItems result before merge', { requestSeq, latest: loadItemsRequestSeq });
+        return;
+      }
+      // If a local mutation occurred while this fetch was in-flight, discard the pre-mutation
+      // snapshot and schedule a clean refresh so deletions/edits are never resurrected.
+      if (get().itemsRevision !== startRevision) {
+        console.log('[Perf:Store] itemsRevision changed during loadItems; re-fetching fresh snapshot');
+        setTimeout(() => {
+          if (requestSeq === loadItemsRequestSeq) {
+            void get().loadItems();
+          }
+        }, 0);
         return;
       }
 
@@ -81,7 +97,7 @@ export const createDataLoadingActions = (set, get) => ({
       set((state) => ({
         items: mergedItems,
         ...buildItemDerivations(mergedItems),
-        hasMore: result.length >= pageSize,
+        hasMore: result.length >= fetchLimit && mergedItems.length < memoryCap,
         historyLoadStopReason: null,
         itemsRevision: state.itemsRevision + 1,
       }));
@@ -90,6 +106,7 @@ export const createDataLoadingActions = (set, get) => ({
       logItemsMemoryProbe('loadItems', mergedItems, {
         fetched: result.length,
         pageSize,
+        fetchLimit,
       });
 
       console.log('[Perf:Store] Calling detectAndUpdateCodeLanguage at', performance.now().toFixed(1), 'ms');

@@ -248,8 +248,10 @@ export const createItemActions = (set, get) => ({
     if (!item.image_paths) return '';
     set({ ocrProcessing: item.id });
     try {
+      if (!item?.image_paths) return null;
       const paths = JSON.parse(item.image_paths);
-      const imagePath = paths.raw || paths.original;
+      const imagePath = paths?.raw || paths?.original;
+      if (!imagePath) return null;
       const text = await invoke('recognize_and_update', { itemId: item.id, imagePath });
       const currentPreview = get().previewItem;
       if (currentPreview?.id === item.id) {
@@ -357,14 +359,19 @@ export const createItemActions = (set, get) => ({
       await deleteItemSvc(item.id);
       set((state) => {
         const nextItems = state.items.filter((candidate) => candidate.id !== item.id);
+        const deletedActivePreview = state.previewItem?.id === item.id;
+        const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => id !== item.id);
+        const nextCompareItems = (state.compareItemIds || []).filter((id) => id !== item.id);
+        const compareCleared = state.panelMode === 'compare' && nextCompareItems.length < 2;
         return {
           items: nextItems,
           ...buildItemDerivations(nextItems),
-          panelMode: 'workbench',
-          previewItem: null,
-          previewReturnMode: 'workbench',
-          compareCandidateIds: [],
-          compareItemIds: [],
+          selectedItemIds: (state.selectedItemIds || []).filter((id) => id !== item.id),
+          panelMode: (deletedActivePreview || compareCleared) ? 'idle' : state.panelMode,
+          previewItem: deletedActivePreview ? null : state.previewItem,
+          previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,
+          compareCandidateIds: nextCompareCandidates,
+          compareItemIds: compareCleared ? [] : nextCompareItems,
           itemsRevision: state.itemsRevision + 1,
         };
       });
@@ -376,11 +383,25 @@ export const createItemActions = (set, get) => ({
   updateItemContent: async (itemId, newContent) => {
     if (!itemId) return;
     const updatedAt = Math.floor(Date.now() / 1000);
-    const existing = get().itemsById?.get(itemId);
+    let existing = get().itemsById?.get(itemId);
+    if (!existing || existing.content_truncated) {
+      try {
+        const fetched = await invoke('get_item_by_id', { id: itemId });
+        if (fetched?.id) existing = fetched;
+      } catch (err) {
+        console.warn('[itemActions] updateItemContent hydrate failed:', err);
+      }
+    }
+    if (!existing) {
+      console.error('[itemActions] updateItemContent aborted: item not found', itemId);
+      return;
+    }
     const updatedItem = {
-      ...(existing || {}),
+      ...existing,
       id: itemId,
       content: newContent,
+      content_updated: true,
+      content_truncated: false,
       updated_at: updatedAt,
     };
     try {
@@ -388,16 +409,29 @@ export const createItemActions = (set, get) => ({
       set((state) => {
         const nextItems = state.items.map((candidate) =>
           candidate.id === itemId
-            ? { ...candidate, content: newContent, updated_at: updatedAt }
+            ? {
+              ...candidate,
+              content: newContent,
+              content_updated: true,
+              content_truncated: false,
+              updated_at: updatedAt,
+            }
             : candidate
         );
         const nextPreviewItem = state.previewItem?.id === itemId
-          ? { ...state.previewItem, content: newContent, updated_at: updatedAt }
+          ? {
+            ...state.previewItem,
+            content: newContent,
+            content_updated: true,
+            content_truncated: false,
+            updated_at: updatedAt,
+          }
           : state.previewItem;
         return {
           items: nextItems,
           ...buildItemDerivations(nextItems),
           previewItem: nextPreviewItem,
+          itemsRevision: state.itemsRevision + 1,
         };
       });
     } catch (error) {

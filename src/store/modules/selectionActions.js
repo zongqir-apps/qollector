@@ -144,27 +144,38 @@ export const createSelectionActions = (set, get) => ({
   },
 
   deleteSelectedItems: async () => {
-    const { selectedItemIds, items } = get();
-    if (selectedItemIds.length === 0) return;
+    const selectedIdsSnapshot = [...get().selectedItemIds];
+    if (selectedIdsSnapshot.length === 0) return;
+    const deletedIds = [];
     try {
-      for (const id of selectedItemIds) {
+      for (const id of selectedIdsSnapshot) {
         await deleteItemSvc(id);
+        deletedIds.push(id);
       }
-      const selectedIdSet = new Set(selectedItemIds);
-      const nextItems = items.filter((item) => !selectedIdSet.has(item.id));
-      set((state) => ({
-        items: nextItems,
-        ...buildItemDerivations(nextItems),
-        selectedItemIds: [],
-        panelMode: 'workbench',
-        previewItem: null,
-        previewReturnMode: 'workbench',
-        compareCandidateIds: [],
-        compareItemIds: [],
-        itemsRevision: state.itemsRevision + 1,
-      }));
     } catch (error) {
       console.error('batch delete failed:', error);
+    } finally {
+      if (deletedIds.length > 0) {
+        const deletedIdSet = new Set(deletedIds);
+        set((state) => {
+          const nextItems = state.items.filter((item) => !deletedIdSet.has(item.id));
+          const deletedActivePreview = state.previewItem && deletedIdSet.has(state.previewItem.id);
+          const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => !deletedIdSet.has(id));
+          const nextCompareItems = (state.compareItemIds || []).filter((id) => !deletedIdSet.has(id));
+          const compareCleared = state.panelMode === 'compare' && nextCompareItems.length < 2;
+          return {
+            items: nextItems,
+            ...buildItemDerivations(nextItems),
+            selectedItemIds: (state.selectedItemIds || []).filter((id) => !deletedIdSet.has(id)),
+            panelMode: (deletedActivePreview || compareCleared) ? 'idle' : state.panelMode,
+            previewItem: deletedActivePreview ? null : state.previewItem,
+            previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,
+            compareCandidateIds: nextCompareCandidates,
+            compareItemIds: compareCleared ? [] : nextCompareItems,
+            itemsRevision: state.itemsRevision + 1,
+          };
+        });
+      }
     }
   },
 

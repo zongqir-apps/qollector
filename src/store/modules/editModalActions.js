@@ -60,13 +60,24 @@ export const createEditModalActions = (set, get) => ({
           }
         }
       } else {
-        const nextContent = data.content ?? editingItem.content;
-        const contentUpdated = nextContent !== editingItem.content;
+        let baseItem = editingItem;
+        if (itemNeedsHydration(baseItem)) {
+          const hydrated = await hydrateItemIfNeeded(baseItem);
+          if (hydrated?.id === baseItem.id) {
+            baseItem = hydrated;
+          }
+        }
+        const canApplyContentEdit = data.contentEdited !== false && !baseItem.content_truncated;
+        const nextContent = canApplyContentEdit && data.content != null
+          ? data.content
+          : baseItem.content;
+        const contentUpdated = canApplyContentEdit && nextContent !== baseItem.content;
         const updatedAt = Math.floor(Date.now() / 1000);
         const updatedItem = {
-          ...editingItem,
+          ...baseItem,
           content: nextContent,
           content_updated: contentUpdated,
+          content_truncated: baseItem.content_truncated && !canApplyContentEdit,
           user_note: data.note,
           tags: JSON.stringify(data.tags),
           updated_at: updatedAt,
@@ -79,6 +90,7 @@ export const createEditModalActions = (set, get) => ({
                 ...candidate,
                 content: updatedItem.content,
                 content_updated: updatedItem.content_updated,
+                content_truncated: updatedItem.content_truncated,
                 user_note: updatedItem.user_note,
                 tags: updatedItem.tags,
                 updated_at: updatedAt,
@@ -92,7 +104,6 @@ export const createEditModalActions = (set, get) => ({
               ? {
                 ...state.previewItem,
                 ...updatedItem,
-                content_truncated: false,
               }
               : state.previewItem,
             itemsRevision: state.itemsRevision + 1,

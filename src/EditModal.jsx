@@ -43,6 +43,10 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const draggingRef = useRef(false);
   const offsetRef = useRef({ x: 0, y: 0 });
   const posInitialized = useRef(false);
+  const initializedKeyRef = useRef(null);
+  const contentDirtyRef = useRef(false);
+  const savedToastTimerRef = useRef(null);
+  const blurTimerRef = useRef(null);
 
   // 取消置顶时错位显示
   useEffect(() => {
@@ -80,29 +84,52 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     return () => {
       document.removeEventListener('mousemove', handleMove);
       document.removeEventListener('mouseup', handleUp);
+      document.body.style.userSelect = '';
     };
   }, []);
 
-  useEffect(() => {
-    if (mode === 'edit' && item) {
-      setContent(item.content || '');
-      setNote(item.user_note || '');
+  useEffect(() => () => {
+    if (savedToastTimerRef.current) clearTimeout(savedToastTimerRef.current);
+    if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+  }, []);
 
-      try {
-        const parsedTags = item.tags ? JSON.parse(item.tags) : [];
-        setTags(parsedTags);
-      } catch {
+  const itemId = item?.id ?? null;
+  const itemContent = item?.content ?? '';
+  const itemContentTruncated = Boolean(item?.content_truncated);
+  const itemNote = item?.user_note ?? '';
+  const itemTags = item?.tags ?? null;
+
+  useEffect(() => {
+    const nextKey = mode === 'edit' ? `edit:${itemId || ''}` : 'new';
+    if (initializedKeyRef.current !== nextKey) {
+      initializedKeyRef.current = nextKey;
+      contentDirtyRef.current = false;
+      if (mode === 'edit' && itemId) {
+        setContent(itemContent);
+        setNote(itemNote);
+        try {
+          const parsedTags = itemTags ? JSON.parse(itemTags) : [];
+          setTags(Array.isArray(parsedTags) ? parsedTags : []);
+        } catch {
+          setTags([]);
+        }
+      } else {
+        setContent('');
+        setNote('');
         setTags([]);
       }
-    } else {
-      setContent('');
-      setNote('');
-      setTags([]);
+      setNewTag('');
+      setIsTagInputFocused(false);
+      setActiveTagSuggestionIndex(-1);
+      return;
     }
-    setNewTag('');
-    setIsTagInputFocused(false);
-    setActiveTagSuggestionIndex(-1);
-  }, [item, mode]);
+
+    // When async hydration finishes for the SAME item, populate full content ONLY
+    // without clobbering user-typed notes, tags, or already-edited content.
+    if (mode === 'edit' && itemId && !itemContentTruncated && !contentDirtyRef.current) {
+      setContent(itemContent);
+    }
+  }, [mode, itemId, itemContent, itemContentTruncated, itemNote, itemTags]);
 
   useEffect(() => {
     if (mode !== 'edit') return undefined;
@@ -115,7 +142,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       }
     }, 60);
     return () => clearTimeout(timer);
-  }, [mode, initialFocus, item]);
+  }, [mode, initialFocus, itemId]);
 
   const rankedUserTags = useMemo(() => {
     const statsByTag = new Map();
@@ -123,7 +150,8 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       const rankTimestamp = Math.max(candidate.updated_at || 0, candidate.created_at || 0);
       let parsedTags = [];
       try {
-        parsedTags = candidate.tags ? JSON.parse(candidate.tags) : [];
+        const raw = candidate.tags ? JSON.parse(candidate.tags) : [];
+        parsedTags = Array.isArray(raw) ? raw : [];
       } catch {
         parsedTags = [];
       }
@@ -233,19 +261,24 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     if (savePending || saveContinuePending) return;
     setSavePending(true);
     try {
-      await Promise.resolve(onSave({ content, note, tags: buildTagsForSave() }));
+      await Promise.resolve(onSave({
+        content,
+        note,
+        tags: buildTagsForSave(),
+        contentEdited: mode === 'new' || contentDirtyRef.current,
+      }));
     } catch (error) {
       console.error('Save failed:', error);
     } finally {
       setSavePending(false);
     }
-  }, [buildTagsForSave, content, note, onSave, saveContinuePending, savePending]);
+  }, [buildTagsForSave, content, mode, note, onSave, saveContinuePending, savePending]);
 
   const handleSaveAndContinue = useCallback(async () => {
     if (!content.trim() || savePending || saveContinuePending) return;
     setSaveContinuePending(true);
     try {
-      const itemId = await invoke('add_clipboard_item_manual', {
+      await invoke('add_clipboard_item_manual', {
         content: content.trim(),
         contentType: 'text',
         source: QUICK_INPUT_SOURCE,
@@ -254,7 +287,8 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       await useAppStore.getState().loadItems();
       setContent('');
       setSavedToast(true);
-      setTimeout(() => setSavedToast(false), 1500);
+      if (savedToastTimerRef.current) clearTimeout(savedToastTimerRef.current);
+      savedToastTimerRef.current = setTimeout(() => setSavedToast(false), 1500);
       textareaRef.current?.focus();
     } catch (error) {
       console.error('Save failed:', error);
@@ -289,6 +323,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     }
 
     if (e.key === 'Enter') {
+      if (e.isComposing || e.nativeEvent?.isComposing) return;
       e.preventDefault();
       if (activeTagSuggestion) {
         commitTag(activeTagSuggestion);
@@ -440,7 +475,11 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
                 className="edit-modal-textarea edit-modal-textarea-content"
                 placeholder={t('editModal.contentPlaceholder')}
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                disabled={itemContentTruncated}
+                onChange={(e) => {
+                  contentDirtyRef.current = true;
+                  setContent(e.target.value);
+                }}
                 onKeyDown={handleKeyDown}
                 rows={isNoteEditMode ? 3 : 7}
               />
@@ -488,7 +527,8 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
                 onKeyDown={handleTagKeyDown}
                 onFocus={() => setIsTagInputFocused(true)}
                 onBlur={() => {
-                  setTimeout(() => setIsTagInputFocused(false), 120);
+                  if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+                  blurTimerRef.current = setTimeout(() => setIsTagInputFocused(false), 120);
                 }}
               />
               <button
