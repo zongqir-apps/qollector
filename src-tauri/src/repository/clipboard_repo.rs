@@ -242,7 +242,7 @@ impl ClipboardRepository {
     }
 
     /// Current schema version. Bump this when adding new migrations.
-    const CURRENT_SCHEMA_VERSION: i64 = 10;
+    const CURRENT_SCHEMA_VERSION: i64 = 11;
 
     async fn init_database(&self) -> Result<(), sqlx::Error> {
         // Schema version table (always created first)
@@ -354,9 +354,31 @@ impl ClipboardRepository {
             self.set_schema_version(10).await?;
             println!("[Schema] migrated to version 10: normalized abnormal timestamps");
         }
+        if db_version < 11 {
+            self.migrate_v10_to_v11().await?;
+            self.set_schema_version(11).await?;
+            println!("[Schema] migrated to version 11: added cleanup and type/updated composite indexes");
+        }
 
         // Always check FTS version and build/upgrade index when needed
         self.migrate_fts_data().await?;
+
+        Ok(())
+    }
+
+    /// V10 -> V11: Add composite indexes for auto-cleanup retention scans and type-filtered streams.
+    async fn migrate_v10_to_v11(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_items_cleanup ON clipboard_items(is_deleted, is_pinned, is_favorite, created_at)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_items_type_updated ON clipboard_items(is_deleted, type, updated_at DESC)",
+        )
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }
@@ -944,6 +966,7 @@ impl ClipboardRepository {
 
     /// 轻量查询：排除 embedding 和 original_content 大字段
     pub async fn get_recent_light(&self, limit: i32) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+        let safe_limit = limit.clamp(1, 5000);
         let sql = format!(
             "SELECT id, type,
                     CASE
@@ -976,7 +999,7 @@ impl ClipboardRepository {
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
         );
         let items = sqlx::query_as::<_, ClipboardItem>(&sql)
-            .bind(limit)
+            .bind(safe_limit)
             .fetch_all(&self.pool)
             .await?;
 
@@ -989,6 +1012,8 @@ impl ClipboardRepository {
         limit: i32,
         offset: i32,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+        let safe_limit = limit.clamp(1, 5000);
+        let safe_offset = offset.max(0);
         let sql = format!(
             "SELECT id, type,
                     CASE
@@ -1021,8 +1046,8 @@ impl ClipboardRepository {
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
         );
         let items = sqlx::query_as::<_, ClipboardItem>(&sql)
-            .bind(limit)
-            .bind(offset)
+            .bind(safe_limit)
+            .bind(safe_offset)
             .fetch_all(&self.pool)
             .await?;
 
@@ -1139,6 +1164,28 @@ impl ClipboardRepository {
         Ok(())
     }
 
+    fn rank_search_results(items: &mut [ClipboardItem], query: &str) {
+        let lower_query = query.trim().to_lowercase();
+        items.sort_by_cached_key(|item| {
+            let note_score: u8 = if let Some(ref note) = item.user_note {
+                let lower_note = note.trim().to_lowercase();
+                if !lower_query.is_empty() && lower_note == lower_query {
+                    3 // Exact alias/note match
+                } else if !lower_query.is_empty() && lower_note.starts_with(&lower_query) {
+                    2 // Prefix alias/note match
+                } else if !lower_query.is_empty() && lower_note.contains(&lower_query) {
+                    1 // Contains in note
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let fav_score: u8 = if item.is_favorite { 1 } else { 0 };
+            std::cmp::Reverse((note_score, fav_score, item.updated_at))
+        });
+    }
+
     pub async fn search(
         &self,
         query: &str,
@@ -1148,6 +1195,7 @@ impl ClipboardRepository {
         if limit <= 0 {
             return Ok(vec![]);
         }
+        let limit = limit.clamp(1, 5000);
 
         // When there's a query, merge note/alias matches, FTS and tag LIKE results.
         if !query.is_empty() {
@@ -1187,29 +1235,7 @@ impl ClipboardRepository {
             }
 
             if !merged_items.is_empty() {
-                let trimmed_query = query.trim();
-                let lower_query = trimmed_query.to_lowercase();
-                let score_item = |item: &ClipboardItem| -> (u8, u8, i64) {
-                    let note_score = if let Some(ref note) = item.user_note {
-                        let trimmed_note = note.trim();
-                        let lower_note = trimmed_note.to_lowercase();
-                        if !lower_query.is_empty() && lower_note == lower_query {
-                            3 // Exact alias/note match
-                        } else if !lower_query.is_empty() && lower_note.starts_with(&lower_query) {
-                            2 // Prefix alias/note match
-                        } else if !lower_query.is_empty() && lower_note.contains(&lower_query) {
-                            1 // Contains in note
-                        } else {
-                            0
-                        }
-                    } else {
-                        0
-                    };
-                    let fav_score = if item.is_favorite { 1 } else { 0 };
-                    (note_score, fav_score, item.updated_at)
-                };
-
-                merged_items.sort_by(|a, b| score_item(b).cmp(&score_item(a)));
+                Self::rank_search_results(&mut merged_items, query);
                 merged_items.truncate(limit as usize);
                 return Ok(merged_items);
             }
@@ -1273,28 +1299,7 @@ impl ClipboardRepository {
             .await?;
 
         if !query.is_empty() {
-            let trimmed_query = query.trim();
-            let lower_query = trimmed_query.to_lowercase();
-            let score_item = |item: &ClipboardItem| -> (u8, u8, i64) {
-                let note_score = if let Some(ref note) = item.user_note {
-                    let trimmed_note = note.trim();
-                    let lower_note = trimmed_note.to_lowercase();
-                    if !lower_query.is_empty() && lower_note == lower_query {
-                        3
-                    } else if !lower_query.is_empty() && lower_note.starts_with(&lower_query) {
-                        2
-                    } else if !lower_query.is_empty() && lower_note.contains(&lower_query) {
-                        1
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                let fav_score = if item.is_favorite { 1 } else { 0 };
-                (note_score, fav_score, item.updated_at)
-            };
-            items.sort_by(|a, b| score_item(b).cmp(&score_item(a)));
+            Self::rank_search_results(&mut items, query);
         }
 
         Ok(items)
@@ -1431,6 +1436,7 @@ impl ClipboardRepository {
         } else {
             None
         };
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             r#"
             UPDATE clipboard_items SET
@@ -1457,8 +1463,19 @@ impl ClipboardRepository {
         .bind(&item.workbench_id)
         .bind(item.updated_at)
         .bind(&item.id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+
+        // When the user edits a rich-text item's body, purge stale HTML/RTF raw formats
+        // atomically so future copy/paste uses the edited text instead of pre-edit HTML/RTF.
+        if should_update_content {
+            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
+                .bind(&item.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        tx.commit().await?;
 
         let mut affected_user_tags = parse_user_tags(previous_tags.as_deref());
         affected_user_tags.extend(parse_user_tags(item.tags.as_deref()));
@@ -1517,15 +1534,17 @@ impl ClipboardRepository {
         clean_content: &str,
     ) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().timestamp();
+        let clean_hash = ClipboardItem::calculate_text_hash(clean_content);
         sqlx::query(
             r#"
             UPDATE clipboard_items SET
-                content = ?, original_content = ?, updated_at = ?
+                content = ?, original_content = ?, content_hash = ?, updated_at = ?
             WHERE id = ?
             "#,
         )
         .bind(clean_content)
         .bind(clean_content)
+        .bind(&clean_hash)
         .bind(now)
         .bind(item_id)
         .execute(&self.pool)
@@ -2419,17 +2438,42 @@ impl ClipboardRepository {
                 item_count.0
             );
 
-            let items = sqlx::query_as::<_, ClipboardItem>(
-                "SELECT * FROM clipboard_items WHERE is_deleted = 0",
+            let rows: Vec<(
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            )> = sqlx::query_as(
+                "SELECT id, content, ocr_text, user_note, metadata FROM clipboard_items WHERE is_deleted = 0",
             )
             .fetch_all(&self.pool)
             .await?;
 
-            for item in &items {
-                self.insert_fts(item).await;
+            let mut tx = self.pool.begin().await?;
+            for (id, content, ocr_text, user_note, metadata) in &rows {
+                let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens) =
+                    Self::build_fts_tokens(
+                        content.as_deref(),
+                        ocr_text.as_deref(),
+                        user_note.as_deref(),
+                        metadata.as_deref(),
+                    );
+                sqlx::query(
+                    "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(id)
+                .bind(&content_tokens)
+                .bind(&ocr_tokens)
+                .bind(&note_tokens)
+                .bind(&title_tokens)
+                .bind(&query_tokens)
+                .execute(&mut *tx)
+                .await?;
             }
+            tx.commit().await?;
 
-            println!("[FTS] Index build complete: {} items", items.len());
+            println!("[FTS] Index build complete: {} items", rows.len());
         }
 
         // Store version
@@ -2441,15 +2485,20 @@ impl ClipboardRepository {
         Ok(())
     }
 
-    async fn insert_fts(&self, item: &ClipboardItem) {
-        let content_tokens = tokenizer::tokenize(item.content.as_deref().unwrap_or(""));
-        let ocr_tokens = tokenizer::tokenize(item.ocr_text.as_deref().unwrap_or(""));
-        let note_tokens = tokenizer::tokenize(item.user_note.as_deref().unwrap_or(""));
+    fn build_fts_tokens(
+        content: Option<&str>,
+        ocr_text: Option<&str>,
+        user_note: Option<&str>,
+        metadata: Option<&str>,
+    ) -> (String, String, String, String, String) {
+        let content_tokens = tokenizer::tokenize(content.unwrap_or(""));
+        let ocr_tokens = tokenizer::tokenize(ocr_text.unwrap_or(""));
+        let note_tokens = tokenizer::tokenize(user_note.unwrap_or(""));
 
         let mut title_parts: Vec<String> = Vec::new();
         let mut query_tokens = String::new();
 
-        if let Some(metadata_str) = item.metadata.as_deref() {
+        if let Some(metadata_str) = metadata {
             if let Ok(meta_val) = serde_json::from_str::<serde_json::Value>(metadata_str) {
                 if let Some(app) = meta_val.get("source_app").and_then(|v| v.as_str()) {
                     title_parts.push(app.to_string());
@@ -2488,6 +2537,17 @@ impl ClipboardRepository {
 
         let combined_titles = title_parts.join(" ");
         let title_tokens = tokenizer::tokenize(&combined_titles);
+        (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens)
+    }
+
+    async fn insert_fts(&self, item: &ClipboardItem) {
+        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens) =
+            Self::build_fts_tokens(
+                item.content.as_deref(),
+                item.ocr_text.as_deref(),
+                item.user_note.as_deref(),
+                item.metadata.as_deref(),
+            );
 
         if let Err(e) = sqlx::query(
             "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens) VALUES (?, ?, ?, ?, ?, ?)",
@@ -2505,19 +2565,39 @@ impl ClipboardRepository {
         }
     }
 
-    async fn delete_fts(&self, id: &str) {
-        if let Err(e) = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-        {
-            eprintln!("[FTS] delete failed for {}: {}", id, e);
-        }
-    }
-
     async fn update_fts(&self, item: &ClipboardItem) {
-        self.delete_fts(&item.id).await;
-        self.insert_fts(item).await;
+        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens) =
+            Self::build_fts_tokens(
+                item.content.as_deref(),
+                item.ocr_text.as_deref(),
+                item.user_note.as_deref(),
+                item.metadata.as_deref(),
+            );
+
+        if let Ok(mut tx) = self.pool.begin().await {
+            let del_res = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+                .bind(&item.id)
+                .execute(&mut *tx)
+                .await;
+            let ins_res = sqlx::query(
+                "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&item.id)
+            .bind(&content_tokens)
+            .bind(&ocr_tokens)
+            .bind(&note_tokens)
+            .bind(&title_tokens)
+            .bind(&query_tokens)
+            .execute(&mut *tx)
+            .await;
+            if del_res.is_ok() && ins_res.is_ok() {
+                if let Err(e) = tx.commit().await {
+                    eprintln!("[FTS] transactional commit failed for {}: {}", item.id, e);
+                }
+            } else {
+                eprintln!("[FTS] transactional update failed for {}", item.id);
+            }
+        }
     }
 
     async fn search_fts(
@@ -2613,7 +2693,8 @@ impl ClipboardRepository {
                     END as ocr_truncated
              FROM clipboard_items WHERE is_deleted = 0
              AND updated_at >= ? AND updated_at < ?
-             ORDER BY updated_at ASC",
+             ORDER BY updated_at ASC
+             LIMIT 5000",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
         );
@@ -2628,6 +2709,56 @@ impl ClipboardRepository {
     }
 
     // ========== Auto Cleanup ==========
+
+    async fn hard_delete_cleanup_rows(
+        &self,
+        rows: Vec<(String, String, Option<String>, Option<String>)>,
+    ) -> Result<Vec<CleanupTarget>, sqlx::Error> {
+        if rows.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut affected_user_tags = HashSet::new();
+        for (_, _, _, tags) in &rows {
+            affected_user_tags.extend(parse_user_tags(tags.as_deref()));
+        }
+
+        let targets: Vec<CleanupTarget> = rows
+            .into_iter()
+            .map(|(id, type_, image_paths, _)| CleanupTarget {
+                id,
+                type_,
+                image_paths,
+            })
+            .collect();
+
+        // Hard delete atomically in a single transaction instead of N*4 separate fsyncs.
+        let mut tx = self.pool.begin().await?;
+        for target in &targets {
+            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
+                .bind(&target.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+
+        self.sync_user_tag_index_for_tags(&affected_user_tags)
+            .await?;
+
+        Ok(targets)
+    }
 
     /// Find and hard-delete expired items. Returns targets for file cleanup.
     pub async fn cleanup_expired_items(
@@ -2667,50 +2798,7 @@ impl ClipboardRepository {
         .fetch_all(&self.pool)
         .await?;
 
-        if rows.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let mut affected_user_tags = HashSet::new();
-        rows.iter().for_each(|(_, _, _, tags)| {
-            affected_user_tags.extend(parse_user_tags(tags.as_deref()));
-        });
-
-        let targets: Vec<CleanupTarget> = rows
-            .iter()
-            .map(|(id, type_, image_paths, _)| CleanupTarget {
-                id: id.clone(),
-                type_: type_.clone(),
-                image_paths: image_paths.clone(),
-            })
-            .collect();
-
-        // Hard delete atomically in a single transaction instead of N*3 separate fsyncs.
-        let mut tx = self.pool.begin().await?;
-        for target in &targets {
-            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-
-        self.sync_user_tag_index_for_tags(&affected_user_tags)
-            .await?;
-
-        Ok(targets)
+        self.hard_delete_cleanup_rows(rows).await
     }
 
     /// Hard-delete recent unprotected items created after cutoff timestamp.
@@ -2728,49 +2816,7 @@ impl ClipboardRepository {
         .fetch_all(&self.pool)
         .await?;
 
-        if rows.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let mut affected_user_tags = HashSet::new();
-        rows.iter().for_each(|(_, _, _, tags)| {
-            affected_user_tags.extend(parse_user_tags(tags.as_deref()));
-        });
-
-        let targets: Vec<CleanupTarget> = rows
-            .iter()
-            .map(|(id, type_, image_paths, _)| CleanupTarget {
-                id: id.clone(),
-                type_: type_.clone(),
-                image_paths: image_paths.clone(),
-            })
-            .collect();
-
-        let mut tx = self.pool.begin().await?;
-        for target in &targets {
-            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-
-        self.sync_user_tag_index_for_tags(&affected_user_tags)
-            .await?;
-
-        Ok(targets)
+        self.hard_delete_cleanup_rows(rows).await
     }
 }
 
@@ -2956,7 +3002,45 @@ mod tests {
         assert_eq!(link_hits.len(), 1);
         assert_eq!(link_hits[0].id, wildcard_item.id);
 
-        // Regression test: set_pinned_with_limit atomically evicts oldest when limit reached
+        // Regression test: editing rich-text item must delete stale clipboard_raw_formats
+        let rich_item = ClipboardItem::new_text("before edit rich".to_string(), test_metadata("Word.exe"));
+        repo.insert(&rich_item).await.unwrap();
+        repo.insert_raw_formats(
+            &rich_item.id,
+            &[crate::core::models::RawClipboardFormat {
+                format_name: "HTML Format".to_string(),
+                data: b"<b>before edit rich</b>".to_vec(),
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(!repo.get_raw_formats(&rich_item.id).await.unwrap().is_empty());
+        let mut rich_edited = rich_item.clone();
+        rich_edited.content = Some("after edit plain".to_string());
+        rich_edited.content_updated = true;
+        repo.update(&rich_edited).await.unwrap();
+        assert!(repo.get_raw_formats(&rich_item.id).await.unwrap().is_empty());
+
+        // Regression test: punctuation-bearing FTS queries (foo-bar, v0.7.15, C++) match cleanly
+        let punct_item = ClipboardItem::new_text(
+            "Release foo-bar v0.7.15 built with C++".to_string(),
+            test_metadata("Code.exe"),
+        );
+        repo.insert(&punct_item).await.unwrap();
+        assert!(repo
+            .search("foo-bar", &SearchFilters::default(), 10)
+            .await
+            .unwrap()
+            .iter()
+            .any(|i| i.id == punct_item.id));
+        assert!(repo
+            .search("v0.7.15", &SearchFilters::default(), 10)
+            .await
+            .unwrap()
+            .iter()
+            .any(|i| i.id == punct_item.id));
+
+        // Regression test: default workbench filter matches both "default" and resolved UUID
         let wb_id = repo.ensure_default_workbench().await.unwrap();
         repo.set_pinned_with_limit(&wildcard_item.id, &wb_id, 1)
             .await
@@ -2966,6 +3050,36 @@ mod tests {
             .unwrap();
         assert!(!repo.find_by_id(&wildcard_item.id).await.unwrap().unwrap().is_pinned);
         assert!(repo.find_by_id(&distractor_item.id).await.unwrap().unwrap().is_pinned);
+        let default_wb_hits_by_alias = repo
+            .search(
+                "",
+                &SearchFilters {
+                    is_pinned: Some(true),
+                    workbench_id: Some("default".to_string()),
+                    ..Default::default()
+                },
+                20,
+            )
+            .await
+            .unwrap();
+        assert!(default_wb_hits_by_alias
+            .iter()
+            .any(|i| i.id == distractor_item.id));
+        let default_wb_hits_by_uuid = repo
+            .search(
+                "",
+                &SearchFilters {
+                    is_pinned: Some(true),
+                    workbench_id: Some(wb_id.clone()),
+                    ..Default::default()
+                },
+                20,
+            )
+            .await
+            .unwrap();
+        assert!(default_wb_hits_by_uuid
+            .iter()
+            .any(|i| i.id == distractor_item.id));
 
         // Clean shutdown checkpoints WAL and closes pool
         repo.close().await;

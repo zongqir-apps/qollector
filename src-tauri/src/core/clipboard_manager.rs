@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use tauri::AppHandle;
 use tauri::Emitter;
-use tokio::sync::{Mutex as TokioMutex, Semaphore};
+use tokio::sync::Semaphore;
 
 const APP_NAME: &str = "Qollect";
 const CLIPBOARD_ROLLBACK_SUPPRESSION_WINDOW_MS: u128 = 900;
@@ -40,7 +40,7 @@ struct ClipboardTransitionDecision {
 
 pub struct ClipboardManager {
     platform: Arc<dyn PlatformClipboard>,
-    repository: Arc<TokioMutex<ClipboardRepository>>,
+    repository: Arc<ClipboardRepository>,
     config_repo: Arc<ConfigRepository>,
     image_dir: PathBuf,
     ai_config: Arc<Mutex<AIConfig>>,
@@ -77,7 +77,7 @@ impl ClipboardManager {
 
         Self {
             platform,
-            repository: Arc::new(TokioMutex::new(repository)),
+            repository: Arc::new(repository),
             config_repo,
             image_dir,
             ai_config,
@@ -116,7 +116,7 @@ impl ClipboardManager {
     /// Pause capture, checkpoint WAL, and close all SQLite connections cleanly prior to exit.
     pub async fn prepare_shutdown(&self) {
         self.pause();
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.close().await;
     }
 
@@ -124,7 +124,7 @@ impl ClipboardManager {
         &self,
         run_quick_check: bool,
     ) -> Result<crate::repository::clipboard_repo::DatabaseHealthStats, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_health_stats(run_quick_check).await
     }
 
@@ -151,7 +151,7 @@ impl ClipboardManager {
     ) -> Result<(), sqlx::Error> {
         let content_hash = ClipboardItem::calculate_text_hash(&content);
         let metadata = serde_json::to_string(&metadata).unwrap_or_default();
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.update_input_snapshot(
             item_id,
             &content,
@@ -160,7 +160,6 @@ impl ClipboardManager {
             chrono::Utc::now().timestamp(),
         )
         .await?;
-        drop(repo);
         let _ = self.app_handle.emit("clipboard-changed", ());
         Ok(())
     }
@@ -303,11 +302,10 @@ impl ClipboardManager {
     }
 
     async fn collector_upload_status(
-        repo: Arc<TokioMutex<ClipboardRepository>>,
+        repo: Arc<ClipboardRepository>,
         config_repo: Arc<ConfigRepository>,
     ) -> Result<collector::CollectorUploadStatus, String> {
         let recent_since = chrono::Utc::now().timestamp().saturating_sub(24 * 60 * 60);
-        let repo = repo.lock().await;
         let today_uploaded = repo
             .count_collector_uploads_since(collector::local_day_start())
             .await
@@ -332,7 +330,7 @@ impl ClipboardManager {
     }
 
     async fn sync_recent_collector_items(
-        repo: Arc<TokioMutex<ClipboardRepository>>,
+        repo: Arc<ClipboardRepository>,
         config_repo: Arc<ConfigRepository>,
     ) -> Result<collector::CollectorSyncResult, String> {
         let mut config = match config_repo.load_collector_config().await {
@@ -350,8 +348,6 @@ impl ClipboardManager {
         let now = chrono::Utc::now().timestamp();
         let since = now.saturating_sub(24 * 60 * 60);
         let items = match repo
-            .lock()
-            .await
             .get_recent_unuploaded_collector_items(since, 200)
             .await
         {
@@ -367,7 +363,7 @@ impl ClipboardManager {
             let item_id = item.id.clone();
             match collector::upload_item(&config, Arc::new(item)).await {
                 Ok(()) => {
-                    if let Err(error) = repo.lock().await.mark_collector_uploaded(&item_id).await {
+                    if let Err(error) = repo.mark_collector_uploaded(&item_id).await {
                         eprintln!("[Collector] failed to mark {} uploaded: {}", item_id, error);
                         failed += 1;
                         *failure_counts
@@ -386,8 +382,6 @@ impl ClipboardManager {
         }
 
         let _ = repo
-            .lock()
-            .await
             .prune_collector_uploads(since.saturating_sub(24 * 60 * 60))
             .await;
 
@@ -436,7 +430,7 @@ impl ClipboardManager {
 
     async fn handle_clipboard_change(
         content: ClipboardContent,
-        repo: Arc<TokioMutex<ClipboardRepository>>,
+        repo: Arc<ClipboardRepository>,
         config_repo: Arc<ConfigRepository>,
         metadata: WindowMetadata,
         image_dir: PathBuf,
@@ -703,18 +697,16 @@ impl ClipboardManager {
                 // Early check: if duplicate collapse is enabled and an item with this hash exists,
                 // touch the existing item directly without saving duplicate files to disk.
                 if general_config.collapse_duplicate_items_enabled {
-                    let repo_lock = repo.lock().await;
+                    let repo_lock = &repo;
                     if let Ok(Some(existing)) = repo_lock.find_by_hash(&image_hash).await {
                         println!(
                             "[ImageDedupe] Duplicate image detected (hash={}), moving to top: {}",
                             &image_hash, existing.id
                         );
                         let _ = repo_lock.touch(&existing.id).await;
-                        drop(repo_lock);
                         let _ = app_handle.emit("clipboard-changed", ());
                         return Ok(());
                     }
-                    drop(repo_lock);
                 }
 
                 // Generate unique filename
@@ -837,7 +829,7 @@ impl ClipboardManager {
             &source_app,
         );
 
-        let repo_lock = repo.lock().await;
+        let repo_lock = &repo;
         let existing_opt = if general_config.collapse_duplicate_items_enabled {
             repo_lock.find_by_hash(&content_hash).await?
         } else {
@@ -945,7 +937,6 @@ impl ClipboardManager {
         let item_content = item.content.clone();
         let item_image_paths = item.image_paths.clone();
         let item_metadata = item.metadata.clone();
-        drop(repo_lock);
         let _ = app_handle.emit("clipboard-changed", ());
         println!("[Clipboard] item saved");
 
@@ -1000,7 +991,7 @@ impl ClipboardManager {
                                     match service.recognize(&image_path).await {
                                         Ok(result) if !result.text.trim().is_empty() => {
                                             ocr_text = result.text.clone();
-                                            let repo_lock = repo_clone.lock().await;
+                                            let repo_lock = &repo_clone;
                                             let _ = repo_lock
                                                 .update_ocr_text(&item_id, &result.text)
                                                 .await;
@@ -1045,7 +1036,7 @@ impl ClipboardManager {
                                         let has_queries = !queries.is_empty();
 
                                         if has_tags || has_title || has_queries {
-                                            let repo_lock = repo_clone.lock().await;
+                                            let repo_lock = &repo_clone;
                                             if let Ok(Some(mut item)) =
                                                 repo_lock.find_by_id(&item_id).await
                                             {
@@ -1161,7 +1152,7 @@ impl ClipboardManager {
                                 content.len()
                             );
                             if let Some(trans) = translated_text.as_deref() {
-                                let repo_lock = repo_clone.lock().await;
+                                let repo_lock = &repo_clone;
                                 if let Ok(Some(mut item)) = repo_lock.find_by_id(&item_id).await {
                                     if let Some(next_metadata) = Self::merge_translation_metadata(
                                         item.metadata.as_deref(),
@@ -1186,7 +1177,7 @@ impl ClipboardManager {
                                     let has_trans = translated_text.is_some();
 
                                     if has_tags || has_code || has_title || has_queries || has_trans {
-                                        let repo_lock = repo_clone.lock().await;
+                                        let repo_lock = &repo_clone;
                                         if let Ok(Some(mut item)) = repo_lock.find_by_id(&item_id).await {
                                             if has_tags {
                                                 let ai_tags: Vec<String> =
@@ -1248,7 +1239,7 @@ impl ClipboardManager {
                                 Err(e) => {
                                     eprintln!("[AI] tag/retrieval generation failed: {}", e);
                                     if let Some(trans) = translated_text.as_deref() {
-                                        let repo_lock = repo_clone.lock().await;
+                                        let repo_lock = &repo_clone;
                                         if let Ok(Some(mut item)) = repo_lock.find_by_id(&item_id).await {
                                             if let Some(next_metadata) = Self::merge_translation_metadata(
                                                 item.metadata.as_deref(),
@@ -1282,7 +1273,7 @@ impl ClipboardManager {
     }
 
     async fn try_enrich_link_preview(
-        repo: Arc<TokioMutex<ClipboardRepository>>,
+        repo: Arc<ClipboardRepository>,
         app_handle: AppHandle,
         link_preview_semaphore: Arc<Semaphore>,
         item_id: String,
@@ -1308,7 +1299,7 @@ impl ClipboardManager {
 
         // Re-read the latest item metadata under the repository lock so concurrent writes
         // (AI titles, translations, user edits, share cache) are never overwritten.
-        let repo_lock = repo.lock().await;
+        let repo_lock = &repo;
         let Ok(Some(latest_item)) = repo_lock.find_by_id(&item_id).await else {
             return;
         };
@@ -1338,7 +1329,6 @@ impl ClipboardManager {
             );
             return;
         }
-        drop(repo_lock);
 
         let _ = app_handle.emit("clipboard-changed", ());
     }
@@ -1429,7 +1419,7 @@ impl ClipboardManager {
 
     /// Run auto-cleanup if enabled. Returns number of deleted items.
     pub async fn run_cleanup(
-        repo: Arc<TokioMutex<ClipboardRepository>>,
+        repo: Arc<ClipboardRepository>,
         config_repo: Arc<ConfigRepository>,
         image_dir: PathBuf,
         last_cleanup_at: Arc<AtomicI64>,
@@ -1452,7 +1442,7 @@ impl ClipboardManager {
             return 0;
         }
 
-        let repo_lock = repo.lock().await;
+        let repo_lock = &repo;
         let targets = match repo_lock
             .cleanup_expired_items(config.cleanup_max_items, config.cleanup_max_age_days)
             .await
@@ -1463,7 +1453,6 @@ impl ClipboardManager {
                 return 0;
             }
         };
-        drop(repo_lock);
 
         let count = targets.len();
         if count == 0 {
@@ -1481,12 +1470,12 @@ impl ClipboardManager {
     }
 
     pub async fn get_recent(&self, limit: i32) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_recent(limit).await
     }
 
     pub async fn get_recent_light(&self, limit: i32) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_recent_light(limit).await
     }
 
@@ -1495,12 +1484,12 @@ impl ClipboardManager {
         limit: i32,
         offset: i32,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_recent_paged(limit, offset).await
     }
 
     pub async fn get_workbenches(&self) -> Result<Vec<Workbench>, String> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.list_workbenches().await.map_err(|e| e.to_string())
     }
 
@@ -1510,7 +1499,7 @@ impl ClipboardManager {
             return Err("工作台名称不能为空".to_string());
         }
 
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let workbenches = repo.list_workbenches().await.map_err(|e| e.to_string())?;
         if workbenches.len() >= 5 {
             return Err("工作台数量已达上限".to_string());
@@ -1527,7 +1516,7 @@ impl ClipboardManager {
             return Err("工作台名称不能为空".to_string());
         }
 
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let Some(workbench) = repo
             .find_workbench_by_id(id)
             .await
@@ -1545,7 +1534,7 @@ impl ClipboardManager {
     }
 
     pub async fn delete_workbench(&self, id: &str) -> Result<String, String> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let Some(workbench) = repo
             .find_workbench_by_id(id)
             .await
@@ -1564,7 +1553,7 @@ impl ClipboardManager {
         &self,
         workbench_id: Option<&str>,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let resolved_workbench_id = self.resolve_workbench_id(&repo, workbench_id).await?;
         repo.get_workbench_pinned_items(&resolved_workbench_id)
             .await
@@ -1575,14 +1564,14 @@ impl ClipboardManager {
         workbench_id: Option<&str>,
         ordered_ids: &[String],
     ) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let resolved_workbench_id = self.resolve_workbench_id(&repo, workbench_id).await?;
         repo.reorder_workbench_pinned_items(&resolved_workbench_id, ordered_ids)
             .await
     }
 
     pub async fn get_collection_favorite_items(&self) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_collection_favorite_items().await
     }
 
@@ -1590,7 +1579,7 @@ impl ClipboardManager {
         &self,
         ordered_ids: &[String],
     ) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.reorder_collection_favorite_items(ordered_ids).await
     }
 
@@ -1599,7 +1588,7 @@ impl ClipboardManager {
         start: i64,
         end: i64,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_items_by_date_range(start, end).await
     }
 
@@ -1609,7 +1598,7 @@ impl ClipboardManager {
         start_yesterday: i64,
         start_last7: i64,
     ) -> Result<(i64, i64, i64, i64), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_history_group_counts(start_today, start_yesterday, start_last7)
             .await
     }
@@ -1621,7 +1610,7 @@ impl ClipboardManager {
         only_favorite: bool,
         only_pinned: bool,
     ) -> Result<Vec<String>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_user_tags(query, limit, only_favorite, only_pinned)
             .await
     }
@@ -1693,7 +1682,7 @@ impl ClipboardManager {
                 None
             } else {
                 // Try to load raw formats from DB
-                let repo = self.repository.lock().await;
+                let repo = &self.repository;
                 match repo.get_raw_formats(&item.id).await {
                     Ok(formats) if !formats.is_empty() => Some(formats),
                     _ => None,
@@ -1710,7 +1699,7 @@ impl ClipboardManager {
 
         // Reusing an existing item counts as activity, so refresh updated_at for sorting unless skip_touch is requested.
         if !skip_touch {
-            let repo = self.repository.lock().await;
+            let repo = &self.repository;
             let _ = repo.touch(&item.id).await;
         }
 
@@ -1726,7 +1715,7 @@ impl ClipboardManager {
     }
 
     pub async fn update_item(&self, item: &ClipboardItem) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.update(item).await
     }
 
@@ -1735,13 +1724,13 @@ impl ClipboardManager {
         id: &str,
         code_language: &str,
     ) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.update_code_language(id, code_language).await
     }
 
     pub async fn delete_item(&self, id: &str) -> Result<(), sqlx::Error> {
         let image_info = {
-            let repo = self.repository.lock().await;
+            let repo = &self.repository;
             let info = repo
                 .find_by_id(id)
                 .await
@@ -1762,9 +1751,8 @@ impl ClipboardManager {
     pub async fn insert_item(&self, item: &ClipboardItem) -> Result<(), sqlx::Error> {
         let mut prepared_item = item.clone();
         Self::populate_local_code_language(&mut prepared_item);
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.insert(&prepared_item).await?;
-        drop(repo);
         self.schedule_link_preview_enrichment(&prepared_item);
         Ok(())
     }
@@ -1777,7 +1765,7 @@ impl ClipboardManager {
     ) -> Result<String, sqlx::Error> {
         let mut prepared_item = item.clone();
         Self::populate_local_code_language(&mut prepared_item);
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
 
         if let Some(existing) = repo.find_by_hash(&prepared_item.content_hash).await? {
             let mut content_cleaned = false;
@@ -1795,7 +1783,6 @@ impl ClipboardManager {
         }
 
         repo.insert(&prepared_item).await?;
-        drop(repo);
         self.schedule_link_preview_enrichment(&prepared_item);
         Ok(prepared_item.id.clone())
     }
@@ -1832,17 +1819,17 @@ impl ClipboardManager {
         &self,
         content_hash: &str,
     ) -> Result<Option<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.find_by_hash(content_hash).await
     }
 
     pub async fn touch(&self, id: &str) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.touch(id).await
     }
 
     pub async fn update_ocr_text(&self, id: &str, ocr_text: &str) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.update_ocr_text(id, ocr_text).await
     }
 
@@ -1852,7 +1839,7 @@ impl ClipboardManager {
         max_pinned: usize,
         workbench_id: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
 
         if let Some(item) = repo.find_by_id(id).await? {
             let new_pinned_state = !item.is_pinned;
@@ -1879,7 +1866,7 @@ impl ClipboardManager {
         max_pinned: usize,
         workbench_id: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
 
         if let Some(item) = repo.find_by_id(id).await? {
             let resolved_workbench_id = self
@@ -1901,7 +1888,7 @@ impl ClipboardManager {
     }
 
     pub async fn toggle_favorite(&self, id: &str) -> Result<bool, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
 
         // Load the current item first.
         if let Some(item) = repo.find_by_id(id).await? {
@@ -1992,27 +1979,26 @@ impl ClipboardManager {
         filters: crate::core::models::SearchFilters,
         limit: usize,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.search(query, &filters, limit as i32).await
     }
 
     /// Get recent items.
     pub async fn get_recent_items(&self, limit: usize) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_recent(limit as i32).await
     }
 
     /// Get one item by ID.
     pub async fn get_item_by_id(&self, id: &str) -> Result<Option<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.find_by_id(id).await
     }
 
     /// Update an item's metadata and emit clipboard-changed
     pub async fn update_metadata(&self, id: &str, metadata: &str) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.update_metadata_only(id, metadata).await?;
-        drop(repo);
         let _ = self.app_handle.emit("clipboard-changed", ());
         Ok(())
     }
@@ -2042,51 +2028,35 @@ impl ClipboardManager {
             item.user_note = Some(note.to_string());
         }
 
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.insert(&item).await?;
 
         Ok(item)
     }
 
-    /// Get aggregate statistics.
+    /// Get aggregate statistics in a single table scan.
     pub async fn get_statistics(&self) -> Result<serde_json::Value, sqlx::Error> {
-        let repo = self.repository.lock().await;
-
-        // Total active items.
-        let total: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM clipboard_items WHERE is_deleted = 0")
-                .fetch_one(repo.pool())
-                .await?;
-
-        // Count by item type.
-        let text_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM clipboard_items WHERE type = 'text' AND is_deleted = 0",
+        let (total, text_count, image_count, file_count, pinned_count, favorite_count): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = sqlx::query_as(
+            r#"
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN type = 'text' THEN 1 ELSE 0 END), 0) AS text_count,
+                COALESCE(SUM(CASE WHEN type = 'image' THEN 1 ELSE 0 END), 0) AS image_count,
+                COALESCE(SUM(CASE WHEN type = 'file' THEN 1 ELSE 0 END), 0) AS file_count,
+                COALESCE(SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned_count,
+                COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0) AS favorite_count
+            FROM clipboard_items
+            WHERE is_deleted = 0
+            "#,
         )
-        .fetch_one(repo.pool())
-        .await?;
-
-        let image_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM clipboard_items WHERE type = 'image' AND is_deleted = 0",
-        )
-        .fetch_one(repo.pool())
-        .await?;
-
-        let file_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM clipboard_items WHERE type = 'file' AND is_deleted = 0",
-        )
-        .fetch_one(repo.pool())
-        .await?;
-
-        let pinned_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM clipboard_items WHERE is_pinned = 1 AND is_deleted = 0",
-        )
-        .fetch_one(repo.pool())
-        .await?;
-
-        let favorite_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM clipboard_items WHERE is_favorite = 1 AND is_deleted = 0",
-        )
-        .fetch_one(repo.pool())
+        .fetch_one(self.repository.pool())
         .await?;
 
         Ok(serde_json::json!({
@@ -2108,7 +2078,7 @@ impl ClipboardManager {
 
     /// Get all non-deleted items (for export).
     pub async fn get_all_items(&self) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let items = sqlx::query_as::<_, ClipboardItem>(
             "SELECT * FROM clipboard_items WHERE is_deleted = 0 ORDER BY created_at ASC",
         )
@@ -2124,7 +2094,7 @@ impl ClipboardManager {
     ) -> Result<bool, sqlx::Error> {
         let mut prepared_item = item.clone();
         Self::populate_local_code_language(&mut prepared_item);
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let existing = repo.find_by_hash(&prepared_item.content_hash).await?;
         if existing.is_some() {
             return Ok(false);
@@ -2353,7 +2323,7 @@ impl ClipboardManager {
         &self,
         item_id: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.get_raw_formats(item_id).await
     }
 
@@ -2363,14 +2333,14 @@ impl ClipboardManager {
         item_id: &str,
         formats: &[(String, Vec<u8>)],
     ) -> Result<(), sqlx::Error> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         repo.insert_raw_formats(item_id, formats).await
     }
 
     /// Clear all clipboard data (all history/FTS/tags/raw formats/collector/sync tables,
     /// SQLite freelist/WAL pages via VACUUM, saved images, and pre-migration `.bak` snapshots).
     pub async fn clear_all_data(&self) -> Result<(), String> {
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let pool = repo.pool().clone();
 
         let mut tx = pool
@@ -2422,7 +2392,6 @@ impl ClipboardManager {
             .execute(&pool)
             .await;
         let _ = sqlx::query("VACUUM").execute(&pool).await;
-        drop(repo);
 
         // Delete all saved image files and pre-migration DB backups off the async worker.
         let image_dir = self.image_dir.clone();
@@ -2465,12 +2434,11 @@ impl ClipboardManager {
         let normalized_days = days.max(1);
         let cutoff = chrono::Utc::now().timestamp() - (normalized_days as i64) * 86400;
 
-        let repo = self.repository.lock().await;
+        let repo = &self.repository;
         let targets = repo
             .cleanup_recent_items_since(cutoff)
             .await
             .map_err(|e| format!("Failed to clear recent items: {}", e))?;
-        drop(repo);
 
         for target in &targets {
             Self::cleanup_image_files(&self.image_dir, &target.type_, target.image_paths.as_deref());

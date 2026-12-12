@@ -119,12 +119,23 @@ pub fn push_common_search_filters(
                 qb.push(cols.workbench_col);
                 qb.push(" IS NULL OR TRIM(");
                 qb.push(cols.workbench_col);
-                qb.push(") = '')");
+                qb.push(") = '' OR ");
+                qb.push(cols.workbench_col);
+                qb.push(" IN (SELECT id FROM workbenches WHERE is_default = 1))");
             } else {
-                qb.push(" AND ");
+                qb.push(" AND (");
                 qb.push(cols.workbench_col);
                 qb.push(" = ");
                 qb.push_bind(trimmed.to_string());
+                qb.push(" OR (EXISTS (SELECT 1 FROM workbenches WHERE id = ");
+                qb.push_bind(trimmed.to_string());
+                qb.push(" AND is_default = 1) AND (");
+                qb.push(cols.workbench_col);
+                qb.push(" = 'default' OR ");
+                qb.push(cols.workbench_col);
+                qb.push(" IS NULL OR TRIM(");
+                qb.push(cols.workbench_col);
+                qb.push(") = '')))");
             }
         }
     }
@@ -143,12 +154,13 @@ pub fn push_common_search_filters(
                 if idx > 0 {
                     qb.push(" OR ");
                 }
-                let pattern = format!("%\"{}\"%", escape_like_literal(&tag));
-                qb.push("LOWER(");
+                qb.push("(json_valid(");
                 qb.push(cols.tags_col);
-                qb.push(") LIKE ");
-                qb.push_bind(pattern);
-                qb.push(" ESCAPE '\\'");
+                qb.push(") AND EXISTS (SELECT 1 FROM json_each(");
+                qb.push(cols.tags_col);
+                qb.push(") WHERE LOWER(CAST(value AS TEXT)) = ");
+                qb.push_bind(tag);
+                qb.push("))");
             }
             qb.push(")");
             pushed_group = true;
@@ -240,7 +252,7 @@ mod tests {
         assert!(!sql.contains("O'Brien"));
         assert!(!sql.contains("wb'custom"));
         assert!(!sql.contains("Chrome"));
-        assert!(sql.contains("ESCAPE '\\'"));
+        assert!(sql.contains("json_each(tags)"));
         assert!(sql.contains("is_favorite = ?"));
         assert!(sql.contains("is_pinned = ?"));
         assert!(sql.contains("created_at >= ? AND created_at <= ?"));
