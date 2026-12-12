@@ -148,10 +148,6 @@ impl ClipboardRepository {
         Ok(repo)
     }
 
-    pub fn db_path(&self) -> &std::path::Path {
-        &self.db_path
-    }
-
     /// Run a lightweight SQLite integrity check (`PRAGMA quick_check(1)`).
     pub async fn run_quick_check(&self) -> Result<(bool, String), sqlx::Error> {
         let rows: Vec<(String,)> = sqlx::query_as("PRAGMA quick_check(1)")

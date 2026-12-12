@@ -17,6 +17,7 @@ async fn main() {
         credentials,
         enabled: true,
         custom_prompt: None,
+        ..AIConfig::default()
     };
 
     let service = AIService::new(config);
