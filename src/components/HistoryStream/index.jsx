@@ -798,11 +798,7 @@ function HistoryStream({ style }) {
 
 
   const contextMenuItems = useMemo(
-    () => (
-      isCollectionMode
-        ? (collectionVisibleItems.length > 0 ? collectionVisibleItems : filteredItems)
-        : filteredItems
-    ),
+    () => (isCollectionMode ? collectionVisibleItems : filteredItems),
     [isCollectionMode, collectionVisibleItems, filteredItems],
   );
 
@@ -1477,11 +1473,7 @@ function HistoryStream({ style }) {
   });
 
   const activeNavigationItems = useMemo(
-    () => (
-      isCollectionMode
-        ? (collectionVisibleItems.length > 0 ? collectionVisibleItems : filteredItems)
-        : filteredItems
-    ),
+    () => (isCollectionMode ? collectionVisibleItems : filteredItems),
     [isCollectionMode, collectionVisibleItems, filteredItems],
   );
 
@@ -1797,9 +1789,7 @@ function HistoryStream({ style }) {
   const selectedItemsForCompare = useMemo(() => {
     if (selectedItemIds.length < 2) return [];
     const selectedIdSet = new Set(selectedItemIds);
-    const visiblePool = isCollectionMode
-      ? (collectionVisibleItems.length > 0 ? collectionVisibleItems : filteredItems)
-      : filteredItems;
+    const visiblePool = isCollectionMode ? collectionVisibleItems : filteredItems;
     const orderedByVisible = visiblePool.filter(item => selectedIdSet.has(item.id));
     if (orderedByVisible.length >= 2) return orderedByVisible;
 
@@ -1874,9 +1864,7 @@ function HistoryStream({ style }) {
       if (isEditableElement(event.target)) return;
       if (event.key !== '2') return;
       if (selectedItemIds.length > 0) return;
-      const pool = isCollectionMode
-        ? (collectionVisibleItems.length > 0 ? collectionVisibleItems : filteredItems)
-        : filteredItems;
+      const pool = isCollectionMode ? collectionVisibleItems : filteredItems;
       if (pool.length < 2) return;
       event.preventDefault();
       handleQuickCompareTopVisible(pool.slice(0, 2));

@@ -814,6 +814,7 @@
   ) .panel-card-actions--hover-reveal {
     opacity: var(--card-toolbar-visible-opacity);
     transform: translateY(var(--card-toolbar-shell-visible-translate)) scale(1);
+    pointer-events: auto;
     box-shadow: var(--card-toolbar-shell-shadow);
   }
 }
@@ -822,6 +823,7 @@
   .panel-card-actions--hover-reveal {
     opacity: var(--card-toolbar-visible-opacity);
     transform: none;
+    pointer-events: auto;
     box-shadow: var(--card-toolbar-shell-shadow);
   }
 

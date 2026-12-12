@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../../store/useAppStore';
 
@@ -82,6 +82,8 @@ function useIntegrationsSettings({ t, onConfigChange }) {
   const [collapsedSections, setCollapsedSections] = useState({
     ai: true, ocr: true, mcp: true, collector: true, share: true, emailRelay: true,
   });
+  const [aiConfigLoadedVersion, setAiConfigLoadedVersion] = useState(0);
+  const aiModelsLoadSeqRef = useRef(0);
 
   const toggleSection = (key) => {
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -119,24 +121,30 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     return 'SiliconFlow';
   };
 
-  useEffect(() => {
-    if (!aiConfig.current_provider) return;
+  const activeAiProviderType = getAiProviderValue();
 
+  useEffect(() => {
+    if (!aiConfig.current_provider || aiConfigLoadedVersion === 0) return;
+
+    const seq = ++aiModelsLoadSeqRef.current;
     const providerKey = getProviderKey(aiConfig.current_provider);
-    const creds = aiConfig.credentials[providerKey];
+    const creds = aiConfig.credentials?.[providerKey];
+    const provider = activeAiProviderType;
     const loadModels = async () => {
-      const provider = getAiProviderValue();
       try {
         const models = await invoke('get_ai_models', { provider });
+        if (seq !== aiModelsLoadSeqRef.current) return;
         setAvailableModels(models);
         setCurrentAiApiKey(creds?.api_key || '');
         if (creds?.model) {
           setCurrentAiModel(creds.model);
         } else {
           const defaultModel = await invoke('get_default_ai_model', { provider });
+          if (seq !== aiModelsLoadSeqRef.current) return;
           setCurrentAiModel(defaultModel);
         }
       } catch (error) {
+        if (seq !== aiModelsLoadSeqRef.current) return;
         console.error('Settings operation failed:', error);
         setCurrentAiApiKey(creds?.api_key || '');
         setCurrentAiModel(creds?.model || '');
@@ -144,7 +152,9 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     };
 
     loadModels();
-  }, [aiConfig.current_provider]);
+    // Depend only on provider type and authoritative config load/switch version so typing in
+    // Custom Name / Custom URL never re-fetches models or wipes the user's API key & model.
+  }, [activeAiProviderType, aiConfigLoadedVersion]);
 
   useEffect(() => {
     if (!ocrConfig.current_provider) return;
@@ -156,7 +166,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
   }, [ocrConfig.current_provider, ocrConfig.credentials]);
 
   const loadIntegrationConfigs = async () => {
-    const [ai, ocr, mcp, collector, collectorStatus, mcpPort, share, emailRelay] = await Promise.all([
+    const [ai, ocr, mcp, collector, collectorStatus, liveMcpPort, share, emailRelay] = await Promise.all([
       invoke('get_ai_config'),
       invoke('get_ocr_config'),
       invoke('get_mcp_config'),
@@ -166,9 +176,10 @@ function useIntegrationsSettings({ t, onConfigChange }) {
         pending: 0,
         last_sync_at: null,
       })),
-      invoke('get_mcp_port').catch(() => 38470),
+      invoke('get_mcp_current_port').catch(() => null),
       invoke('get_share_config').catch(() => ({
-        provider: 'Litterbox',
+        provider: 'Relay',
+        relay_url: '',
       })),
       invoke('get_email_relay_config').catch((err) => {
         console.warn('Failed to load email relay config in settings:', err);
@@ -182,6 +193,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     }
 
     setAiConfig(ai);
+    setAiConfigLoadedVersion((v) => v + 1);
     if (ai.current_provider?.Custom) {
       setCustomName(ai.current_provider.Custom.name || '');
       setCustomUrl(ai.current_provider.Custom.base_url || '');
@@ -197,7 +209,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     setMcpConfig(mcp);
     setCollectorConfig(collector);
     setCollectorStatus(collectorStatus);
-    setActualMcpPort(mcpPort);
+    setActualMcpPort(liveMcpPort ?? mcp?.port ?? 38470);
 
     const normalizedShareConfig = {
       relay_url: share.relay_url || '',
@@ -464,6 +476,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
       await invoke('update_ai_config', { config: newConfig });
       const loadedConfig = await invoke('get_ai_config');
       setAiConfig(loadedConfig);
+      setAiConfigLoadedVersion((v) => v + 1);
       const models = await invoke('get_ai_models', { provider: value });
       const defaultModel = await invoke('get_default_ai_model', { provider: value });
       setAvailableModels(models);

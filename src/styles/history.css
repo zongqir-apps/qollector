@@ -1205,6 +1205,7 @@
   border: 1px solid var(--border-color);
   background: var(--surface-strong);
   box-shadow: 0 12px 30px color-mix(in srgb, var(--shadow-xl) 100%, transparent);
+  pointer-events: auto;
   z-index: 18;
 }
 
@@ -1215,6 +1216,7 @@
   border: 1px solid transparent;
   background: var(--card-color-dot);
   cursor: pointer;
+  pointer-events: auto;
   padding: 0;
   display: inline-flex;
   align-items: center;

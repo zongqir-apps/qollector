@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 function AboutSection({
@@ -11,6 +12,25 @@ function AboutSection({
   onCheckUpdate,
   onDownloadAndRestart,
 }) {
+  const [contactCopied, setContactCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const handleCopyContactEmail = async (e) => {
+    e.preventDefault();
+    try {
+      await invoke('copy_plain_text', { text: 'hi@zongqir.com' });
+      setContactCopied(true);
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setContactCopied(false), 1600);
+    } catch (err) {
+      console.warn('[About] Failed to copy contact email:', err);
+    }
+  };
+
   return (
     <div className="settings-section">
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, padding: '32px 0' }}>
@@ -35,7 +55,7 @@ function AboutSection({
         </a>
         <a
           href="#"
-          onClick={(e) => { e.preventDefault(); invoke('open_url', { url: 'mailto:hi@zongqir.com' }); }}
+          onClick={handleCopyContactEmail}
           style={{
             fontSize: 12,
             color: 'var(--accent-blue, #3b82f6)',
@@ -46,7 +66,7 @@ function AboutSection({
           onMouseEnter={(e) => e.target.style.opacity = '1'}
           onMouseLeave={(e) => e.target.style.opacity = '0.8'}
         >
-          Contact: hi@zongqir.com
+          {contactCopied ? `${t('item.copied')}: hi@zongqir.com` : 'Contact: hi@zongqir.com'}
         </a>
         <div style={{
           display: 'inline-block',

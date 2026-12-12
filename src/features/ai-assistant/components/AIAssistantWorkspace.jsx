@@ -34,6 +34,7 @@ import {
 } from '../utils/aiActionStorage';
 import { applyAccentColor } from '../../../hooks/useTheme';
 import { runCustomAiAction } from '../services/promptAssistantService';
+import useAppStore from '../../../store/useAppStore';
 import './AIAssistantWorkspace.css';
 
 function AIAssistantWorkspace({
@@ -223,9 +224,11 @@ function AIAssistantWorkspace({
     }
   };
 
-  // 替换原卡片内容
+  const canReplaceOriginal = Boolean(item?.id) && sourceType !== 'image' && item?.type !== 'image';
+
+  // 替换原卡片内容（图片卡片禁止覆写 content，防止破坏 [Image: ...] 标识）
   const handleReplaceOriginal = async () => {
-    if (!resultText.trim() || !item?.id) return;
+    if (!resultText.trim() || !canReplaceOriginal) return;
     try {
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
@@ -245,11 +248,18 @@ function AIAssistantWorkspace({
     }
   };
 
-  // 另存为新项
+  // 另存为新项（显式入库，避免 copy_plain_text 自写过滤导致无法新增卡片）
   const handleSaveAsNew = async () => {
     if (!resultText.trim()) return;
     try {
-      await invoke('copy_plain_text', { text: resultText });
+      await invoke('add_clipboard_item_manual', {
+        contentType: 'text',
+        content: resultText,
+        source: 'AI',
+        autoFavorite: false,
+        dedupeByHash: true,
+      });
+      await useAppStore.getState().loadItems();
       setSavedNewSuccess(true);
       onFeedback?.(t('aiAssistant.saveAsNewSuccess'));
     } catch (err) {
@@ -642,18 +652,20 @@ function AIAssistantWorkspace({
             </span>
           </button>
 
-          <button
-            type="button"
-            className={`ai-workspace-btn primary ${replacedSuccess ? 'success' : ''}`}
-            onClick={handleReplaceOriginal}
-            disabled={!resultText.trim() || running}
-            title={t('aiAssistant.replaceOriginal')}
-          >
-            {replacedSuccess ? <Check size={13} /> : <Wand2 size={13} />}
-            <span>
-              {replacedSuccess ? t('aiAssistant.replaceSuccess') : t('aiAssistant.replaceOriginal')}
-            </span>
-          </button>
+          {canReplaceOriginal && (
+            <button
+              type="button"
+              className={`ai-workspace-btn primary ${replacedSuccess ? 'success' : ''}`}
+              onClick={handleReplaceOriginal}
+              disabled={!resultText.trim() || running}
+              title={t('aiAssistant.replaceOriginal')}
+            >
+              {replacedSuccess ? <Check size={13} /> : <Wand2 size={13} />}
+              <span>
+                {replacedSuccess ? t('aiAssistant.replaceSuccess') : t('aiAssistant.replaceOriginal')}
+              </span>
+            </button>
+          )}
         </div>
       </footer>
 

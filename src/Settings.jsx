@@ -36,13 +36,17 @@ const normalizeSearchText = (value) => (
     .trim()
 );
 
-const VALID_SETTINGS_TABS = new Set(['general', 'shortcuts', 'integrations', 'data', 'about']);
+const VALID_SETTINGS_TABS = new Set(['general', 'shortcuts', 'integrations', 'dataSecurity', 'about']);
 
 const normalizeSettingsTab = (tab) => {
-  const key = String(tab || '').trim().toLowerCase();
+  const raw = String(tab || '').trim();
+  if (VALID_SETTINGS_TABS.has(raw)) return raw;
+  const key = raw.toLowerCase();
   if (VALID_SETTINGS_TABS.has(key)) return key;
   if (['ai', 'ocr', 'mcp', 'share', 'collector', 'email'].includes(key)) return 'integrations';
-  if (['security', 'lock', 'backup', 'export', 'import'].includes(key)) return 'data';
+  if (['data', 'datasecurity', 'security', 'lock', 'backup', 'export', 'import'].includes(key)) {
+    return 'dataSecurity';
+  }
   return 'general';
 };
 

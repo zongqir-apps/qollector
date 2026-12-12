@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 export const copyItemToClipboard = async (item, options = {}) => {
   return invoke('copy_item', {
     item,
-    skip_touch: Boolean(options?.skipTouch),
+    skipTouch: Boolean(options?.skipTouch),
   });
 };
 
