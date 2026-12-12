@@ -54,11 +54,24 @@ impl PlatformDragOut for MacosDragOutBackend {
             let temp_dir = std::env::temp_dir().join("qollect_drag_links");
             std::fs::create_dir_all(&temp_dir)
                 .map_err(|e| DragOutError::Native(format!("create temp dir: {e}")))?;
+            let session_dir = temp_dir.join(format!("links_{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&session_dir)
+                .map_err(|e| DragOutError::Native(format!("create session dir: {e}")))?;
             let mut link_paths = Vec::with_capacity(valid_paths.len());
+            let mut used_names = std::collections::HashSet::new();
             for path in &valid_paths {
-                let name = path.file_name().unwrap_or_default();
-                let link_path = temp_dir.join(name);
-                let _ = std::fs::remove_file(&link_path);
+                let raw_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "item".to_string());
+                let mut candidate = raw_name.clone();
+                let mut suffix = 2usize;
+                while !used_names.insert(candidate.to_ascii_lowercase()) {
+                    candidate = format!("{}_{}", raw_name, suffix);
+                    suffix += 1;
+                }
+                let link_path = session_dir.join(&candidate);
                 std::os::unix::fs::symlink(path, &link_path)
                     .map_err(|e| DragOutError::Native(format!("symlink: {e}")))?;
                 link_paths.push(link_path);

@@ -14,7 +14,51 @@ impl WindowsNativeOcr {
         use windows::Media::Ocr::OcrEngine;
         use windows::Storage::StorageFile;
 
-        let path = HSTRING::from(image_path);
+        struct TempFileGuard(Option<std::path::PathBuf>);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if let Some(ref p) = self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+
+        // WinRT StorageFile::GetFileFromPathAsync requires a normalized absolute Win32 path
+        // WITHOUT the `\\?\` extended-length prefix.
+        let canonical = std::fs::canonicalize(image_path)
+            .map_err(|e| OcrError::ImageError(format!("Failed to resolve image path: {}", e)))?;
+        let canonical_str = canonical.to_string_lossy();
+        let clean_path = canonical_str
+            .strip_prefix("\\\\?\\")
+            .unwrap_or(&canonical_str)
+            .to_string();
+
+        // Windows.Media.Ocr rejects images wider/taller than OcrEngine::MaxImageDimension (typically 2600px).
+        let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).min(2400);
+        let mut temp_guard = TempFileGuard(None);
+        let effective_path = if let Ok((w, h)) = image::image_dimensions(&clean_path) {
+            if w > max_dim || h > max_dim {
+                let img = image::open(&clean_path).map_err(|e| {
+                    OcrError::ImageError(format!("Failed to decode oversized image for OCR: {}", e))
+                })?;
+                let resized = crate::core::thumbnail::generate_thumbnail(&img, max_dim);
+                let tmp = std::env::temp_dir()
+                    .join(format!("qollect_win_ocr_{}.png", uuid::Uuid::new_v4()));
+                resized.save(&tmp).map_err(|e| {
+                    OcrError::ImageError(format!("Failed to write downscaled OCR image: {}", e))
+                })?;
+                let tmp_str = tmp.to_string_lossy().to_string();
+                let tmp_clean = tmp_str.strip_prefix("\\\\?\\").unwrap_or(&tmp_str).to_string();
+                temp_guard.0 = Some(tmp);
+                tmp_clean
+            } else {
+                clean_path
+            }
+        } else {
+            clean_path
+        };
+
+        let path = HSTRING::from(effective_path);
         let file = StorageFile::GetFileFromPathAsync(&path)
             .map_err(|e| OcrError::EngineError(format!("Failed to open file: {}", e)))?
             .get()
@@ -86,7 +130,10 @@ impl OcrProvider for WindowsNativeOcr {
     }
 
     async fn is_available(&self) -> bool {
-        // Windows.Media.Ocr is available on Windows 10+
-        true
+        tokio::task::spawn_blocking(|| {
+            windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+        })
+        .await
+        .unwrap_or(false)
     }
 }

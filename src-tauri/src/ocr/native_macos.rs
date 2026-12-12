@@ -9,11 +9,37 @@ impl MacNativeOcr {
     }
 
     fn do_recognize(image_path: &str) -> Result<String, OcrError> {
+        use cocoa::base::{id, nil};
+        use cocoa::foundation::NSAutoreleasePool;
         use objc::runtime::{Class, Object, BOOL, YES};
         use objc::{msg_send, sel, sel_impl};
         use std::ffi::CString;
 
+        struct PoolGuard(id);
+        impl Drop for PoolGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.0 != nil {
+                        self.0.drain();
+                    }
+                }
+            }
+        }
+
+        struct ObjcOwned(*mut Object);
+        impl Drop for ObjcOwned {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        let _: () = msg_send![self.0, release];
+                    }
+                }
+            }
+        }
+
         unsafe {
+            let _pool = PoolGuard(NSAutoreleasePool::new(nil));
+
             // Load image: NSImage -> CGImage
             let ns_string_cls = Class::get("NSString")
                 .ok_or_else(|| OcrError::EngineError("NSString class not found".into()))?;
@@ -24,22 +50,21 @@ impl MacNativeOcr {
 
             let ns_image_cls = Class::get("NSImage")
                 .ok_or_else(|| OcrError::EngineError("NSImage class not found".into()))?;
-            let ns_image: *mut Object = msg_send![ns_image_cls, alloc];
-            let ns_image: *mut Object = msg_send![ns_image, initWithContentsOfFile: ns_path];
-            if ns_image.is_null() {
+            let ns_image_raw: *mut Object = msg_send![ns_image_cls, alloc];
+            let ns_image_raw: *mut Object = msg_send![ns_image_raw, initWithContentsOfFile: ns_path];
+            if ns_image_raw.is_null() {
                 return Err(OcrError::ImageError(format!(
                     "Failed to load image: {}",
                     image_path
                 )));
             }
+            let ns_image = ObjcOwned(ns_image_raw);
 
-            // Get CGImage from NSImage
-            let cg_rect = cocoa::foundation::NSRect::new(
-                cocoa::foundation::NSPoint::new(0.0, 0.0),
-                cocoa::foundation::NSSize::new(0.0, 0.0),
-            );
+            // Get full-resolution CGImage from NSImage by passing NULL for proposedDestRect
+            let null_rect: *mut cocoa::foundation::NSRect = std::ptr::null_mut();
             let null_ptr: *mut Object = std::ptr::null_mut();
-            let cg_image: *mut Object = msg_send![ns_image, CGImageForProposedRect: &cg_rect context: null_ptr hints: null_ptr];
+            let cg_image: *mut Object =
+                msg_send![ns_image.0, CGImageForProposedRect: null_rect context: null_ptr hints: null_ptr];
             if cg_image.is_null() {
                 return Err(OcrError::ImageError("Failed to get CGImage".into()));
             }
@@ -47,18 +72,30 @@ impl MacNativeOcr {
             // Create VNImageRequestHandler
             let handler_cls = Class::get("VNImageRequestHandler")
                 .ok_or_else(|| OcrError::EngineError("VNImageRequestHandler not found".into()))?;
-            let handler: *mut Object = msg_send![handler_cls, alloc];
+            let handler_raw: *mut Object = msg_send![handler_cls, alloc];
             let options_cls = Class::get("NSDictionary")
                 .ok_or_else(|| OcrError::EngineError("NSDictionary not found".into()))?;
             let empty_dict: *mut Object = msg_send![options_cls, dictionary];
-            let handler: *mut Object =
-                msg_send![handler, initWithCGImage: cg_image options: empty_dict];
+            let handler_raw: *mut Object =
+                msg_send![handler_raw, initWithCGImage: cg_image options: empty_dict];
+            if handler_raw.is_null() {
+                return Err(OcrError::EngineError(
+                    "Failed to initialize VNImageRequestHandler".into(),
+                ));
+            }
+            let handler = ObjcOwned(handler_raw);
 
             // Create VNRecognizeTextRequest
             let request_cls = Class::get("VNRecognizeTextRequest")
                 .ok_or_else(|| OcrError::EngineError("VNRecognizeTextRequest not found".into()))?;
-            let request: *mut Object = msg_send![request_cls, alloc];
-            let request: *mut Object = msg_send![request, init];
+            let request_raw: *mut Object = msg_send![request_cls, alloc];
+            let request_raw: *mut Object = msg_send![request_raw, init];
+            if request_raw.is_null() {
+                return Err(OcrError::EngineError(
+                    "Failed to initialize VNRecognizeTextRequest".into(),
+                ));
+            }
+            let request = ObjcOwned(request_raw);
 
             // Set recognition languages: Chinese + English
             let ns_array_cls = Class::get("NSArray")
@@ -67,25 +104,33 @@ impl MacNativeOcr {
             let lang_en: *mut Object = msg_send![ns_string_cls, stringWithUTF8String: CString::new("en").unwrap().as_ptr()];
             let langs: *mut Object =
                 msg_send![ns_array_cls, arrayWithObjects: &[lang_zh, lang_en][0] count: 2usize];
-            let _: () = msg_send![request, setRecognitionLanguages: langs];
+            let _: () = msg_send![request.0, setRecognitionLanguages: langs];
 
             // Set accurate recognition level (1 = accurate)
-            let _: () = msg_send![request, setRecognitionLevel: 1i64];
+            let _: () = msg_send![request.0, setRecognitionLevel: 1i64];
 
             // Perform request
-            let requests: *mut Object = msg_send![ns_array_cls, arrayWithObject: request];
+            let requests: *mut Object = msg_send![ns_array_cls, arrayWithObject: request.0];
             let mut error: *mut Object = std::ptr::null_mut();
-            let success: BOOL = msg_send![handler, performRequests: requests error: &mut error];
+            let success: BOOL = msg_send![handler.0, performRequests: requests error: &mut error];
 
             if success != YES {
-                let desc: *mut Object = msg_send![error, localizedDescription];
-                let c_str: *const i8 = msg_send![desc, UTF8String];
-                let err_msg = if c_str.is_null() {
-                    "Unknown Vision error".to_string()
+                let err_msg = if !error.is_null() {
+                    let desc: *mut Object = msg_send![error, localizedDescription];
+                    let c_str: *const i8 = if !desc.is_null() {
+                        msg_send![desc, UTF8String]
+                    } else {
+                        std::ptr::null()
+                    };
+                    if c_str.is_null() {
+                        "Unknown Vision error".to_string()
+                    } else {
+                        std::ffi::CStr::from_ptr(c_str)
+                            .to_string_lossy()
+                            .into_owned()
+                    }
                 } else {
-                    std::ffi::CStr::from_ptr(c_str)
-                        .to_string_lossy()
-                        .into_owned()
+                    "Unknown Vision error".to_string()
                 };
                 return Err(OcrError::EngineError(format!(
                     "Vision request failed: {}",
@@ -94,7 +139,7 @@ impl MacNativeOcr {
             }
 
             // Extract results
-            let results: *mut Object = msg_send![request, results];
+            let results: *mut Object = msg_send![request.0, results];
             let count: usize = msg_send![results, count];
             let mut text_parts: Vec<String> = Vec::new();
 
@@ -152,7 +197,7 @@ impl OcrProvider for MacNativeOcr {
     }
 
     async fn is_available(&self) -> bool {
-        // Vision framework is available on macOS 10.15+
-        true
+        objc::runtime::Class::get("VNImageRequestHandler").is_some()
+            && objc::runtime::Class::get("VNRecognizeTextRequest").is_some()
     }
 }

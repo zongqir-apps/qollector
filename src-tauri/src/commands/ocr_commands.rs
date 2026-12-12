@@ -125,7 +125,12 @@ fn validate_managed_ocr_image_path(
     if meta.len() > MAX_OCR_IMAGE_BYTES {
         return Err("OCR image exceeds 32MB size limit".to_string());
     }
-    Ok(canonical.to_string_lossy().to_string())
+    let canonical_str = canonical.to_string_lossy();
+    let clean = canonical_str
+        .strip_prefix("\\\\?\\")
+        .unwrap_or(&canonical_str)
+        .to_string();
+    Ok(clean)
 }
 
 #[tauri::command]

@@ -133,45 +133,62 @@ pub async fn add_clipboard_item_manual(
             item
         }
         "image" => {
-            let image_data = base64::engine::general_purpose::STANDARD
-                .decode(&content)
-                .map_err(|e| format!("Base64 解码失败: {}", e))?;
-
-            let img = image::load_from_memory(&image_data)
-                .map_err(|e| format!("无效的图片数据: {}", e))?;
-
             let image_dir = app_dir.join("images");
-            std::fs::create_dir_all(&image_dir).map_err(|e| format!("创建图片目录失败: {}", e))?;
+            let content_b64 = content;
+            let (filename, image_paths_json, image_hash) = tokio::task::spawn_blocking(
+                move || -> Result<(String, String, String), String> {
+                    if content_b64.len() > 70 * 1024 * 1024 {
+                        return Err("图片数据超过 50MB 限制".to_string());
+                    }
+                    let image_data = base64::engine::general_purpose::STANDARD
+                        .decode(&content_b64)
+                        .map_err(|e| format!("Base64 解码失败: {}", e))?;
 
-            let timestamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| format!("获取时间戳失败: {}", e))?
-                .as_millis();
-            let unique_suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
-            let filename = format!("{}_{}.png", timestamp, unique_suffix);
-            let thumb_filename = format!("{}_{}_thumb.png", timestamp, unique_suffix);
+                    let img = image::load_from_memory(&image_data)
+                        .map_err(|e| format!("无效的图片数据: {}", e))?;
+                    let rgba = img.to_rgba8();
+                    let image_hash =
+                        ClipboardItem::calculate_rgba_hash(img.width(), img.height(), rgba.as_raw());
 
-            let image_path = image_dir.join(&filename);
-            let thumb_path = image_dir.join(&thumb_filename);
+                    std::fs::create_dir_all(&image_dir)
+                        .map_err(|e| format!("创建图片目录失败: {}", e))?;
 
-            std::fs::write(&image_path, &image_data).map_err(|e| format!("保存图片失败: {}", e))?;
+                    let timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|e| format!("获取时间戳失败: {}", e))?
+                        .as_millis();
+                    let unique_suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+                    let filename = format!("{}_{}.png", timestamp, unique_suffix);
+                    let thumb_filename = format!("{}_{}_thumb.png", timestamp, unique_suffix);
 
-            let thumbnail = crate::core::thumbnail::generate_thumbnail(&img, 300);
-            if let Err(e) = thumbnail.save(&thumb_path) {
-                let _ = std::fs::remove_file(&image_path);
-                return Err(format!("保存缩略图失败: {}", e));
-            }
-            let image_paths_json = json!({
-                "original": image_path.to_string_lossy().to_string(),
-                "thumbnail": thumb_path.to_string_lossy().to_string(),
-            })
-            .to_string();
+                    let image_path = image_dir.join(&filename);
+                    let thumb_path = image_dir.join(&thumb_filename);
+
+                    std::fs::write(&image_path, &image_data)
+                        .map_err(|e| format!("保存图片失败: {}", e))?;
+
+                    let thumbnail = crate::core::thumbnail::generate_thumbnail(&img, 300);
+                    if let Err(e) = thumbnail.save(&thumb_path) {
+                        let _ = std::fs::remove_file(&image_path);
+                        return Err(format!("保存缩略图失败: {}", e));
+                    }
+                    let image_paths_json = json!({
+                        "original": image_path.to_string_lossy().to_string(),
+                        "thumbnail": thumb_path.to_string_lossy().to_string(),
+                    })
+                    .to_string();
+
+                    Ok((filename, image_paths_json, image_hash))
+                },
+            )
+            .await
+            .map_err(|e| format!("图片处理任务失败: {}", e))??;
 
             let mut item =
                 ClipboardItem::new_text(format!("[Image: {}]", filename), metadata.clone());
             item.type_ = "image".to_string();
             item.image_paths = Some(image_paths_json);
-            item.content_hash = ClipboardItem::calculate_image_hash(&image_data);
+            item.content_hash = image_hash;
 
             item
         }

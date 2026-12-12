@@ -208,126 +208,127 @@ pub async fn export_data(
     .map_err(|e| format!("打开保存对话框失败: {}", e))?
     .ok_or_else(|| "CANCELLED".to_string())?;
 
-    // 查询所有未删除条目
+    // 查询所有未删除条目与批量原始富文本格式（单次查询替代 N+1 查询）
     let items = manager
         .get_all_items()
         .await
         .map_err(|e| format!("查询数据失败: {}", e))?;
+    let mut raw_formats_map = manager
+        .get_all_raw_formats_map()
+        .await
+        .unwrap_or_default();
 
-    let mut zip_buf = Vec::new();
-    {
-        let cursor = Cursor::new(&mut zip_buf);
-        let mut zip = zip::ZipWriter::new(cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+    // 将图片读取、ZIP 压缩、Argon2id 加密和落盘全部卸载到 blocking 线程，避免阻塞 Tokio worker
+    let image_dir = manager.image_dir().to_path_buf();
+    let save_path_for_io = save_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut zip_buf = Vec::new();
+        {
+            let cursor = Cursor::new(&mut zip_buf);
+            let mut zip = zip::ZipWriter::new(cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let b64 = base64::engine::general_purpose::STANDARD;
 
-        // 构建导出条目，处理图片路径
-        let mut export_items: Vec<ExportItem> = Vec::new();
-        for item in &items {
-            let mut ei = ExportItem::from(item);
+            let mut export_items: Vec<ExportItem> = Vec::with_capacity(items.len());
+            for item in &items {
+                let mut ei = ExportItem::from(item);
 
-            if include_images && item.type_ == "image" {
-                if let Some(ref paths_str) = item.image_paths {
-                    if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
-                        let original = paths["original"].as_str().unwrap_or("");
-                        if !original.is_empty()
-                            && crate::core::safe_open::is_path_within_dir(
-                                std::path::Path::new(original),
-                                manager.image_dir(),
-                            )
-                        {
-                            if let Ok(img_data) = std::fs::read(original) {
-                                let filename = std::path::Path::new(original)
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("unknown.png");
-                                let zip_path = format!("images/{}", filename);
-                                zip.start_file(&zip_path, options)
-                                    .map_err(|e| format!("创建图片 zip 条目失败: {}", e))?;
-                                zip.write_all(&img_data)
-                                    .map_err(|e| format!("写入图片到 zip 失败: {}", e))?;
+                if include_images && item.type_ == "image" {
+                    if let Some(ref paths_str) = item.image_paths {
+                        if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
+                            let original = paths["original"].as_str().unwrap_or("");
+                            if !original.is_empty()
+                                && crate::core::safe_open::is_path_within_dir(
+                                    std::path::Path::new(original),
+                                    &image_dir,
+                                )
+                            {
+                                if let Ok(img_data) = std::fs::read(original) {
+                                    let filename = std::path::Path::new(original)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("unknown.png");
+                                    let zip_path = format!("images/{}", filename);
+                                    zip.start_file(&zip_path, options)
+                                        .map_err(|e| format!("创建图片 zip 条目失败: {}", e))?;
+                                    zip.write_all(&img_data)
+                                        .map_err(|e| format!("写入图片到 zip 失败: {}", e))?;
 
-                                // 更新路径为相对路径
-                                let mut new_paths = paths.clone();
-                                new_paths["original"] = serde_json::Value::String(zip_path.clone());
+                                    let mut new_paths = paths.clone();
+                                    new_paths["original"] =
+                                        serde_json::Value::String(zip_path.clone());
 
-                                // 缩略图也处理
-                                if let Some(thumb) = paths["thumbnail"].as_str() {
-                                    if !thumb.is_empty()
-                                        && crate::core::safe_open::is_path_within_dir(
-                                            std::path::Path::new(thumb),
-                                            manager.image_dir(),
-                                        )
-                                    {
-                                        if let Ok(thumb_data) = std::fs::read(thumb) {
-                                            let thumb_name = std::path::Path::new(thumb)
-                                                .file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("unknown_thumb.png");
-                                            let thumb_zip = format!("images/{}", thumb_name);
-                                            zip.start_file(&thumb_zip, options)
-                                                .map_err(|e| format!("创建缩略图 zip 条目失败: {}", e))?;
-                                            zip.write_all(&thumb_data)
-                                                .map_err(|e| format!("写入缩略图到 zip 失败: {}", e))?;
-                                            new_paths["thumbnail"] =
-                                                serde_json::Value::String(thumb_zip);
+                                    if let Some(thumb) = paths["thumbnail"].as_str() {
+                                        if !thumb.is_empty()
+                                            && crate::core::safe_open::is_path_within_dir(
+                                                std::path::Path::new(thumb),
+                                                &image_dir,
+                                            )
+                                        {
+                                            if let Ok(thumb_data) = std::fs::read(thumb) {
+                                                let thumb_name = std::path::Path::new(thumb)
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("unknown_thumb.png");
+                                                let thumb_zip = format!("images/{}", thumb_name);
+                                                zip.start_file(&thumb_zip, options).map_err(
+                                                    |e| format!("创建缩略图 zip 条目失败: {}", e),
+                                                )?;
+                                                zip.write_all(&thumb_data).map_err(|e| {
+                                                    format!("写入缩略图到 zip 失败: {}", e)
+                                                })?;
+                                                new_paths["thumbnail"] =
+                                                    serde_json::Value::String(thumb_zip);
+                                            }
                                         }
                                     }
+                                    ei.image_paths = Some(new_paths.to_string());
                                 }
-                                ei.image_paths = Some(new_paths.to_string());
                             }
                         }
                     }
+                } else if !include_images && item.type_ == "image" {
+                    ei.image_paths = None;
                 }
-            } else if !include_images && item.type_ == "image" {
-                // 不含图片时清空路径
-                ei.image_paths = None;
-            }
 
-            export_items.push(ei);
-        }
-
-        // Query raw formats for text/link items
-        for (idx, item) in items.iter().enumerate() {
-            if item.type_ == "text" || item.type_ == "link" {
-                if let Ok(formats) = manager.get_raw_formats(&item.id).await {
-                    if !formats.is_empty() {
-                        let b64 = base64::engine::general_purpose::STANDARD;
-                        export_items[idx].raw_formats = Some(
-                            formats
-                                .into_iter()
-                                .map(|(mime_type, data)| ExportRawFormat {
-                                    mime_type,
-                                    data: b64.encode(&data),
-                                })
-                                .collect(),
-                        );
+                if item.type_ == "text" || item.type_ == "link" {
+                    if let Some(formats) = raw_formats_map.remove(&item.id) {
+                        if !formats.is_empty() {
+                            ei.raw_formats = Some(
+                                formats
+                                    .into_iter()
+                                    .map(|(mime_type, data)| ExportRawFormat {
+                                        mime_type,
+                                        data: b64.encode(&data),
+                                    })
+                                    .collect(),
+                            );
+                        }
                     }
                 }
+
+                export_items.push(ei);
             }
+
+            let export_data = ExportData {
+                version: 2,
+                exported_at: chrono::Utc::now().to_rfc3339(),
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                items: export_items,
+            };
+
+            let json = serde_json::to_string_pretty(&export_data)
+                .map_err(|e| format!("序列化失败: {}", e))?;
+
+            zip.start_file("data.json", options)
+                .map_err(|e| format!("创建 zip 条目失败: {}", e))?;
+            zip.write_all(json.as_bytes())
+                .map_err(|e| format!("写入 zip 失败: {}", e))?;
+
+            zip.finish().map_err(|e| format!("完成 zip 失败: {}", e))?;
         }
 
-        let export_data = ExportData {
-            version: 2,
-            exported_at: chrono::Utc::now().to_rfc3339(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-            items: export_items,
-        };
-
-        let json =
-            serde_json::to_string_pretty(&export_data).map_err(|e| format!("序列化失败: {}", e))?;
-
-        zip.start_file("data.json", options)
-            .map_err(|e| format!("创建 zip 条目失败: {}", e))?;
-        zip.write_all(json.as_bytes())
-            .map_err(|e| format!("写入 zip 失败: {}", e))?;
-
-        zip.finish().map_err(|e| format!("完成 zip 失败: {}", e))?;
-    }
-
-    // 加密或直接写入（卸载到 blocking 线程，避免 Argon2id / 磁盘 I/O 阻塞 Tokio worker）
-    let save_path_for_io = save_path.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
         let final_data = if let Some(ref pwd) = password {
             encrypt_data(&zip_buf, pwd)?
         } else {

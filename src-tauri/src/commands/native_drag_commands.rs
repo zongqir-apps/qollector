@@ -190,15 +190,26 @@ pub async fn start_native_file_drag(
         return Err("no paths provided".to_string());
     }
 
-    let parsed_paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let operation = parse_operation(operation)?;
-    let request = DragOutRequest {
-        paths: parsed_paths,
-        operation,
-    };
-
     let backend_arc = Arc::clone(backend.inner());
     tokio::task::spawn_blocking(move || {
+        let mut safe_paths: Vec<PathBuf> = Vec::with_capacity(paths.len());
+        for raw in &paths {
+            let canonical = crate::core::safe_open::canonicalize_non_unc_path(raw)?;
+            if crate::core::safe_open::is_sensitive_app_data_path(&canonical) {
+                return Err("Dragging internal application data files is blocked for security".to_string());
+            }
+            let clean_str = canonical.to_string_lossy();
+            let normalized = clean_str
+                .strip_prefix("\\\\?\\")
+                .map(PathBuf::from)
+                .unwrap_or(canonical);
+            safe_paths.push(normalized);
+        }
+        let request = DragOutRequest {
+            paths: safe_paths,
+            operation,
+        };
         backend_arc
             .start_file_drag(app, window, request)
             .map_err(|e| e.to_string())

@@ -126,9 +126,19 @@ fn create_link_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, DragOutError> {
         .map_err(|e| DragOutError::Native(format!("create link session dir: {e}")))?;
 
     let mut lnk_paths = Vec::with_capacity(paths.len());
+    let mut used_names = std::collections::HashSet::new();
     for path in paths {
-        let stem = path.file_name().unwrap_or_default().to_string_lossy();
-        let lnk_name = format!("{}.lnk", stem);
+        let base_stem = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "item".to_string());
+        let mut lnk_name = format!("{}.lnk", base_stem);
+        let mut suffix = 2usize;
+        while !used_names.insert(lnk_name.to_ascii_lowercase()) {
+            lnk_name = format!("{}_{}.lnk", base_stem, suffix);
+            suffix += 1;
+        }
         let lnk_path = session_dir.join(&lnk_name);
         create_shortcut(path, &lnk_path)?;
         lnk_paths.push(lnk_path);

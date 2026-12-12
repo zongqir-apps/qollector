@@ -5,7 +5,7 @@ pub mod windows {
     use async_trait::async_trait;
     use parking_lot::Mutex;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::mpsc;
     use std::sync::Arc;
     use std::sync::LazyLock;
@@ -22,6 +22,9 @@ pub mod windows {
         LazyLock::new(|| Mutex::new(None));
     /// Win32 thread ID hosting the hidden clipboard listener window (for clean WM_QUIT shutdown).
     static LISTENER_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+    /// Shutdown signal so the clipboard listener worker thread exits promptly on app exit.
+    static LISTENER_STOPPED: AtomicBool = AtomicBool::new(false);
+    const MAX_APP_NAME_CACHE_ENTRIES: usize = 512;
     /// Low-frequency fallback check solely for rare remote-desktop clipboard-chain edge cases.
     const CLIPBOARD_FALLBACK_POLL_MS: u64 = 3000;
     const CLIPBOARD_READ_RETRIES: usize = 8;
@@ -30,6 +33,8 @@ pub mod windows {
     const INTERNAL_SEQUENCE_CAPTURE_DELAY_MS: u64 = 5;
 
     pub fn stop_windows_clipboard_listener() {
+        LISTENER_STOPPED.store(true, Ordering::SeqCst);
+        *CLIPBOARD_EVENT_TX.lock() = None;
         let tid = LISTENER_THREAD_ID.swap(0, Ordering::SeqCst);
         if tid != 0 {
             unsafe {
@@ -251,6 +256,7 @@ pub mod windows {
     #[async_trait]
     impl PlatformClipboard for WindowsClipboard {
         fn register_listener(&self, callback: ClipboardCallback) -> Result<(), ClipboardError> {
+            LISTENER_STOPPED.store(false, Ordering::SeqCst);
             let (event_tx, event_rx) = mpsc::sync_channel::<()>(4);
             *CLIPBOARD_EVENT_TX.lock() = Some(event_tx);
 
@@ -275,9 +281,18 @@ pub mod windows {
             std::thread::spawn(move || {
                 println!("Clipboard event listener started...");
                 loop {
-                    let _ = event_rx.recv_timeout(std::time::Duration::from_millis(
+                    if LISTENER_STOPPED.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match event_rx.recv_timeout(std::time::Duration::from_millis(
                         CLIPBOARD_FALLBACK_POLL_MS,
-                    ));
+                    )) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    if LISTENER_STOPPED.load(Ordering::SeqCst) {
+                        break;
+                    }
                     // Coalesce burst notifications into a single read pass
                     while event_rx.try_recv().is_ok() {}
 
@@ -327,13 +342,21 @@ pub mod windows {
 
                         println!("Clipboard change detected (sequence: {})", sequence);
 
+                        let advance_last_sequence = |seq: u32| {
+                            let mut last = last_sequence.lock();
+                            // Monotonic wrapping advance so a slow read retry never rolls back
+                            // `last_sequence` behind a newer `set_content()` write.
+                            if seq.wrapping_sub(*last) < 0x8000_0000 {
+                                *last = seq;
+                            }
+                        };
+
                         // Synchronously honor password-manager ignore formats BEFORE reading
                         // clipboard content to eliminate the async TOCTOU window.
                         if should_ignore_sensitive_clipboard()
                             && Self::is_sensitive_ignore_format_present()
                         {
-                            let mut last = last_sequence.lock();
-                            *last = sequence;
+                            advance_last_sequence(sequence);
                             println!(
                                 "[Clipboard] Skip capture synchronously: sensitive format present (sequence: {})",
                                 sequence
@@ -349,9 +372,7 @@ pub mod windows {
                             CLIPBOARD_READ_RETRY_DELAY_MS,
                         ) {
                             Ok(content) => {
-                                let mut last = last_sequence.lock();
-                                *last = sequence;
-                                drop(last);
+                                advance_last_sequence(sequence);
 
                                 // Spawn async callback on Tauri's shared runtime so listener thread is not blocked
                                 let fut = callback(content, metadata);
@@ -367,16 +388,14 @@ pub mod windows {
                                 });
                             }
                             Err(ClipboardError::UnsupportedType) => {
-                                let mut last = last_sequence.lock();
-                                *last = sequence;
+                                advance_last_sequence(sequence);
                                 println!(
                                     "Ignoring unsupported clipboard content (sequence: {})",
                                     sequence
                                 );
                             }
                             Err(error) => {
-                                let mut last = last_sequence.lock();
-                                *last = sequence;
+                                advance_last_sequence(sequence);
                                 eprintln!(
                                     "Failed to get clipboard content (sequence={}): {}",
                                     sequence, error
@@ -600,7 +619,7 @@ pub mod windows {
                         if let Some(rgba) = image::RgbaImage::from_raw(
                             img.width as u32,
                             img.height as u32,
-                            img.bytes.to_vec(),
+                            img.bytes.into_owned(),
                         ) {
                             let mut buffer = Vec::new();
                             use image::codecs::png::PngEncoder;
@@ -1561,12 +1580,18 @@ pub mod windows {
                 }
             }
 
+            let cache_insert = |key: String, val: String| {
+                let mut cache = APP_NAME_CACHE.lock();
+                if cache.len() >= MAX_APP_NAME_CACHE_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(key, val);
+            };
+
             // priority 1: ProductName from exe version info
             if let Some(product_name) = Self::get_product_name_from_exe(exe_path) {
                 if !product_name.is_empty() {
-                    APP_NAME_CACHE
-                        .lock()
-                        .insert(exe_path.to_string(), product_name.clone());
+                    cache_insert(exe_path.to_string(), product_name.clone());
                     return product_name;
                 }
             }
@@ -1576,9 +1601,7 @@ pub mod windows {
                 let candidate = window_title[pos + 3..].trim();
                 if !candidate.is_empty() && candidate.len() < 50 {
                     let name = candidate.to_string();
-                    APP_NAME_CACHE
-                        .lock()
-                        .insert(exe_path.to_string(), name.clone());
+                    cache_insert(exe_path.to_string(), name.clone());
                     return name;
                 }
             }
@@ -1590,9 +1613,7 @@ pub mod windows {
                 .unwrap_or("Unknown")
                 .to_string();
 
-            APP_NAME_CACHE
-                .lock()
-                .insert(exe_path.to_string(), file_name.clone());
+            cache_insert(exe_path.to_string(), file_name.clone());
             file_name
         }
 

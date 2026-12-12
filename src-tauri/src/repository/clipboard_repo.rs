@@ -2362,6 +2362,25 @@ impl ClipboardRepository {
         Ok(results)
     }
 
+    /// Batch-fetch all raw clipboard formats in a single query (eliminates N+1 queries during export).
+    pub async fn get_all_raw_formats_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, Vec<(String, Vec<u8>)>>, sqlx::Error> {
+        let rows: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT item_id, mime_type, data FROM clipboard_raw_formats",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut map: std::collections::HashMap<String, Vec<(String, Vec<u8>)>> =
+            std::collections::HashMap::new();
+        for (item_id, mime_type, compressed) in rows {
+            let data = zstd::decode_all(compressed.as_slice()).unwrap_or(compressed);
+            map.entry(item_id).or_default().push((mime_type, data));
+        }
+        Ok(map)
+    }
+
     /// Delete all raw format data for an item.
     pub async fn delete_raw_formats(&self, item_id: &str) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")

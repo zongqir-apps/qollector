@@ -401,14 +401,18 @@ impl ClipboardItem {
     /// Calculate stable image content hash from decoded RGBA pixels,
     /// so duplicate images in different container/compression formats
     /// (e.g. BMP/DIB vs PNG) produce identical hashes.
+    pub fn calculate_rgba_hash(width: u32, height: u32, rgba_bytes: &[u8]) -> String {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&width.to_le_bytes());
+        hasher.update(&height.to_le_bytes());
+        hasher.update(rgba_bytes);
+        hasher.finalize().to_hex().to_string()
+    }
+
     pub fn calculate_image_hash(image_bytes: &[u8]) -> String {
         if let Ok(img) = image::load_from_memory(image_bytes) {
             let rgba = img.to_rgba8();
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(&img.width().to_le_bytes());
-            hasher.update(&img.height().to_le_bytes());
-            hasher.update(rgba.as_raw());
-            hasher.finalize().to_hex().to_string()
+            Self::calculate_rgba_hash(img.width(), img.height(), rgba.as_raw())
         } else {
             blake3::hash(image_bytes).to_hex().to_string()
         }
