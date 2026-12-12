@@ -21,6 +21,7 @@ import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
 import { openItemPreview } from '../../utils/previewInteractionPolicy';
 import { buildSearchRequest } from '../../utils/searchRequestBuilder';
 import { getUserTags, searchItems } from '../../services/clipboardService';
+import { hydrateItemIfNeeded } from '../../store/modules/itemHydration';
 import { sendClipboardItemViaEmail } from '../../services/emailRelayService';
 import { getAiRetrievalFromMetadata } from '../../utils/filenameNaming';
 import { getTransformRule } from '../../utils/transforms/index.js';
@@ -933,9 +934,10 @@ function HistoryStream({ style }) {
         const transformId = actionKey.slice('transform:'.length);
         const rule = getTransformRule(transformId);
         if (rule && currentItem?.content) {
-          const transformed = rule.apply(currentItem.content, {
+          const fullItem = await hydrateItemIfNeeded(currentItem);
+          const transformed = rule.apply(fullItem.content || currentItem.content, {
             language: i18n?.language,
-            code_language: currentItem.code_language,
+            code_language: fullItem.code_language || currentItem.code_language,
           });
           if (typeof transformed === 'string' && transformed.length > 0) {
             await handleCopyPlainText(transformed, contextCopySource);
@@ -955,11 +957,12 @@ function HistoryStream({ style }) {
           closeContextMenu();
           return;
         case 'copyPlainText': {
-          const plainText = toPlainText(currentItem);
+          const fullItem = await hydrateItemIfNeeded(currentItem);
+          const plainText = toPlainText(fullItem);
           if (plainText) {
             await handleCopyPlainText(plainText, contextCopySource);
           } else {
-            await handleCopy(currentItem, contextCopySource);
+            await handleCopy(fullItem, contextCopySource);
           }
           closeContextMenu();
           return;

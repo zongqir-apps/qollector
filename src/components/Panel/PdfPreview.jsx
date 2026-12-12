@@ -10,6 +10,11 @@ function PdfPreview({ src }) {
   useEffect(() => {
     let cancelled = false;
     let pdfDoc = null;
+    let loadingTask = null;
+    let renderTask = null;
+
+    setLoading(true);
+    setError(false);
 
     (async () => {
       try {
@@ -19,15 +24,24 @@ function PdfPreview({ src }) {
           import.meta.url
         ).toString();
 
-        const loadingTask = pdfjsLib.getDocument(src);
+        loadingTask = pdfjsLib.getDocument(src);
         pdfDoc = await loadingTask.promise;
-        if (cancelled) { pdfDoc.destroy(); return; }
+        if (cancelled) {
+          void pdfDoc.destroy();
+          return;
+        }
 
         const page = await pdfDoc.getPage(1);
-        if (cancelled) { pdfDoc.destroy(); return; }
+        if (cancelled) {
+          void pdfDoc.destroy();
+          return;
+        }
 
         const canvas = canvasRef.current;
-        if (!canvas) { pdfDoc.destroy(); return; }
+        if (!canvas) {
+          void pdfDoc.destroy();
+          return;
+        }
 
         // Scale to fit ~400px width
         const desiredWidth = 400;
@@ -38,20 +52,34 @@ function PdfPreview({ src }) {
         canvas.width = viewport.width;
         canvas.height = viewport.height;
 
-        await page.render({
+        renderTask = page.render({
           canvasContext: canvas.getContext('2d'),
           viewport,
-        }).promise;
+        });
+        await renderTask.promise;
 
         if (!cancelled) setLoading(false);
       } catch {
-        if (!cancelled) { setError(true); setLoading(false); }
+        if (!cancelled) {
+          setError(true);
+          setLoading(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
-      if (pdfDoc) pdfDoc.destroy();
+      try {
+        renderTask?.cancel?.();
+      } catch {}
+      try {
+        void loadingTask?.destroy?.();
+      } catch {}
+      if (pdfDoc) {
+        try {
+          void pdfDoc.destroy();
+        } catch {}
+      }
     };
   }, [src]);
 

@@ -4,6 +4,7 @@ import { runPromptAssistantTask } from '../../../features/ai-assistant/services/
 import { getActionExecutionPreset } from '../../../features/ai-assistant/constants/actionProfiles';
 import { resolveOutputLanguageFromUi } from '../../../features/ai-assistant/utils/language';
 import { getUserTags } from '../../../services/clipboardService';
+import { hydrateItemsIfNeeded } from '../../../store/modules/itemHydration';
 
 export default function useHistoryBatchActions({
   itemsById,
@@ -251,10 +252,18 @@ export default function useHistoryBatchActions({
     setBatchAiRunningTask(taskType);
     setBatchAiFeedback(null);
     try {
+      // Hydrate light/truncated items before sending to AI so long items are not summarized from a clipped snippet.
+      const hydratedSelected = await hydrateItemsIfNeeded(selectedItemsForBatchActions);
+      const hydratedSourceText = hydratedSelected
+        .map((item) => (item?.type_ === 'image' ? (item.ocr_text || '') : (item?.content || '')).trim())
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+      const inputText = hydratedSourceText || batchAiSourceText.trim();
       const executionPreset = getActionExecutionPreset(taskType, 'quick-output');
       const response = await runPromptAssistantTask({
         taskType,
-        input: batchAiSourceText.trim(),
+        input: inputText,
         uiLanguage: i18nLanguage,
         outputLanguage: resolveOutputLanguageFromUi(i18nLanguage),
         tone: executionPreset.tone,
@@ -284,7 +293,7 @@ export default function useHistoryBatchActions({
     } finally {
       setBatchAiRunningTask(null);
     }
-  }, [batchAiRunningTask, batchAiSourceText, canRunBatchAi, i18nLanguage, t]);
+  }, [batchAiRunningTask, batchAiSourceText, canRunBatchAi, i18nLanguage, selectedItemsForBatchActions, t]);
 
   const handleBatchTagInputKeyDown = useCallback((e) => {
     if (e.nativeEvent?.isComposing || e.isComposing) return;

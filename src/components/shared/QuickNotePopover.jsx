@@ -23,6 +23,10 @@ function QuickNotePopover({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setNoteInput(typeof item?.user_note === 'string' ? item.user_note : '');
+  }, [item?.id, item?.user_note]);
+
+  useEffect(() => {
     const frame = requestAnimationFrame(() => {
       if (inputRef.current) {
         inputRef.current.focus();
@@ -47,6 +51,7 @@ function QuickNotePopover({
   }, [busy, item, noteInput, onClose, onSaveNote]);
 
   const handleKeyDown = useCallback((event) => {
+    if (event.isComposing || event.nativeEvent?.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

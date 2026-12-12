@@ -17,20 +17,26 @@ export const getShareCache = (item, provider) => {
 export const saveShareCache = async (item, provider, url, ttlSeconds) => {
   try {
     const meta = JSON.parse(item.metadata || '{}');
-    if (!meta.share_cache) meta.share_cache = {};
-    meta.share_cache[provider] = {
-      url,
-      expires_at: Math.floor(Date.now() / 1000) + ttlSeconds,
+    const nextMeta = {
+      ...(meta && typeof meta === 'object' ? meta : {}),
+      share_cache: {
+        ...(meta?.share_cache && typeof meta.share_cache === 'object' ? meta.share_cache : {}),
+        [provider]: {
+          url,
+          expires_at: Math.floor(Date.now() / 1000) + ttlSeconds,
+        },
+      },
     };
+    const nextMetadataStr = JSON.stringify(nextMeta);
     const updatedItem = {
       ...item,
-      metadata: JSON.stringify(meta),
+      metadata: nextMetadataStr,
       updated_at: item.updated_at, // keep original updated_at
     };
     await invoke('update_item', { item: updatedItem });
-    // Also update local item reference so subsequent calls see the cache
-    item.metadata = updatedItem.metadata;
+    return nextMetadataStr;
   } catch (error) {
     console.error('save share cache failed:', error);
+    return null;
   }
 };

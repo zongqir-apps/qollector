@@ -123,11 +123,27 @@ export default function useHistoryKeyboardNavigation({
   }, [searchInputId]);
 
   useEffect(() => {
+    const ACTIVE_MODAL_SELECTOR = [
+      '.settings-overlay',
+      '.edit-modal-overlay',
+      '.edit-modal-mini-fullscreen',
+      '.quick-add-floating',
+      '.share-modal-overlay',
+      '.shortcut-help-overlay',
+      '.quick-note-popover-portal',
+      '.quick-tag-popover-portal',
+      '.lock-screen',
+      '[role="dialog"]',
+    ].join(', ');
+
     const handleKeyDown = (e) => {
+      if (e.isComposing || e.nativeEvent?.isComposing) return;
+      if (typeof document !== 'undefined' && document.querySelector(ACTIVE_MODAL_SELECTOR)) return;
+
       const target = e.target instanceof Element ? e.target : null;
       const tag = target?.tagName;
 
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
 
       if (target?.closest('.workbench-panel') || document.activeElement?.closest?.('.workbench-panel')) return;
 
@@ -225,12 +241,20 @@ export default function useHistoryKeyboardNavigation({
       }
 
       if (selectedItemIds.length === 0 && focusedIndex < 0) return;
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItemIds.length > 0) {
         e.preventDefault();
         deleteSelectedItems();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c') {
+        // Never hijack native Ctrl+C when the user has highlighted text (e.g. inside PreviewPanel)
+        // or when no items are multi-selected.
+        const selectedText = typeof window !== 'undefined'
+          ? (window.getSelection?.()?.toString?.() || '').trim()
+          : '';
+        if (selectedText.length > 0 || selectedItemIds.length === 0) {
+          return;
+        }
         e.preventDefault();
-        copySelectedItemsMerged(filteredItems);
+        copySelectedItemsMerged(bulkSelectableItems);
       } else if (e.key === 'Escape') {
         clearSelection();
         setFocusedIndex(-1);

@@ -28,8 +28,10 @@ const resolveTranslatedPrefix = (t, key, fallback) => {
 
 export const getTags = (tagsStr) => {
   if (!tagsStr) return [];
+  if (Array.isArray(tagsStr)) return tagsStr;
   try {
-    return JSON.parse(tagsStr);
+    const parsed = JSON.parse(tagsStr);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }

@@ -123,12 +123,15 @@ function TitleBar({
 
   useEffect(() => {
     const appWindow = getCurrentWindow();
+    let disposed = false;
     let unlistenResize = null;
 
     const syncMaximizeState = async () => {
       try {
         const maximized = await appWindow.isMaximized();
-        setIsMaximized(maximized);
+        if (!disposed) {
+          setIsMaximized(maximized);
+        }
       } catch {
       }
     };
@@ -136,13 +139,18 @@ function TitleBar({
     void syncMaximizeState();
     appWindow.onResized(() => {
       void syncMaximizeState();
-    }).then(unlisten => {
+    }).then((unlisten) => {
+      if (disposed) {
+        if (typeof unlisten === 'function') unlisten();
+        return;
+      }
       unlistenResize = unlisten;
     }).catch(() => {
       unlistenResize = null;
     });
 
     return () => {
+      disposed = true;
       if (typeof unlistenResize === 'function') {
         unlistenResize();
       }

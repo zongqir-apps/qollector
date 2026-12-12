@@ -308,6 +308,7 @@ function QuickTagPopover({
             value={newTagInput}
             onChange={(e) => setNewTagInput(e.target.value)}
             onKeyDown={(e) => {
+              if (e.isComposing || e.nativeEvent?.isComposing) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 if (newTagInput.trim()) {

@@ -1157,6 +1157,7 @@ function PreviewPanelContent({ item }) {
                 previewItem: state.previewItem?.id === updatedItem.id
                   ? { ...state.previewItem, ...updatedItem }
                   : state.previewItem,
+                itemsRevision: state.itemsRevision + 1,
               };
             });
           }}

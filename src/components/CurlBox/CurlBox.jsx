@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -48,9 +48,23 @@ export default function CurlBox({ item, onFeedback }) {
 
   // Copy state feedback
   const [copiedAction, setCopiedAction] = useState(null);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Initialize/Reset editable state when parsed changes
   const resetToParsed = useCallback(() => {
+    requestSeqRef.current += 1;
+    setIsSending(false);
     if (!parsed) return;
     setMethod(parsed.method || 'GET');
     setUrl(parsed.url || '');
@@ -70,8 +84,9 @@ export default function CurlBox({ item, onFeedback }) {
     if (onFeedback) {
       onFeedback(t(`curl.${actionKey}Success`));
     }
-    setTimeout(() => {
-      setCopiedAction(null);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setCopiedAction(null);
     }, 1500);
   }, [t, onFeedback]);
 
@@ -139,6 +154,7 @@ export default function CurlBox({ item, onFeedback }) {
 
   const handleSend = async () => {
     if (!url.trim()) return;
+    const seq = ++requestSeqRef.current;
     setIsSending(true);
     setSendError(null);
 
@@ -156,11 +172,15 @@ export default function CurlBox({ item, onFeedback }) {
           timeout_ms: 30000,
         },
       });
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setResponse(res);
     } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setSendError(typeof err === 'string' ? err : err?.message || 'Network request failed');
     } finally {
-      setIsSending(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setIsSending(false);
+      }
     }
   };
 

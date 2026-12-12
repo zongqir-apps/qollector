@@ -41,7 +41,11 @@ export async function loadHighlightJS() {
 
     hljsInstance = hljs;
     return hljs;
-  })();
+  })().catch((err) => {
+    // Allow future retries instead of caching a permanently rejected promise.
+    loadingPromise = null;
+    throw err;
+  });
 
   return loadingPromise;
 }

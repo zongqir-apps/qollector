@@ -36,10 +36,20 @@ const normalizeSearchText = (value) => (
     .trim()
 );
 
+const VALID_SETTINGS_TABS = new Set(['general', 'shortcuts', 'integrations', 'data', 'about']);
+
+const normalizeSettingsTab = (tab) => {
+  const key = String(tab || '').trim().toLowerCase();
+  if (VALID_SETTINGS_TABS.has(key)) return key;
+  if (['ai', 'ocr', 'mcp', 'share', 'collector', 'email'].includes(key)) return 'integrations';
+  if (['security', 'lock', 'backup', 'export', 'import'].includes(key)) return 'data';
+  return 'general';
+};
+
 function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const { t, i18n } = useTranslation();
   const settingsInitialTab = useAppStore(s => s.settingsInitialTab);
-  const [activeTab, setActiveTab] = useState(settingsInitialTab || 'general');
+  const [activeTab, setActiveTab] = useState(() => normalizeSettingsTab(settingsInitialTab));
   const settingsPanelsRef = useRef(null);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
   const [pendingSearchTarget, setPendingSearchTarget] = useState(null);
@@ -48,7 +58,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
 
   useEffect(() => {
     if (settingsInitialTab) {
-      setActiveTab(settingsInitialTab);
+      setActiveTab(normalizeSettingsTab(settingsInitialTab));
     }
   }, [settingsInitialTab]);
 

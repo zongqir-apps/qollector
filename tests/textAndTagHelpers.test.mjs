@@ -5,6 +5,7 @@ import {
   buildSourceTag,
   buildTypeTag,
   getSourceApp,
+  getTags,
   hasReservedTagPrefix,
   parseSystemTag,
 } from '../src/utils/tagHelpers.js';
@@ -50,6 +51,13 @@ test('tagHelpers parses system tags, strips .exe suffix, and detects reserved pr
   assert.equal(buildSourceTag('Chrome'), 'Source:Chrome');
   assert.equal(buildSourceTag('Unknown'), null);
   assert.equal(buildTypeTag('link'), 'Type:link');
+
+  assert.deepEqual(getTags('["work","urgent"]'), ['work', 'urgent']);
+  assert.deepEqual(getTags('null'), []);
+  assert.deepEqual(getTags('123'), []);
+  assert.deepEqual(getTags('{"a":1}'), []);
+  assert.deepEqual(getTags('invalid'), []);
+  assert.deepEqual(getTags(['already', 'array']), ['already', 'array']);
 });
 
 test('cardDensity applies consistent limits across history, collection, workbench and mini mode', () => {

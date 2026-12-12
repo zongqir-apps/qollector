@@ -15,10 +15,10 @@ function TimelinePanel() {
   const timelineError = useAppStore(s => s.timelineError);
   const aiEnabled = useAppStore(s => s.aiEnabled);
   const switchTimelineDate = useAppStore(s => s.switchTimelineDate);
-  const setPanelMode = useAppStore(s => s.setPanelMode);
+  const backFromPreview = useAppStore(s => s.backFromPreview);
 
   const handleBackToWorkbench = () => {
-    setPanelMode('preview');
+    backFromPreview();
   };
 
   const handleDateSwitch = (date) => {

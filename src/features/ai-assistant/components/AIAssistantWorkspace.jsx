@@ -82,6 +82,16 @@ function AIAssistantWorkspace({
   const trackRef = useRef(null);
   const resultCardRef = useRef(null);
   const manageMenuRef = useRef(null);
+  const mountedRef = useRef(true);
+  const actionRunSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionRunSeqRef.current += 1;
+    };
+  }, []);
 
   // 挂载时刷新主题色兜底，杜绝默认蓝闪烁
   useEffect(() => {
@@ -90,11 +100,13 @@ function AIAssistantWorkspace({
 
   // 当外部 item 变化且模式未手动干预时，同步情境感知
   useEffect(() => {
+    actionRunSeqRef.current += 1;
     const nextMode = detectContentType(sourceText, sourceType);
     setScenarioMode(nextMode);
     const list = getAiActions({ mode: nextMode, sourceText, sourceType });
     setActions(list);
     setActiveActionId(null);
+    setRunning(false);
     setResultText('');
     setErrorText('');
   }, [item?.id, sourceText, sourceType]);
@@ -157,6 +169,8 @@ function AIAssistantWorkspace({
       }
       if (running) return;
 
+      const runSeq = ++actionRunSeqRef.current;
+      const targetItemId = item?.id ?? null;
       setActiveActionId(action.id);
       setRunning(true);
       setErrorText('');
@@ -167,10 +181,12 @@ function AIAssistantWorkspace({
           content: sourceText.trim(),
           prompt: action.prompt.trim(),
         });
+        if (!mountedRef.current || runSeq !== actionRunSeqRef.current) return;
 
         setResultText(response?.output || '');
         setResponseMeta({
           model: response?.model || '',
+          itemId: targetItemId,
         });
 
         requestAnimationFrame(() => {
@@ -180,16 +196,19 @@ function AIAssistantWorkspace({
           });
         });
       } catch (error) {
+        if (!mountedRef.current || runSeq !== actionRunSeqRef.current) return;
         const msg =
           typeof error === 'string'
             ? error
             : error?.message || t('aiAssistant.errorUnknown');
         setErrorText(msg);
       } finally {
-        setRunning(false);
+        if (mountedRef.current && runSeq === actionRunSeqRef.current) {
+          setRunning(false);
+        }
       }
     },
-    [sourceText, running, t]
+    [item?.id, sourceText, running, t]
   );
 
   // 复制结果

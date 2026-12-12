@@ -404,16 +404,22 @@
   .share-modal {
     width: 100%;
     max-width: none;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
     border-radius: 12px;
   }
 
   .share-modal-header {
     padding: 12px 14px;
+    flex-shrink: 0;
   }
 
   .share-modal-body {
     padding: 14px 12px;
     min-height: 0;
+    flex: 1;
+    overflow-y: auto;
   }
 
   .share-qr-image {

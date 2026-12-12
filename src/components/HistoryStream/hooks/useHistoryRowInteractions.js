@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { resolveFilenameStemForItem } from '../../../utils/filenameNaming';
+import { hydrateItemIfNeeded } from '../../../store/modules/itemHydration';
 import {
   PREVIEW_CLICK_DELAY_MS,
   openItemPreview,
@@ -199,10 +200,11 @@ export default function useHistoryRowInteractions({
 
     try {
       if (canDragTextAsFile(item)) {
+        const fullItem = await hydrateItemIfNeeded(item);
         await invoke('start_native_text_drag', {
-          content: item.content,
-          language: item.code_language || null,
-          filenameStem: resolveFilenameStemForItem(item),
+          content: fullItem.content || item.content,
+          language: fullItem.code_language || item.code_language || null,
+          filenameStem: resolveFilenameStemForItem(fullItem),
           operation: 'copy',
         });
         return;

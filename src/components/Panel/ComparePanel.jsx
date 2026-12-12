@@ -12,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import useAppStore from '../../store/useAppStore';
+import { hydrateItemsIfNeeded } from '../../store/modules/itemHydration';
 import { getFileList, getFileName, getContentPreview, parseUrl } from '../../utils/formatters';
 import { getImageThumbnail } from '../../utils/imageHelpers';
 
@@ -463,11 +464,11 @@ function ComparePanel() {
   const handleFavoriteItem = useCallback(async (item, sideLabel) => {
     if (!item) return;
     if (item.is_favorite) {
-      showFeedback('success', t('panel.comparePinnedFeedback', { side: sideLabel }));
+      showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
       return;
     }
     await toggleFavorite(item);
-    showFeedback('success', t('panel.comparePinnedFeedback', { side: sideLabel }));
+    showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
   }, [toggleFavorite, showFeedback, t]);
 
   const handleCopyItem = useCallback(async (item, sideLabel) => {
@@ -477,11 +478,12 @@ function ComparePanel() {
   }, [handleCopy, showFeedback, t]);
 
   const handleCopyBoth = useCallback(async () => {
-    const merged = [leftComparableText, rightComparableText].filter(Boolean).join('\n\n');
+    const hydrated = await hydrateItemsIfNeeded([leftItem, rightItem].filter(Boolean));
+    const merged = hydrated.map((item) => getComparableText(item)).filter(Boolean).join('\n\n');
     if (!merged) return;
     await handleCopyPlainText(merged, 'preview');
     showFeedback('success', t('panel.compareMergedCopiedFeedback'));
-  }, [leftComparableText, rightComparableText, handleCopyPlainText, showFeedback, t]);
+  }, [leftItem, rightItem, handleCopyPlainText, showFeedback, t]);
 
   if (!leftItem || !rightItem) {
     return (
