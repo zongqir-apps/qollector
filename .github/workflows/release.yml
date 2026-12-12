@@ -38,6 +38,9 @@ jobs:
       - name: Run frontend unit & regression tests
         run: npm test
 
+      - name: Build production frontend bundle (populates dist for Rust tests)
+        run: npm run build
+
       - name: Sanitize signing key
         shell: bash
         run: |
