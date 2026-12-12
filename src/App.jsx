@@ -19,7 +19,6 @@ import DragDrop from './DragDrop';
 import TitleBar from './components/TitleBar';
 import HistoryStream from './components/HistoryStream';
 import PolymorphicPanel from './components/Panel';
-import releaseNotes from './data/release-notes.json';
 import {
   TOUR_COMPLETED_STORAGE_KEY,
   LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY,
@@ -72,10 +71,10 @@ const getReleaseNotesLocale = (language) => (
   String(language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
 );
 
-const getReleaseNotesForVersion = (version) => {
+const getReleaseNotesForVersion = (releaseNotesData, version) => {
   const normalizedVersion = normalizeVersion(version);
   if (!normalizedVersion) return null;
-  const releaseList = Array.isArray(releaseNotes?.releases) ? releaseNotes.releases : [];
+  const releaseList = Array.isArray(releaseNotesData?.releases) ? releaseNotesData.releases : [];
   return releaseList.find((entry) => normalizeVersion(entry?.version) === normalizedVersion) || null;
 };
 
@@ -569,8 +568,11 @@ function App() {
         }
         if (seenVersion === currentVersion) return;
 
+        const { default: releaseNotesData } = await import('./data/release-notes.json');
+        if (cancelled) return;
+
         const locale = getReleaseNotesLocale(i18n.language);
-        const releaseEntry = getReleaseNotesForVersion(currentVersion);
+        const releaseEntry = getReleaseNotesForVersion(releaseNotesData, currentVersion);
         const fallbackSummary = i18n.t('update.releaseNotes.fallbackSummary', { version: currentVersion });
 
         if (!releaseEntry) {
@@ -579,7 +581,7 @@ function App() {
               version: currentVersion,
               summary: fallbackSummary,
               highlights: [],
-              changelogUrl: releaseNotes?.changelogUrl || RELEASE_NOTES_FALLBACK_URL,
+              changelogUrl: releaseNotesData?.changelogUrl || RELEASE_NOTES_FALLBACK_URL,
             });
           }
           return;
@@ -601,7 +603,7 @@ function App() {
             highlights: Array.isArray(localizedHighlights)
               ? localizedHighlights.filter((item) => typeof item === 'string' && item.trim().length > 0)
               : [],
-            changelogUrl: releaseEntry.changelogUrl || releaseNotes?.changelogUrl || RELEASE_NOTES_FALLBACK_URL,
+            changelogUrl: releaseEntry.changelogUrl || releaseNotesData?.changelogUrl || RELEASE_NOTES_FALLBACK_URL,
           });
         }
       } catch (error) {

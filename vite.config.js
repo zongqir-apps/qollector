@@ -66,6 +66,15 @@ export default defineConfig({
             if (id.includes('highlight.js')) {
               return 'vendor-syntax';
             }
+            if (id.includes('sql-formatter')) {
+              return 'vendor-sql';
+            }
+            if (id.includes('pinyin-match')) {
+              return 'vendor-pinyin';
+            }
+            if (id.includes('marked') || id.includes('dompurify') || id.includes('linkifyjs') || id.includes('/yaml/')) {
+              return 'vendor-text-tools';
+            }
             if (id.includes('lucide-react')) {
               return 'vendor-icons';
             }

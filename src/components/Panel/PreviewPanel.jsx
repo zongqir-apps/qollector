@@ -26,13 +26,14 @@ import { getTags, getSourceApp } from '../../utils/tagHelpers';
 import { getUserTags as getUserTagsSvc } from '../../services/clipboardService';
 import { getTranslationFromMetadata } from '../../utils/translationHelpers';
 import { getAiRetrievalFromMetadata } from '../../utils/filenameNaming';
-import AIAssistantWorkspace from '../../features/ai-assistant/components/AIAssistantWorkspace';
 import ItemTags from '../ItemCard/ItemTags';
 import NoteDisplay from '../ItemCard/NoteDisplay';
 import FilePreviewItem from './FilePreview';
 import ImageLightbox from '../ImageLightbox/ImageLightbox';
 import { isCurlCommand } from '../../utils/curlParser';
-import CurlBox from '../CurlBox/CurlBox';
+
+const AIAssistantWorkspace = lazy(() => import('../../features/ai-assistant/components/AIAssistantWorkspace'));
+const CurlBox = lazy(() => import('../CurlBox/CurlBox'));
 import { resolveMatchingTransforms } from '../../utils/transforms/index.js';
 import { TextChunkSplitter } from './TextChunkSplitter';
 import { sendClipboardItemViaEmail } from '../../services/emailRelayService';
@@ -529,10 +530,9 @@ function PreviewPanelContent({ item }) {
     }
   }, [handleCopy, item, showPreviewToast, t]);
 
-  // 淇濆瓨鍐呭缂栬緫
+  // 保存内容编辑
   const handleSaveContent = async () => {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...item,
@@ -1141,28 +1141,30 @@ function PreviewPanelContent({ item }) {
     <div className={`preview-panel ${previewTypeClass} ${showAIAssistant ? 'ai-workspace-active' : ''}`} ref={panelRef}>
       {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
       {showAIAssistant ? (
-        <AIAssistantWorkspace
-          item={item}
-          sourceText={assistantSourceText}
-          sourceType={item.type_}
-          onClose={() => setShowAIAssistant(false)}
-          onItemUpdated={(updatedItem) => {
-            useAppStore.setState((state) => {
-              const nextItems = state.items.map((candidate) => (
-                candidate.id === updatedItem.id ? { ...candidate, ...updatedItem } : candidate
-              ));
-              return {
-                items: nextItems,
-                ...buildItemDerivations(nextItems),
-                previewItem: state.previewItem?.id === updatedItem.id
-                  ? { ...state.previewItem, ...updatedItem }
-                  : state.previewItem,
-                itemsRevision: state.itemsRevision + 1,
-              };
-            });
-          }}
-          onFeedback={showPreviewToast}
-        />
+        <Suspense fallback={null}>
+          <AIAssistantWorkspace
+            item={item}
+            sourceText={assistantSourceText}
+            sourceType={item.type_}
+            onClose={() => setShowAIAssistant(false)}
+            onItemUpdated={(updatedItem) => {
+              useAppStore.setState((state) => {
+                const nextItems = state.items.map((candidate) => (
+                  candidate.id === updatedItem.id ? { ...candidate, ...updatedItem } : candidate
+                ));
+                return {
+                  items: nextItems,
+                  ...buildItemDerivations(nextItems),
+                  previewItem: state.previewItem?.id === updatedItem.id
+                    ? { ...state.previewItem, ...updatedItem }
+                    : state.previewItem,
+                  itemsRevision: state.itemsRevision + 1,
+                };
+              });
+            }}
+            onFeedback={showPreviewToast}
+          />
+        </Suspense>
       ) : (
         <>
           <div className="preview-nav">
@@ -1283,7 +1285,9 @@ function PreviewPanelContent({ item }) {
             </div>
           )}
           {!showAIAssistant && !isEditingContent && isCurlCandidate && (
-            <CurlBox item={item} onFeedback={showPreviewToast} />
+            <Suspense fallback={null}>
+              <CurlBox item={item} onFeedback={showPreviewToast} />
+            </Suspense>
           )}
           {!showAIAssistant && renderContent()}
         </div>

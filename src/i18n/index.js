@@ -34,7 +34,6 @@ if (!savedLanguage) {
 }
 
 console.log('[Perf:i18n] i18n initializing with language:', initialLanguage);
-console.log('[Perf:i18n] Available translations:', { zhCN, enUS });
 
 i18n
   .use(initReactI18next)

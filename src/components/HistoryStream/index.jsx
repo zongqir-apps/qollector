@@ -1,11 +1,10 @@
-import { useRef, useEffect, useMemo, useCallback, useState, forwardRef } from 'react';
+import { useRef, useEffect, useMemo, useCallback, useState, forwardRef, lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUp } from 'lucide-react';
 import { Virtuoso } from 'react-virtuoso';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../store/useAppStore';
 import SearchBar from '../SearchBar';
-import CollectionBoard from '../CollectionBoard';
 import HistoryVirtualRow from './HistoryVirtualRow';
 import HistoryContextMenu from './HistoryContextMenu';
 import QuickTagPopover from '../shared/QuickTagPopover';
@@ -27,6 +26,7 @@ import { getAiRetrievalFromMetadata } from '../../utils/filenameNaming';
 import { getTransformRule } from '../../utils/transforms/index.js';
 import PinyinMatch from 'pinyin-match';
 
+const CollectionBoard = lazy(() => import('../CollectionBoard'));
 const MEMORY_PROBE_PREFIX = '[MemoryProbe]';
 const toLen = (value) => (typeof value === 'string' ? value.length : 0);
 
@@ -2007,26 +2007,28 @@ function HistoryStream({ style }) {
             <div className="loading-text state-panel__text panel-state-text">{t('search.searching')}</div>
           </div>
         ) : shouldRenderCollectionBoard ? (
-          <CollectionBoard
-            searchQuery={collectionSearchQuery}
-            selectedType={selectedType}
-            selectedDateRange={selectedDateRange}
-            itemsRevision={itemsRevision}
-            isMiniMode={isMiniMode}
-            timeTick={timeTick}
-            selectedItemIds={selectedItemIds}
-            onToggleFavorite={toggleFavorite}
-            onSetCardBackground={setCardBackground}
-            onOpenPreview={handleOpenCollectionPreview}
-            onOpenContextMenu={handleCardContextMenu}
-            onVisibleItemsChange={setCollectionVisibleItems}
-            onAddTagToItem={addTagToItem}
-            onOpenQuickNote={handleOpenQuickNote}
-            onCopy={handleCopy}
-            onCopyAndAutoPaste={handleCopyAndAutoPaste}
-            onSetSelectedItemIds={setSelectedItemIds}
-            onToggleSelectItem={toggleSelectItem}
-          />
+          <Suspense fallback={null}>
+            <CollectionBoard
+              searchQuery={collectionSearchQuery}
+              selectedType={selectedType}
+              selectedDateRange={selectedDateRange}
+              itemsRevision={itemsRevision}
+              isMiniMode={isMiniMode}
+              timeTick={timeTick}
+              selectedItemIds={selectedItemIds}
+              onToggleFavorite={toggleFavorite}
+              onSetCardBackground={setCardBackground}
+              onOpenPreview={handleOpenCollectionPreview}
+              onOpenContextMenu={handleCardContextMenu}
+              onVisibleItemsChange={setCollectionVisibleItems}
+              onAddTagToItem={addTagToItem}
+              onOpenQuickNote={handleOpenQuickNote}
+              onCopy={handleCopy}
+              onCopyAndAutoPaste={handleCopyAndAutoPaste}
+              onSetSelectedItemIds={setSelectedItemIds}
+              onToggleSelectItem={toggleSelectItem}
+            />
+          </Suspense>
         ) : backendSearchError && filteredItems.length === 0 ? (
           <div className="empty empty-diagnostic error" role="status" aria-live="polite">
             <div className="empty-content state-panel state-panel--error panel-state-stack panel-state-stack--narrow">
