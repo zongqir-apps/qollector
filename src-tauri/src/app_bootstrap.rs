@@ -771,6 +771,7 @@ pub fn run() {
                 copy_item,
                 copy_plain_text,
                 update_item,
+                update_item_code_language,
                 delete_item,
                 toggle_pin_item,
                 pin_item,
@@ -859,15 +860,15 @@ pub fn run() {
                 crash_log::clear_runtime_log,
                 crash_log::report_frontend_error,
             ];
-            move |invoke| {
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 let allowed = core::app_lock::is_command_allowed_while_locked(
                     invoke.message.command(),
                 );
                 if !allowed {
                     let locked_err = match invoke
                         .message
-                        .state_ref()
-                        .try_get::<Arc<core::app_lock::AppLockState>>()
+                        .webview_ref()
+                        .try_state::<Arc<core::app_lock::AppLockState>>()
                     {
                         Some(lock_state) => lock_state.ensure_unlocked().err(),
                         None => Some("APP_LOCKED: Application lock state unavailable".to_string()),

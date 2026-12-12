@@ -156,6 +156,22 @@ pub async fn update_item(
 }
 
 #[tauri::command]
+pub async fn update_item_code_language(
+    manager: State<'_, Arc<ClipboardManager>>,
+    id: String,
+    code_language: String,
+) -> Result<(), String> {
+    let trimmed = code_language.trim();
+    if id.trim().is_empty() || trimmed.is_empty() {
+        return Ok(());
+    }
+    manager
+        .update_item_code_language(&id, trimmed)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn delete_item(
     manager: State<'_, Arc<ClipboardManager>>,
     id: String,

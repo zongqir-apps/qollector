@@ -1647,15 +1647,16 @@ impl ClipboardRepository {
         id: &str,
         code_language: &str,
     ) -> Result<(), sqlx::Error> {
+        // Update ONLY code_language without touching updated_at/tags/notes/favorite/pin
+        // so background syntax detection never reorders history or clobbers user edits.
         sqlx::query(
             r#"
             UPDATE clipboard_items SET
-                code_language = ?, updated_at = ?
-            WHERE id = ?
+                code_language = ?
+            WHERE id = ? AND is_deleted = 0
             "#,
         )
         .bind(code_language)
-        .bind(chrono::Utc::now().timestamp())
         .bind(id)
         .execute(&self.pool)
         .await?;

@@ -1595,6 +1595,15 @@ impl ClipboardManager {
         repo.update(item).await
     }
 
+    pub async fn update_item_code_language(
+        &self,
+        id: &str,
+        code_language: &str,
+    ) -> Result<(), sqlx::Error> {
+        let repo = self.repository.lock().await;
+        repo.update_code_language(id, code_language).await
+    }
+
     pub async fn delete_item(&self, id: &str) -> Result<(), sqlx::Error> {
         let image_info = {
             let repo = self.repository.lock().await;
