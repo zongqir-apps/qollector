@@ -1434,7 +1434,7 @@ impl ClipboardManager {
     pub async fn run_cleanup(
         repo: Arc<TokioMutex<ClipboardRepository>>,
         config_repo: Arc<ConfigRepository>,
-        _image_dir: PathBuf,
+        image_dir: PathBuf,
         last_cleanup_at: Arc<AtomicI64>,
     ) -> usize {
         let now = chrono::Utc::now().timestamp();
