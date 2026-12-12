@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
 FROM alpine:3.20
 
 RUN addgroup -S qollect && adduser -S -G qollect qollect \
-    && mkdir -p /data/events \
+    && mkdir -p /data/events /data/context \
     && chown -R qollect:qollect /data
 
 COPY --from=build /out/qollect-collector /usr/local/bin/qollect-collector

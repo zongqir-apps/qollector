@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeTruncatesByUnicodeCharacters(t *testing.T) {
@@ -142,5 +145,125 @@ func TestIsLikelyNonChatWindow(t *testing.T) {
 		if got != c.expected {
 			t.Errorf("isLikelyNonChatWindow(%q) = %v; want %v", c.title, got, c.expected)
 		}
+	}
+}
+
+func TestRateLimitRunsBeforeAuthAndPrunesIdleIPs(t *testing.T) {
+	c := newCollector(config{
+		Token:        "secret-token-12345",
+		MaxTextChars: 200,
+		PreviewChars: 50,
+		Location:     time.UTC,
+	})
+	// Exhaust rate limit for 198.51.100.9 using unauthorized requests
+	for i := 0; i < maxRatePerMinute; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(`{}`))
+		req.RemoteAddr = "198.51.100.9:12345"
+		rec := httptest.NewRecorder()
+		c.handleEvent(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("request %d expected 401 before limit, got %d", i, rec.Code)
+		}
+	}
+
+	// Next request (even unauthorized) must hit 429 BEFORE auth check
+	req := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(`{}`))
+	req.RemoteAddr = "198.51.100.9:12345"
+	rec := httptest.NewRecorder()
+	c.handleEvent(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when rate limited, got %d", rec.Code)
+	}
+
+	// Pruning in the future clears expired buckets completely
+	c.pruneRateTable(time.Now().Add(2 * time.Minute))
+	c.rateMu.Lock()
+	remaining := len(c.rate)
+	c.rateMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected idle IP buckets to be pruned, got %d remaining", remaining)
+	}
+}
+
+func TestClientIPTrustsForwardedHeadersOnlyFromTrustedProxies(t *testing.T) {
+	// Direct public client trying to spoof X-Forwarded-For
+	directReq := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", nil)
+	directReq.RemoteAddr = "203.0.113.55:44321"
+	directReq.Header.Set("X-Forwarded-For", "198.51.100.77")
+	directReq.Header.Set("X-Real-IP", "198.51.100.88")
+	if got := clientIP(directReq); got != "203.0.113.55" {
+		t.Fatalf("direct public peer spoofed XFF: got %q, want 203.0.113.55", got)
+	}
+
+	// Local Caddy reverse proxy forwarding real client IP
+	proxyReq := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", nil)
+	proxyReq.RemoteAddr = "127.0.0.1:51234"
+	proxyReq.Header.Set("X-Forwarded-For", "198.51.100.1, 203.0.113.10")
+	if got := clientIP(proxyReq); got != "203.0.113.10" {
+		t.Fatalf("trusted proxy XFF not honored: got %q, want 203.0.113.10", got)
+	}
+}
+
+func TestConstantTimeTokenAuthAndImageFormatAllowlist(t *testing.T) {
+	c := newCollector(config{Token: "my-super-long-token-xyz"})
+
+	goodReq := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", nil)
+	goodReq.Header.Set("Authorization", "Bearer my-super-long-token-xyz")
+	if !c.authorized(goodReq) {
+		t.Fatal("expected valid bearer token to authorize")
+	}
+
+	shortReq := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", nil)
+	shortReq.Header.Set("Authorization", "Bearer short")
+	if c.authorized(shortReq) {
+		t.Fatal("expected wrong short token to fail")
+	}
+
+	if got, err := normalizeImageFormat("JPG"); err != nil || got != "jpeg" {
+		t.Fatalf("expected JPG -> jpeg, got %q, %v", got, err)
+	}
+	if got, err := normalizeImageFormat("png"); err != nil || got != "png" {
+		t.Fatalf("expected png -> png, got %q, %v", got, err)
+	}
+	if _, err := normalizeImageFormat("svg+xml;charset=utf-8"); err == nil {
+		t.Fatal("expected malicious image_format to be rejected")
+	}
+}
+
+func TestContextSnapshotRejectsInvalidImageFormatAndSaturatedWorkerPool(t *testing.T) {
+	c := newCollector(config{
+		Token:      "tok",
+		ContextDir: t.TempDir(),
+		Location:   time.UTC,
+	})
+
+	// Invalid image_format returns 400
+	badFmtReq := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/context-snapshots",
+		strings.NewReader(`{"source_app":"WeChat","image_format":"svg+xml","image_base64":"AAAA"}`),
+	)
+	badFmtReq.RemoteAddr = "127.0.0.1:9999"
+	badFmtReq.Header.Set("Authorization", "Bearer tok")
+	badFmtRec := httptest.NewRecorder()
+	c.handleContextSnapshot(badFmtRec, badFmtReq)
+	if badFmtRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid image_format, got %d", badFmtRec.Code)
+	}
+
+	// Fill snapshotSem to capacity -> returns 503 instead of spawning unbounded goroutines
+	c.snapshotSem = make(chan struct{}, 1)
+	c.snapshotSem <- struct{}{}
+	satReq := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/context-snapshots",
+		strings.NewReader(`{"source_app":"WeChat","messages":[{"speaker":"me","role":"user","content":"hi"}]}`),
+	)
+	satReq.RemoteAddr = "127.0.0.1:9999"
+	satReq.Header.Set("Authorization", "Bearer tok")
+	satRec := httptest.NewRecorder()
+	c.handleContextSnapshot(satRec, satReq)
+	if satRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when snapshot pool saturated, got %d", satRec.Code)
 	}
 }

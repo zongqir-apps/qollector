@@ -29,10 +29,16 @@ const (
 	defaultRetentionDays    = 30
 	defaultMaxTextChars     = 2000
 	defaultPreviewChars     = 200
-	defaultMaxRequestBytes  = 256 * 1024
-	defaultMaxSnapshotBytes = 4 * 1024 * 1024
-	cleanupInterval         = time.Hour
-	maxEventIDLength        = 200
+	defaultMaxRequestBytes   = 256 * 1024
+	defaultMaxSnapshotBytes  = 4 * 1024 * 1024
+	maxVisionResponseBytes   = 2 * 1024 * 1024
+	maxVisionErrorBodyBytes  = 64 * 1024
+	maxRatePerMinute         = 120
+	maxTrackedRateIPs        = 10000
+	ratePruneInterval        = 5 * time.Minute
+	maxConcurrentSnapshots   = 32
+	cleanupInterval          = time.Hour
+	maxEventIDLength         = 200
 )
 
 type config struct {
@@ -132,11 +138,22 @@ type openAIChatResponse struct {
 }
 
 type collector struct {
-	cfg       config
-	mu        sync.Mutex
-	rateMu    sync.Mutex
-	rate      map[string][]time.Time
-	visionSem chan struct{}
+	cfg           config
+	mu            sync.Mutex
+	rateMu        sync.Mutex
+	rate          map[string][]time.Time
+	lastRatePrune time.Time
+	visionSem     chan struct{}
+	snapshotSem   chan struct{}
+}
+
+func newCollector(cfg config) *collector {
+	return &collector{
+		cfg:         cfg,
+		rate:        make(map[string][]time.Time),
+		visionSem:   make(chan struct{}, 2),
+		snapshotSem: make(chan struct{}, maxConcurrentSnapshots),
+	}
 }
 
 func main() {
@@ -152,11 +169,7 @@ func main() {
 		log.Fatalf("create context directory: %v", err)
 	}
 
-	c := &collector{
-		cfg:       cfg,
-		rate:      make(map[string][]time.Time),
-		visionSem: make(chan struct{}, 2),
-	}
+	c := newCollector(cfg)
 	c.pruneOldDays(time.Now())
 	go c.cleanupLoop()
 
@@ -260,12 +273,12 @@ func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !c.authorized(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return
-	}
 	if !c.allowRequest(clientIP(r)) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+		return
+	}
+	if !c.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 
@@ -307,12 +320,12 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !c.authorized(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return
-	}
 	if !c.allowRequest(clientIP(r)) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+		return
+	}
+	if !c.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 
@@ -330,6 +343,25 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if len(req.Messages) == 0 {
+		normalizedFmt, err := normalizeImageFormat(req.ImageFormat)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		req.ImageFormat = normalizedFmt
+	}
+
+	// Enforce bounded background concurrency before accepting so traffic bursts cannot exhaust memory.
+	if c.snapshotSem != nil {
+		select {
+		case c.snapshotSem <- struct{}{}:
+		default:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "snapshot worker pool saturated"})
+			return
+		}
+	}
+
 	// Immediately acknowledge client
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
 		"accepted":     true,
@@ -337,8 +369,11 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		"window_title": req.WindowTitle,
 	})
 
-	// Process in background
+	// Process in background with bounded slot release
 	go func() {
+		if c.snapshotSem != nil {
+			defer func() { <-c.snapshotSem }()
+		}
 		if len(req.Messages) > 0 {
 			modelName := req.Engine
 			if modelName == "" {
@@ -425,14 +460,28 @@ func isLikelyNonChatWindow(title string) bool {
 	return false
 }
 
+func normalizeImageFormat(raw string) (string, error) {
+	format := strings.ToLower(strings.TrimSpace(raw))
+	switch format {
+	case "", "jpeg", "jpg":
+		return "jpeg", nil
+	case "png":
+		return "png", nil
+	case "webp":
+		return "webp", nil
+	default:
+		return "", fmt.Errorf("unsupported image_format %q (allowed: jpeg, jpg, png, webp)", raw)
+	}
+}
+
 func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialogueMessage, string, error) {
 	if c.cfg.AIAPIKey == "" {
 		return nil, "", errors.New("QOLLECT_AI_API_KEY is not configured")
 	}
 
-	format := strings.ToLower(strings.TrimSpace(snapshot.ImageFormat))
-	if format == "" {
-		format = "jpeg"
+	format, err := normalizeImageFormat(snapshot.ImageFormat)
+	if err != nil {
+		return nil, "", err
 	}
 	dataURL := fmt.Sprintf("data:image/%s;base64,%s", format, snapshot.ImageBase64)
 
@@ -498,7 +547,7 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 			break
 		}
 
-		respBytes, _ := io.ReadAll(resp.Body)
+		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxVisionErrorBodyBytes))
 		resp.Body.Close()
 		lastErr = fmt.Errorf("AI API returned status %d: %s", resp.StatusCode, string(respBytes))
 
@@ -516,9 +565,12 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxVisionResponseBytes+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if len(respBytes) > maxVisionResponseBytes {
+		return nil, "", fmt.Errorf("AI API response exceeded %d byte limit", maxVisionResponseBytes)
 	}
 
 	var chatResp openAIChatResponse
@@ -601,12 +653,68 @@ func cleanDialogueJSON(raw string) string {
 	return sanitizeJSONStringLiterals(strings.TrimSpace(raw))
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+func isTrustedProxyIP(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return false
 	}
-	return host
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+func clientIP(r *http.Request) string {
+	remoteHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		remoteHost = host
+	}
+	remoteHost = strings.TrimSpace(remoteHost)
+
+	// Only trust forwarding headers when the direct peer is a local/private reverse proxy
+	// (e.g., Caddy/Nginx on 127.0.0.1 or Docker bridge); ignore spoofed headers from public peers.
+	if isTrustedProxyIP(remoteHost) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			// Walk from right to left to pick the closest untrusted client hop appended by the proxy.
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if parsed := net.ParseIP(candidate); parsed != nil {
+					if !isTrustedProxyIP(candidate) || i == 0 {
+						return parsed.String()
+					}
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if parsed := net.ParseIP(xri); parsed != nil {
+				return parsed.String()
+			}
+		}
+	}
+
+	return remoteHost
+}
+
+func (c *collector) pruneRateMapLocked(cutoff time.Time) {
+	for key, entries := range c.rate {
+		kept := entries[:0]
+		for _, entry := range entries {
+			if entry.After(cutoff) {
+				kept = append(kept, entry)
+			}
+		}
+		if len(kept) == 0 {
+			delete(c.rate, key)
+		} else {
+			c.rate[key] = kept
+		}
+	}
+}
+
+func (c *collector) pruneRateTable(now time.Time) {
+	cutoff := now.Add(-time.Minute)
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	c.pruneRateMapLocked(cutoff)
+	c.lastRatePrune = now
 }
 
 func (c *collector) allowRequest(ip string) bool {
@@ -614,14 +722,31 @@ func (c *collector) allowRequest(ip string) bool {
 	cutoff := now.Add(-time.Minute)
 	c.rateMu.Lock()
 	defer c.rateMu.Unlock()
-	entries := c.rate[ip]
+
+	if c.rate == nil {
+		c.rate = make(map[string][]time.Time)
+	}
+	if len(c.rate) > 1024 && now.Sub(c.lastRatePrune) >= ratePruneInterval {
+		c.pruneRateMapLocked(cutoff)
+		c.lastRatePrune = now
+	}
+
+	entries, exists := c.rate[ip]
+	if !exists && len(c.rate) >= maxTrackedRateIPs {
+		c.pruneRateMapLocked(cutoff)
+		c.lastRatePrune = now
+		if len(c.rate) >= maxTrackedRateIPs {
+			return false
+		}
+	}
+
 	kept := entries[:0]
 	for _, entry := range entries {
 		if entry.After(cutoff) {
 			kept = append(kept, entry)
 		}
 	}
-	if len(kept) >= 120 {
+	if len(kept) >= maxRatePerMinute {
 		c.rate[ip] = kept
 		return false
 	}
@@ -636,10 +761,12 @@ func (c *collector) authorized(r *http.Request) bool {
 		return false
 	}
 	provided := strings.TrimSpace(strings.TrimPrefix(value, prefix))
-	if provided == "" || len(provided) != len(c.cfg.Token) {
+	if provided == "" || c.cfg.Token == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(provided), []byte(c.cfg.Token)) == 1
+	providedDigest := sha256.Sum256([]byte(provided))
+	expectedDigest := sha256.Sum256([]byte(c.cfg.Token))
+	return subtle.ConstantTimeCompare(providedDigest[:], expectedDigest[:]) == 1
 }
 
 func (c *collector) normalize(event incomingEvent) (storedEvent, error) {
@@ -751,6 +878,7 @@ func (c *collector) cleanupLoop() {
 	defer ticker.Stop()
 	for now := range ticker.C {
 		c.pruneOldDays(now)
+		c.pruneRateTable(now)
 	}
 }
 
