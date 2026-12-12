@@ -111,8 +111,14 @@ export const buildSearchRequest = ({
     markAdditionalFilter('type_tag_filter', Array.from(selectedTypeTagFilters));
   }
 
-  const rangeStart = Number(selectedDateRange?.start);
-  const rangeEnd = Number(selectedDateRange?.end);
+  const rawStart = selectedDateRange?.start;
+  const rawEnd = selectedDateRange?.end;
+  const rangeStart = (rawStart !== null && rawStart !== undefined && rawStart !== '')
+    ? Number(rawStart)
+    : Number.NaN;
+  const rangeEnd = (rawEnd !== null && rawEnd !== undefined && rawEnd !== '')
+    ? Number(rawEnd)
+    : Number.NaN;
   const hasStart = Number.isFinite(rangeStart);
   const hasEnd = Number.isFinite(rangeEnd);
   if (hasStart || hasEnd) {

@@ -213,6 +213,18 @@ function CollectionBoard({
   const lastCollectionDoubleClickRef = useRef({ itemId: null, timestamp: 0 });
   const collectionSortLongPressPointerRef = useRef({ pointerId: null, x: 0, y: 0 });
   const suppressNextCardClickRef = useRef(false);
+  const reorderSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const copiedTranslationTimerRef = useRef(null);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copiedTranslationTimerRef.current) {
+        clearTimeout(copiedTranslationTimerRef.current);
+      }
+    };
+  }, []);
   const isCollectionSortMode = !isMiniMode && collectionSortMode;
   const shouldUseDndLayout = !isMiniMode && isCollectionSortMode;
   const effectiveSelectedCollectionTags = useMemo(
@@ -318,8 +330,14 @@ function CollectionBoard({
       filters.tag_filter = Array.from(new Set(effectiveSelectedCollectionTags));
     }
 
-    const rangeStart = Number(selectedDateRange?.start);
-    const rangeEnd = Number(selectedDateRange?.end);
+    const rawStart = selectedDateRange?.start;
+    const rawEnd = selectedDateRange?.end;
+    const rangeStart = (rawStart !== null && rawStart !== undefined && rawStart !== '')
+      ? Number(rawStart)
+      : Number.NaN;
+    const rangeEnd = (rawEnd !== null && rawEnd !== undefined && rawEnd !== '')
+      ? Number(rawEnd)
+      : Number.NaN;
     const hasStart = Number.isFinite(rangeStart);
     const hasEnd = Number.isFinite(rangeEnd);
     if (hasStart || hasEnd) {
@@ -553,16 +571,31 @@ function CollectionBoard({
 
   const renderCollectionCardFooter = (item, itemTags) => {
     const userNote = typeof item?.user_note === 'string' ? item.user_note.trim() : '';
+    const translation = getTranslationFromMetadata(item?.metadata);
+    const isPlainTextBody = !(item?.type_ === 'image' && item?.image_paths)
+      && item?.type_ !== 'link'
+      && item?.type_ !== 'file'
+      && !(item?.code_language && item?.content)
+      && !(translatedItemIds.has(item?.id) && translation?.text);
+    // Plain-text body already renders `.compact-card-alias-header`; avoid rendering userNote twice.
+    const showFooterNote = Boolean(userNote) && !isPlainTextBody;
     const visibleTags = itemTags.slice(0, collectionTagPreviewLimit);
     const hiddenTagsCount = Math.max(itemTags.length - collectionTagPreviewLimit, 0);
-    if (!userNote && (isMiniMode || itemTags.length === 0)) return null;
+    if (!showFooterNote && (isMiniMode || itemTags.length === 0)) return null;
 
     return (
       <div className="collection-card-footer panel-card-footer">
-        {userNote && (
+        {showFooterNote && (
           <div
             className="collection-card-note panel-card-note"
             title={`${userNote} (${t('item.editNote')} F2)`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onDragStart={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onOpenQuickNote?.(item);
@@ -659,14 +692,17 @@ function CollectionBoard({
     if (oldIndex < 0 || newIndex < 0) return;
 
     const nextOrderedItems = arrayMove(backendItems, oldIndex, newIndex);
+    const seq = ++reorderSeqRef.current;
     setBackendItems(nextOrderedItems);
     const orderedIds = nextOrderedItems
       .filter(item => item.is_favorite !== false)
       .map(item => item.id);
     reorderCollectionFavoriteItems(orderedIds).catch(async (error) => {
       console.error('[CollectionBoard] persist favorite order failed:', error);
+      if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
       try {
         const latest = await getCollectionFavoriteItems();
+        if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
         setBackendItems(Array.isArray(latest) ? latest : []);
       } catch (refreshError) {
         console.error('[CollectionBoard] refresh favorite items after reorder failed:', refreshError);
@@ -1085,9 +1121,7 @@ function CollectionBoard({
   }, [handleFinishCollectionSortMode, isCollectionSortMode]);
 
   const handleCollectionCardPointerDownCapture = useCallback((event) => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    if (target.closest('button, input, textarea, select, a, [data-longpress-ignore="true"]')) {
+    if (shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)) {
       event.stopPropagation();
     }
   }, []);
@@ -1275,6 +1309,12 @@ function CollectionBoard({
           <div
             className="compact-card-alias-header"
             title={`${userNote} (${t('item.editNote')} F2)`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onDragStart={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
             onClick={(e) => {
               e.stopPropagation();
               onOpenQuickNote?.(item);
@@ -1289,7 +1329,7 @@ function CollectionBoard({
         {getContentPreview(item.content || item.ocr_text || '')}
       </div>
     );
-  }, [isCollectionListMode, translatedItemIds, t]);
+  }, [isCollectionListMode, isMiniMode, onOpenQuickNote, translatedItemIds, t]);
 
   const renderCollectionCard = (item, index) => {
     const itemTags = getUserTags(item);
@@ -1383,7 +1423,8 @@ function CollectionBoard({
                   event.stopPropagation();
                   navigator.clipboard.writeText(translation.text);
                   setCopiedTranslationItemId(item.id);
-                  setTimeout(() => setCopiedTranslationItemId(null), 1500);
+                  if (copiedTranslationTimerRef.current) clearTimeout(copiedTranslationTimerRef.current);
+                  copiedTranslationTimerRef.current = setTimeout(() => setCopiedTranslationItemId(null), 1500);
                 }}
                 title={t('item.copyTranslation')}
                 aria-label={t('item.copyTranslation')}
@@ -1421,7 +1462,15 @@ function CollectionBoard({
             {showColorPicker && (
               <div
                 className="compact-card-color-picker"
+                onPointerDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
                 onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onDragStart={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
                 }}

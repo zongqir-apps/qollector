@@ -553,7 +553,8 @@ function HistoryStream({ style }) {
   ]);
 
   useEffect(() => {
-    if (!backendSearchRequest.shouldQueryBackend) {
+    // CollectionBoard owns its own decoupled backend filter query; skip duplicate query in collection mode.
+    if (showFavoritesOnly || !backendSearchRequest.shouldQueryBackend) {
       setBackendSearchResults(null);
       setBackendSearchError('');
       setIsSearching(false);
@@ -561,7 +562,7 @@ function HistoryStream({ style }) {
     }
     let cancelled = false;
     setIsSearching(true);
-    const limit = Math.max(800, Math.min(6000, items.length + 400));
+    const limit = 2000;
     searchItems(backendSearchRequest.query, limit, backendSearchRequest.filters)
       .then((results) => {
         if (!cancelled) {
@@ -581,7 +582,7 @@ function HistoryStream({ style }) {
         if (!cancelled) setIsSearching(false);
       });
     return () => { cancelled = true; };
-  }, [backendSearchRequest, items.length, itemsRevision, backendSearchRefreshNonce, t]);
+  }, [showFavoritesOnly, backendSearchRequest, itemsRevision, backendSearchRefreshNonce, t]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -714,8 +715,18 @@ function HistoryStream({ style }) {
     if (normalizedQuery.length > 0) {
       const seenIds = new Set(baseItems.map((item) => item.id));
       const pinyinSupplemental = [];
+      const structuredSnapshot = {
+        searchQuery: '',
+        selectedType,
+        selectedTags,
+        showFavoritesOnly,
+        selectedDateRange,
+      };
       for (const item of items) {
         if (!item || seenIds.has(item.id)) continue;
+        // Gate Pinyin supplemental matches against ALL active structured filters (type/tags/favorite/date)
+        // so non-matching items can never bypass active filters.
+        if (!itemMatchesFilterSnapshot(item, structuredSnapshot, t)) continue;
         const note = item.user_note || '';
         const content = typeof item.content === 'string' ? item.content : '';
         const tags = typeof item.tags === 'string' ? item.tags : '';
@@ -776,9 +787,11 @@ function HistoryStream({ style }) {
     items,
     backendSearchResults,
     backendSearchRequest,
-    selectedTags.length,
+    selectedTags,
     selectedType,
     showFavoritesOnly,
+    selectedDateRange,
+    t,
   ]);
 
 
@@ -1356,7 +1369,7 @@ function HistoryStream({ style }) {
   } = useHistoryBatchActions({
     itemsById,
     itemsRevision,
-    filteredItems,
+    filteredItems: contextMenuItems,
     selectedItemIds,
     aiEnabled,
     loadItems,
@@ -1499,8 +1512,12 @@ function HistoryStream({ style }) {
   const rowGap = isMiniMode ? 2 : 4;
 
   const handleEndReached = useCallback(() => {
+    // Do not trigger timeline pagination while showing backend search/filter results.
+    if (backendSearchRequest.shouldQueryBackend || Array.isArray(backendSearchResults)) {
+      return;
+    }
     loadMore();
-  }, [loadMore]);
+  }, [backendSearchRequest.shouldQueryBackend, backendSearchResults, loadMore]);
 
   const handleRangeChanged = useCallback((range) => {
     const nextStart = Number(range?.startIndex);
@@ -1689,7 +1706,7 @@ function HistoryStream({ style }) {
     onToggleTag: toggleTagFilter,
     onOpenSettings: handleOpenSettingsPanel,
     onSearchKeyDown: handleSearchInputKeyDown,
-    resultCount: filteredItems.length,
+    resultCount: contextMenuItems.length,
     filterBusy: isSearching,
     filterError: backendSearchError,
   }), [
@@ -1721,7 +1738,7 @@ function HistoryStream({ style }) {
     toggleTagFilter,
     handleOpenSettingsPanel,
     handleSearchInputKeyDown,
-    filteredItems.length,
+    contextMenuItems.length,
     isSearching,
     backendSearchError,
   ]);
@@ -1755,24 +1772,24 @@ function HistoryStream({ style }) {
   }, [showBatchTagEditor, closeBatchTagEditor, openBatchTagEditor]);
 
   const handleMergeCopySelected = useCallback(async () => {
-    const result = await copySelectedItemsMerged(filteredItems);
+    const result = await copySelectedItemsMerged(contextMenuItems);
     if (result?.ok && result.count > 0) {
       showQuickAddFeedback({
         type: 'success',
         message: t('multiSelect.mergeCopyFeedback', { count: result.count }),
       }, 2000);
     }
-  }, [copySelectedItemsMerged, filteredItems, showQuickAddFeedback, t]);
+  }, [copySelectedItemsMerged, contextMenuItems, showQuickAddFeedback, t]);
 
   const handleMergeToNote = useCallback(async () => {
-    const result = await mergeSelectedItemsToNote(filteredItems);
+    const result = await mergeSelectedItemsToNote(contextMenuItems);
     if (result?.ok && result.count > 0) {
       showQuickAddFeedback({
         type: 'success',
         message: t('multiSelect.mergeToNoteFeedback', { count: result.count }),
       }, 2200);
     }
-  }, [mergeSelectedItemsToNote, filteredItems, showQuickAddFeedback, t]);
+  }, [mergeSelectedItemsToNote, contextMenuItems, showQuickAddFeedback, t]);
 
   const selectedItemsForCompare = useMemo(() => {
     if (selectedItemIds.length < 2) return [];
@@ -1905,6 +1922,7 @@ function HistoryStream({ style }) {
     handleBatchFavoriteToggle,
     allSelectedAreFavorite,
     handleMergeCopySelected,
+    handleMergeToNote,
     selectedItemsForCompare.length,
     handleCompareSelected,
     canRunBatchAi,

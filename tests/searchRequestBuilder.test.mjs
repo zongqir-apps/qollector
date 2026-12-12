@@ -71,9 +71,9 @@ test('ADDITIONAL_STRUCTURED_FILTER waits for user filter beyond workbench baseFi
   assert.deepEqual(active.filters.tag_filter, ['紧急']);
 });
 
-test('open-ended date ranges clamp missing bounds cleanly', () => {
+test('open-ended date ranges clamp missing and null bounds cleanly', () => {
   const startOnly = buildSearchRequest({
-    selectedDateRange: { start: 1700000000 },
+    selectedDateRange: { start: 1700000000, end: null },
     t: mockT,
   });
   assert.deepEqual(startOnly.filters.date_range, {
@@ -82,11 +82,18 @@ test('open-ended date ranges clamp missing bounds cleanly', () => {
   });
 
   const endOnly = buildSearchRequest({
-    selectedDateRange: { end: 1700009999 },
+    selectedDateRange: { start: null, end: 1700009999 },
     t: mockT,
   });
   assert.deepEqual(endOnly.filters.date_range, {
     start: 0,
     end: 1700009999,
   });
+
+  const bothNull = buildSearchRequest({
+    selectedDateRange: { start: null, end: null },
+    t: mockT,
+  });
+  assert.equal(bothNull.shouldQueryBackend, false);
+  assert.equal(bothNull.filters, undefined);
 });

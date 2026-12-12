@@ -17,6 +17,8 @@ export const INTERACTIVE_SUB_ELEMENT_SELECTOR = [
   '[contenteditable="true"]',
   '[data-longpress-ignore="true"]',
   '.color-picker-popover',
+  '.compact-card-color-picker',
+  '.collection-card-note',
   '.panel-card-action-btn',
   '.compact-card-action-btn',
   '.compact-card-select-toggle',
