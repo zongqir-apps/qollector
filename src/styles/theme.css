@@ -27,11 +27,36 @@
   --selection-border: rgba(118, 201, 62, 0.4);
   --selection-shadow: rgba(88, 150, 42, 0.16);
 
-  /* 文字颜色 - macOS 风格 */
+  /* 文字颜色 - macOS 风格（确保 AA 可读对比度） */
   --text-primary: #2a2a2e;
-  --text-secondary: #7a7a80;
-  --text-tertiary: #b8b8bd;
+  --text-secondary: #636369;
+  --text-tertiary: #6e6e73;
   --text-on-accent: #ffffff;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Monaco, Consolas, monospace;
+
+  /* 语义 Toast 与 HTTP 方法徽标令牌 */
+  --toast-success-bg: #0a7d3d;
+  --toast-success-fg: #ffffff;
+  --method-get-bg: rgba(10, 125, 61, 0.14);
+  --method-get-fg: #0a7d3d;
+  --method-post-bg: rgba(0, 122, 255, 0.14);
+  --method-post-fg: #0066d6;
+  --method-put-bg: rgba(180, 105, 0, 0.14);
+  --method-put-fg: #9a5b00;
+  --method-delete-bg: rgba(180, 35, 24, 0.14);
+  --method-delete-fg: #b42318;
+  --method-patch-bg: rgba(110, 51, 163, 0.14);
+  --method-patch-fg: #6e33a3;
+
+  /* Accent swatch tokens */
+  --swatch-blue: #007aff;
+  --swatch-purple: #af52de;
+  --swatch-pink: #ff2d55;
+  --swatch-red: #ff3b30;
+  --swatch-orange: #ff9500;
+  --swatch-yellow: #ffcc00;
+  --swatch-green: #34c759;
+  --swatch-graphite: #8e8e93;
 
   /* 边框 - 更柔和 */
   --border-color: rgba(0, 0, 0, 0.08);
@@ -242,48 +267,6 @@
   --ease-pulse: ease-in-out;
   --ease-widget-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --ease-widget-swallow: cubic-bezier(0.6, 0, 0.7, 0.2);
-
-  /* Widget tokens */
-  --widget-dot-bg: rgba(15, 15, 20, 0.78);
-  --widget-dot-bg-hover: rgba(15, 15, 20, 0.88);
-  --widget-dot-bg-drag: rgba(15, 15, 20, 0.82);
-  --widget-dot-border: rgba(255, 255, 255, 0.1);
-  --widget-dot-border-hover: rgba(255, 255, 255, 0.18);
-  --widget-dot-drag-border: color-mix(in srgb, var(--accent-color) 60%, transparent);
-  --widget-dot-shadow-rest-near: rgba(0, 0, 0, 0.3);
-  --widget-dot-shadow-rest-far: rgba(0, 0, 0, 0.15);
-  --widget-dot-shadow-hover-near: rgba(0, 0, 0, 0.35);
-  --widget-dot-shadow-hover-far: rgba(0, 0, 0, 0.2);
-  --widget-plus-fg: rgba(255, 255, 255, 0.7);
-  --widget-breathe-halo-start: color-mix(in srgb, var(--accent-color) 0%, transparent);
-  --widget-breathe-halo-mid: color-mix(in srgb, var(--accent-color) 12%, transparent);
-  --widget-breathe-shadow-start: rgba(0, 0, 0, 0.3);
-  --widget-breathe-shadow-mid: rgba(0, 0, 0, 0.25);
-
-  /* Quick Action Bubble tokens */
-  --bubble-bg: rgba(255, 255, 255, 0.94);
-  --bubble-border: rgba(0, 0, 0, 0.1);
-  --bubble-shadow-near: rgba(0, 0, 0, 0.08);
-  --bubble-shadow-far: rgba(0, 0, 0, 0.18);
-  --bubble-text: var(--text-primary);
-  --bubble-badge-timestamp-bg: rgba(245, 158, 11, 0.15);
-  --bubble-badge-timestamp-fg: #d97706;
-  --bubble-badge-url-bg: rgba(59, 130, 246, 0.15);
-  --bubble-badge-url-fg: #2563eb;
-  --bubble-badge-math-bg: rgba(16, 185, 129, 0.15);
-  --bubble-badge-math-fg: #059669;
-  --bubble-badge-color-bg: rgba(168, 85, 247, 0.15);
-  --bubble-badge-color-fg: #9333ea;
-  --bubble-badge-json-bg: rgba(6, 182, 212, 0.15);
-  --bubble-badge-json-fg: #0891b2;
-  --bubble-badge-base64-bg: rgba(249, 115, 22, 0.15);
-  --bubble-badge-base64-fg: #ea580c;
-  --bubble-badge-translation-bg: rgba(99, 102, 241, 0.15);
-  --bubble-badge-translation-fg: #4f46e5;
-  --bubble-btn-hover-bg: rgba(0, 122, 255, 0.1);
-  --bubble-btn-copied-bg: rgba(16, 185, 129, 0.18);
-  --bubble-btn-copied-fg: #059669;
-  --bubble-close-hover-bg: rgba(0, 0, 0, 0.08);
 
   /* Scheme C surface tokens */
   --surface-elevated: rgba(var(--bg-secondary-rgb), calc(var(--glass-opacity) * 0.98));
@@ -1214,8 +1197,30 @@
 
   /* 文字颜色 */
   --text-primary: #f5f5f7;
-  --text-secondary: #98989d;
-  --text-tertiary: #636366;
+  --text-secondary: #a1a1a6;
+  --text-tertiary: #8e8e93;
+
+  /* HTTP 方法徽标令牌（暗色） */
+  --method-get-bg: rgba(48, 209, 88, 0.18);
+  --method-get-fg: #63e688;
+  --method-post-bg: rgba(10, 132, 255, 0.2);
+  --method-post-fg: #66b2ff;
+  --method-put-bg: rgba(255, 159, 10, 0.2);
+  --method-put-fg: #ffc466;
+  --method-delete-bg: rgba(255, 69, 58, 0.2);
+  --method-delete-fg: #ff8a80;
+  --method-patch-bg: rgba(191, 90, 242, 0.2);
+  --method-patch-fg: #d99bff;
+
+  /* Accent swatch tokens (dark) */
+  --swatch-blue: #0a84ff;
+  --swatch-purple: #bf5af2;
+  --swatch-pink: #ff375f;
+  --swatch-red: #ff453a;
+  --swatch-orange: #ff9f0a;
+  --swatch-yellow: #ffd60a;
+  --swatch-green: #30d158;
+  --swatch-graphite: #98989d;
 
   /* 边框 */
   --border-color: rgba(255, 255, 255, 0.08);
@@ -1293,31 +1298,6 @@
 
   /* 浮动按钮背景 */
   --float-btn-bg: rgba(var(--bg-secondary-rgb), calc(var(--glass-opacity) * 1.05));
-
-  /* Quick Action Bubble tokens (dark) */
-  --bubble-bg: rgba(26, 28, 35, 0.92);
-  --bubble-border: rgba(255, 255, 255, 0.12);
-  --bubble-shadow-near: rgba(0, 0, 0, 0.25);
-  --bubble-shadow-far: rgba(0, 0, 0, 0.45);
-  --bubble-text: #f1f5f9;
-  --bubble-badge-timestamp-bg: rgba(245, 158, 11, 0.22);
-  --bubble-badge-timestamp-fg: #fbbf24;
-  --bubble-badge-url-bg: rgba(59, 130, 246, 0.22);
-  --bubble-badge-url-fg: #60a5fa;
-  --bubble-badge-math-bg: rgba(16, 185, 129, 0.22);
-  --bubble-badge-math-fg: #34d399;
-  --bubble-badge-color-bg: rgba(168, 85, 247, 0.22);
-  --bubble-badge-color-fg: #c084fc;
-  --bubble-badge-json-bg: rgba(6, 182, 212, 0.22);
-  --bubble-badge-json-fg: #22d3ee;
-  --bubble-badge-base64-bg: rgba(249, 115, 22, 0.22);
-  --bubble-badge-base64-fg: #fb923c;
-  --bubble-badge-translation-bg: rgba(99, 102, 241, 0.22);
-  --bubble-badge-translation-fg: #818cf8;
-  --bubble-btn-hover-bg: rgba(0, 122, 255, 0.18);
-  --bubble-btn-copied-bg: rgba(16, 185, 129, 0.24);
-  --bubble-btn-copied-fg: #34d399;
-  --bubble-close-hover-bg: rgba(255, 255, 255, 0.15);
 
   /* 清除搜索按钮 */
   --clear-search-bg: rgba(255, 255, 255, 0.1);
@@ -1514,12 +1494,16 @@
   --accent-hover: #e6b800;
   --accent-light: rgba(255, 204, 0, 0.08);
   --accent-medium: rgba(255, 204, 0, 0.15);
+  --text-on-accent: #1c1c1e;
+  --tag-selected-fg: #1c1c1e;
 }
 .dark-mode.accent-yellow {
   --accent-color: #ffd60a;
   --accent-hover: #ffe040;
   --accent-light: rgba(255, 214, 10, 0.12);
   --accent-medium: rgba(255, 214, 10, 0.2);
+  --text-on-accent: #1c1c1e;
+  --tag-selected-fg: #1c1c1e;
 }
 
 .accent-green {

@@ -1,14 +1,12 @@
-import { useRef, useEffect, useMemo, useCallback, useState, forwardRef, lazy, Suspense } from 'react';
+import { useRef, useEffect, useMemo, useCallback, useState, lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUp } from 'lucide-react';
-import { Virtuoso } from 'react-virtuoso';
 import useAppStore from '../../store/useAppStore';
 import SearchBar from '../SearchBar';
-import HistoryVirtualRow from './HistoryVirtualRow';
 import HistoryEmptyState from './HistoryEmptyState';
 import HistoryCleanupFooter from './HistoryCleanupFooter';
-import QuickTagPopover from '../shared/QuickTagPopover';
-import QuickNotePopover from '../shared/QuickNotePopover';
+import HistoryVirtualList from './HistoryVirtualList';
+import HistoryOverlayHost from './HistoryOverlayHost';
 import MultiSelectBar from './MultiSelectBar';
 import useHistoryEmptyDiagnostic from './hooks/useHistoryEmptyDiagnostic';
 import useHistoryBatchActions from './hooks/useHistoryBatchActions';
@@ -24,20 +22,11 @@ import { detectClientPlatform } from '../../store/modules/platformSupport';
 import { createSearchExplainCache, tokenizeSearchQuery } from '../../utils/searchExplain.js';
 
 const CollectionBoard = lazy(() => import('../CollectionBoard'));
-const HistoryContextMenu = lazy(() => import('./HistoryContextMenu'));
-
-const VirtuosoScroller = forwardRef(
-  /** @param {any} props @param {any} ref */
-  function VirtuosoScroller(props, ref) {
-    const { className = '', ...rest } = props;
-    return <div ref={ref} className={`history-stream-scroller ${className}`.trim()} {...rest} />;
-  },
-);
 
 const SUPPORTS_NATIVE_EXTERNAL_DRAG = ['windows', 'macos'].includes(detectClientPlatform());
-const VIRTUOSO_INCREASE_VIEWPORT = { top: 200, bottom: 400 };
 const EMPTY_COLLECTION_ITEMS = [];
 const IDLE_COLLECTION_FILTER_STATUS = { busy: false, error: '' };
+const KEYBOARD_BULK_DELETE_ARM_MS = 2600;
 
 const buildDayBoundaries = (nowMs) => {
   const now = new Date(typeof nowMs === 'number' ? nowMs : Date.now());
@@ -62,6 +51,7 @@ function HistoryStream({ style }) {
   const hasTopTrackerInitRef = useRef(false);
   const prevTopItemIdRef = useRef(null);
   const virtuosoRef = useRef(null);
+  const deleteConfirmArmedUntilRef = useRef(0);
   const [searchExplainCache] = useState(() => createSearchExplainCache(240));
 
   const items = useAppStore((s) => s.items);
@@ -70,6 +60,7 @@ function HistoryStream({ style }) {
   const historyLoadStopReason = useAppStore((s) => s.historyLoadStopReason);
   const searchQuery = useAppStore((s) => s.searchQuery);
   const collectionSearchQuery = useAppStore((s) => s.collectionSearchQuery);
+  const collectionSelectedType = useAppStore((s) => s.collectionSelectedType);
   const debouncedSearchQuery = useAppStore((s) => s.debouncedSearchQuery);
   const setDebouncedSearchQuery = useAppStore((s) => s.setDebouncedSearchQuery);
   const historyRecentSearches = useAppStore((s) => s.historyRecentSearches);
@@ -78,7 +69,6 @@ function HistoryStream({ style }) {
   const selectedTags = useAppStore((s) => s.selectedTags);
   const showFavoritesOnly = useAppStore((s) => s.showFavoritesOnly);
   const isMiniMode = useAppStore((s) => s.isMiniMode);
-  const previewItemId = useAppStore((s) => s.previewItem?.id ?? null);
   const panelMode = useAppStore((s) => s.panelMode);
   const selectedItemIds = useAppStore((s) => s.selectedItemIds);
   const compareCandidateIds = useAppStore((s) => s.compareCandidateIds);
@@ -95,6 +85,7 @@ function HistoryStream({ style }) {
 
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const setCollectionSearchQuery = useAppStore((s) => s.setCollectionSearchQuery);
+  const setCollectionSelectedType = useAppStore((s) => s.setCollectionSelectedType);
   const addHistoryRecentSearch = useAppStore((s) => s.addHistoryRecentSearch);
   const removeHistoryRecentSearch = useAppStore((s) => s.removeHistoryRecentSearch);
   const clearHistoryRecentSearches = useAppStore((s) => s.clearHistoryRecentSearches);
@@ -145,7 +136,6 @@ function HistoryStream({ style }) {
 
   const [quickTagPopoverState, setQuickTagPopoverState] = useState(null);
   const [quickNotePopoverState, setQuickNotePopoverState] = useState(null);
-  const [collectionSelectedType, setCollectionSelectedType] = useState('all');
   const [collectionFilterStatus, setCollectionFilterStatus] = useState(IDLE_COLLECTION_FILTER_STATUS);
   const [collectionVisibleItems, setCollectionVisibleItems] = useState(EMPTY_COLLECTION_ITEMS);
   const [timeTick, setTimeTick] = useState(() => Date.now());
@@ -227,6 +217,7 @@ function HistoryStream({ style }) {
   const handleOpenQuickTag = useCallback((targetItem, anchorPosition = null) => {
     if (!targetItem?.id) return;
     closeContextMenu();
+    setQuickNotePopoverState(null);
     let computedAnchor = anchorPosition;
     if (!computedAnchor && typeof document !== 'undefined') {
       const el = document.querySelector(`[data-item-id="${targetItem.id}"]`);
@@ -248,6 +239,7 @@ function HistoryStream({ style }) {
   const handleOpenQuickNote = useCallback((targetItem, anchorPosition = null) => {
     if (!targetItem?.id) return;
     closeContextMenu();
+    setQuickTagPopoverState(null);
     let computedAnchor = anchorPosition;
     if (!computedAnchor && typeof document !== 'undefined') {
       const el = document.querySelector(`[data-item-id="${targetItem.id}"]`);
@@ -266,6 +258,10 @@ function HistoryStream({ style }) {
     }
     setQuickNotePopoverState({ item: targetItem, anchorPosition: computedAnchor });
   }, [closeContextMenu]);
+
+  const handleCloseQuickTag = useCallback(() => {
+    setQuickTagPopoverState(null);
+  }, []);
 
   const handleCloseQuickNote = useCallback(() => {
     setQuickNotePopoverState(null);
@@ -341,6 +337,24 @@ function HistoryStream({ style }) {
     setFocusedIndex,
     focusSearchInput,
   });
+
+  // Require two-step confirmation for bulk keyboard Delete/Backspace to prevent accidental mass wipes.
+  const handleKeyboardDeleteSelected = useCallback(() => {
+    const now = Date.now();
+    if (now <= deleteConfirmArmedUntilRef.current) {
+      deleteConfirmArmedUntilRef.current = 0;
+      void deleteSelectedItems();
+      return;
+    }
+    deleteConfirmArmedUntilRef.current = now + KEYBOARD_BULK_DELETE_ARM_MS;
+    showQuickAddFeedback({
+      type: 'warning',
+      message: t('multiSelect.confirmDeletePressAgain', { count: selectedItemIds.length }),
+      detail: '',
+      itemId: null,
+      undoable: false,
+    }, KEYBOARD_BULK_DELETE_ARM_MS);
+  }, [deleteSelectedItems, selectedItemIds.length, showQuickAddFeedback, t]);
 
   const {
     handleMergeCopySelected,
@@ -434,7 +448,7 @@ function HistoryStream({ style }) {
     if (selectedItemIds.length > 0) return;
 
     const hasSearchOrFilters =
-      !!debouncedSearchQuery.trim()
+      Boolean(debouncedSearchQuery.trim())
       || selectedTags.length > 0
       || selectedType !== 'all'
       || showFavoritesOnly;
@@ -454,6 +468,8 @@ function HistoryStream({ style }) {
     showFavoritesOnly,
   ]);
 
+  const selectedCount = selectedItemIds.length;
+
   const {
     handleCardClick,
     handleCardDoubleClick,
@@ -461,10 +477,7 @@ function HistoryStream({ style }) {
     handleStreamClick,
   } = useHistoryRowInteractions({
     filteredItems,
-    selectedItemIds,
-    panelMode,
-    previewItemId,
-    focusedIndex,
+    selectedCount,
     selectionAnchorIndexRef,
     supportsNativeExternalDrag: SUPPORTS_NATIVE_EXTERNAL_DRAG,
     setSelectedItemIds,
@@ -492,7 +505,7 @@ function HistoryStream({ style }) {
     setSelectedItemIds,
     toggleSelectItem,
     openBatchTagEditor,
-    deleteSelectedItems,
+    deleteSelectedItems: handleKeyboardDeleteSelected,
     copySelectedItemsMerged,
     clearSelection,
     selectionAnchorIndexRef,
@@ -523,7 +536,6 @@ function HistoryStream({ style }) {
     setFocusedIndex(0);
   }, [setFocusedIndex]);
 
-  const selectedCount = selectedItemIds.length;
   const selectedItemIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
   const showJumpToLatest = filteredItems.length > 0 && isScrolledPastTop && selectedCount === 0;
   const shouldShowLoadGuard = !isCollectionMode
@@ -532,47 +544,11 @@ function HistoryStream({ style }) {
     && historyLoadStopReason === 'memory-cap'
     && filteredItems.length > 0
     && activeTopSearchQuery.trim().length === 0;
-  const computeItemKey = useCallback((index) => filteredItems[index]?.id ?? index, [filteredItems]);
-
-  const HistoryListFooter = useCallback(() => {
-    if (!shouldShowLoadGuard) return null;
-    return (
-      <div className="history-load-guard state-panel" role="status" aria-live="polite">
-        <div className="history-load-guard-message">{t('search.loadGuard.message')}</div>
-        <button
-          type="button"
-          className="history-load-guard-action"
-          onClick={focusSearchInput}
-        >
-          {t('search.loadGuard.action')}
-        </button>
-      </div>
-    );
-  }, [focusSearchInput, shouldShowLoadGuard, t]);
-
-  const virtuosoComponents = useMemo(() => ({
-    Scroller: VirtuosoScroller,
-    Footer: HistoryListFooter,
-  }), [HistoryListFooter]);
 
   const searchTermsKey = useMemo(
     () => (searchTerms.length > 0 ? `${i18n.language}\u0001${searchTerms.join('\u0000')}` : ''),
     [i18n.language, searchTerms],
   );
-
-  const buildRowViewModel = useCallback((index) => {
-    const item = filteredItems[index];
-    if (!item) return null;
-    return {
-      item,
-      index,
-      searchExplain: searchTermsKey
-        ? searchExplainCache.getOrCompute(item, searchTerms, searchTermsKey, t)
-        : null,
-      isSelectionMode: selectedCount > 0,
-      isMultiSelected: selectedItemIdSet.has(item.id),
-    };
-  }, [filteredItems, searchTerms, searchTermsKey, searchExplainCache, t, selectedCount, selectedItemIdSet]);
 
   const handleToggleMultiSelect = useCallback((item, index) => {
     if (!item?.id) return;
@@ -609,19 +585,6 @@ function HistoryStream({ style }) {
     handleCardContextMenu,
     handleOpenQuickNote,
   ]);
-
-  const renderVirtualRow = useCallback((index) => {
-    const rowViewModel = buildRowViewModel(index);
-    if (!rowViewModel) return null;
-    return (
-      <HistoryVirtualRow
-        {...rowCommonProps}
-        {...rowViewModel}
-        onCardClick={handleCardClick}
-        onCardDoubleClick={handleCardDoubleClick}
-      />
-    );
-  }, [buildRowViewModel, rowCommonProps, handleCardClick, handleCardDoubleClick]);
 
   const handleClearSelectedTags = useCallback(() => setSelectedTags([]), [setSelectedTags]);
   const handleToggleTagFilterVisible = useCallback(() => setShowTagFilter(!showTagFilter), [setShowTagFilter, showTagFilter]);
@@ -686,6 +649,7 @@ function HistoryStream({ style }) {
     removeCollectionRecentSearch,
     isCollectionMode,
     collectionSelectedType,
+    setCollectionSelectedType,
     selectedType,
     setSelectedType,
     showFavoritesOnly,
@@ -722,7 +686,7 @@ function HistoryStream({ style }) {
   const handleResetCollectionFilters = useCallback(() => {
     setCollectionSearchQuery('');
     setCollectionSelectedType('all');
-  }, [setCollectionSearchQuery]);
+  }, [setCollectionSearchQuery, setCollectionSelectedType]);
 
   const {
     effectiveCompareFeedback,
@@ -735,6 +699,7 @@ function HistoryStream({ style }) {
     panelMode,
     compareCandidateIds,
     setPanelMode,
+    containerRef: historyRootRef,
   });
 
   const multiSelectBarProps = useMemo(() => ({
@@ -903,17 +868,23 @@ function HistoryStream({ style }) {
             onResetAllFilters={handleResetAllFilters}
           />
         ) : (
-          <Virtuoso
-            ref={virtuosoRef}
-            className="history-stream-virtuoso"
-            components={virtuosoComponents}
-            totalCount={filteredItems.length}
-            initialItemCount={Math.min(filteredItems.length, 12)}
-            computeItemKey={computeItemKey}
-            itemContent={renderVirtualRow}
-            endReached={handleEndReached}
-            rangeChanged={handleRangeChanged}
-            increaseViewportBy={VIRTUOSO_INCREASE_VIEWPORT}
+          <HistoryVirtualList
+            virtuosoRef={virtuosoRef}
+            filteredItems={filteredItems}
+            rowCommonProps={rowCommonProps}
+            searchTerms={searchTerms}
+            searchTermsKey={searchTermsKey}
+            searchExplainCache={searchExplainCache}
+            language={i18n.language}
+            t={t}
+            selectedCount={selectedCount}
+            selectedItemIdSet={selectedItemIdSet}
+            onCardClick={handleCardClick}
+            onCardDoubleClick={handleCardDoubleClick}
+            onEndReached={handleEndReached}
+            onRangeChanged={handleRangeChanged}
+            shouldShowLoadGuard={shouldShowLoadGuard}
+            onFocusSearchInput={focusSearchInput}
           />
         )}
         {!isCollectionMode && showJumpToLatest && (
@@ -954,41 +925,24 @@ function HistoryStream({ style }) {
         )}
       </div>
 
-      {contextMenuState && (
-        <Suspense fallback={null}>
-          <HistoryContextMenu
-            state={contextMenuState}
-            menuRef={contextMenuRef}
-            t={t}
-            enableQuickPaste={autoPasteOnDoubleClick}
-            emailRelayEnabled={emailRelayEnabled}
-            onAction={handleContextMenuAction}
-          />
-        </Suspense>
-      )}
-
-      {quickTagPopoverState && (
-        <QuickTagPopover
-          item={quickTagPopoverState.item}
-          anchorPosition={quickTagPopoverState.anchorPosition}
-          availableUserTags={pureUserTags}
-          isMiniMode={isMiniMode}
-          onClose={() => setQuickTagPopoverState(null)}
-          onUpdateTags={updateItemTags}
-          onAddTag={addTagToItem}
-          onRemoveTag={removeTagFromItem}
-        />
-      )}
-
-      {quickNotePopoverState && (
-        <QuickNotePopover
-          item={quickNotePopoverState.item}
-          anchorPosition={quickNotePopoverState.anchorPosition}
-          isMiniMode={isMiniMode}
-          onClose={handleCloseQuickNote}
-          onSaveNote={handleSaveQuickNote}
-        />
-      )}
+      <HistoryOverlayHost
+        t={t}
+        contextMenuState={contextMenuState}
+        contextMenuRef={contextMenuRef}
+        autoPasteOnDoubleClick={autoPasteOnDoubleClick}
+        emailRelayEnabled={emailRelayEnabled}
+        onContextMenuAction={handleContextMenuAction}
+        quickTagPopoverState={quickTagPopoverState}
+        quickTagUserTags={pureUserTags}
+        isMiniMode={isMiniMode}
+        onCloseQuickTag={handleCloseQuickTag}
+        onUpdateTags={updateItemTags}
+        onAddTag={addTagToItem}
+        onRemoveTag={removeTagFromItem}
+        quickNotePopoverState={quickNotePopoverState}
+        onCloseQuickNote={handleCloseQuickNote}
+        onSaveQuickNote={handleSaveQuickNote}
+      />
 
       <HistoryCleanupFooter
         t={t}

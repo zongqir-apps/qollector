@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
+import SettingToggleRow from './primitives/SettingToggleRow';
 
 function ShortcutsSection({
   t,
   generalConfig,
-  setGeneralConfig,
+  generalConfigLoaded = true,
   saveShortcutConfig,
   normalizeShortcutText,
   recordingTarget,
@@ -14,57 +16,69 @@ function ShortcutsSection({
   shortcutError,
   restoreShortcutDefaults,
 }) {
+  // Keep unsaved text input isolated in a local draft so typing never mutates
+  // `generalConfig.toggle_window_shortcut` (breaking patcher rollback snapshots).
+  const [shortcutDraftOverride, setShortcutDraftOverride] = useState(null);
+  const persistedShortcut = generalConfig.toggle_window_shortcut ?? 'alt+x';
+  const shortcutInputValue = shortcutDraftOverride ?? persistedShortcut;
+
+  const commitShortcutDraft = async () => {
+    if (shortcutDraftOverride === null) return;
+    const normalized = normalizeShortcutText(shortcutDraftOverride) || 'alt+x';
+    setShortcutDraftOverride(null);
+    if (normalized === normalizeShortcutText(persistedShortcut)) return;
+    await saveShortcutConfig({
+      ...generalConfig,
+      toggle_window_shortcut: normalized,
+    });
+  };
+
   return (
     <div className="settings-content">
       <div className="setting-group-title section-title">{t('settings.shortcuts.globalHotkeys')}</div>
       <div className="setting-group">
-        <label className="sg-row setting-toggle-row">
-          <span>{t('settings.shortcuts.toggleWindow')}</span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={Boolean(generalConfig.toggle_window_shortcut_enabled)}
-              onChange={async (e) => {
-                await saveShortcutConfig({
-                  ...generalConfig,
-                  toggle_window_shortcut_enabled: e.target.checked,
-                }, 'toggle_window_shortcut');
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
+        <SettingToggleRow
+          label={t('settings.shortcuts.toggleWindow')}
+          checked={Boolean(generalConfig.toggle_window_shortcut_enabled)}
+          disabled={!generalConfigLoaded}
+          onChange={async (checked) => {
+            await saveShortcutConfig({
+              ...generalConfig,
+              toggle_window_shortcut_enabled: checked,
+            });
+          }}
+        />
         <div className="sg-row">
           <span>{t('settings.shortcuts.toggleWindowKey')}</span>
           <div className="shortcut-editor">
             <input
               type="text"
-              value={generalConfig.toggle_window_shortcut ?? 'alt+x'}
+              value={shortcutInputValue}
               onChange={(e) => {
-                setGeneralConfig({
-                  ...generalConfig,
-                  toggle_window_shortcut: e.target.value,
-                });
+                setShortcutDraftOverride(e.target.value);
               }}
-              onBlur={async () => {
-                const normalized = normalizeShortcutText(generalConfig.toggle_window_shortcut);
-                await saveShortcutConfig({
-                  ...generalConfig,
-                  toggle_window_shortcut: normalized || 'alt+x',
-                }, 'toggle_window_shortcut');
+              onBlur={() => {
+                void commitShortcutDraft();
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.currentTarget.blur();
+                } else if (e.key === 'Escape' && shortcutDraftOverride !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShortcutDraftOverride(null);
                 }
               }}
               className="shortcut-input"
-              disabled={recordingTarget === 'toggle_window_shortcut'}
+              disabled={!generalConfigLoaded || recordingTarget === 'toggle_window_shortcut'}
+              aria-label={t('settings.shortcuts.toggleWindowKey')}
             />
             <button
               type="button"
               className={`shortcut-record-btn ${recordingTarget === 'toggle_window_shortcut' ? 'recording' : ''}`}
+              disabled={!generalConfigLoaded}
               onClick={() => {
+                setShortcutDraftOverride(null);
                 if (recordingTarget === 'toggle_window_shortcut') {
                   stopShortcutRecording();
                 } else {
@@ -78,23 +92,18 @@ function ShortcutsSection({
             </button>
           </div>
         </div>
-        <label className="sg-row setting-toggle-row">
-          <span>{t('settings.shortcuts.tagQuickAdd')}</span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={Boolean(generalConfig.history_tag_shortcut_enabled)}
-              onChange={async (e) => {
-                const saved = await saveShortcutConfig({
-                  ...generalConfig,
-                  history_tag_shortcut_enabled: e.target.checked,
-                });
-                if (saved && onConfigChange) onConfigChange();
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
+        <SettingToggleRow
+          label={t('settings.shortcuts.tagQuickAdd')}
+          checked={Boolean(generalConfig.history_tag_shortcut_enabled)}
+          disabled={!generalConfigLoaded}
+          onChange={async (checked) => {
+            const saved = await saveShortcutConfig({
+              ...generalConfig,
+              history_tag_shortcut_enabled: checked,
+            });
+            if (saved && onConfigChange) onConfigChange();
+          }}
+        />
         <div className="sg-row">
           <span>{t('settings.shortcuts.tagQuickAddKey')}</span>
           <div className="shortcut-editor">
@@ -104,6 +113,7 @@ function ShortcutsSection({
               className="shortcut-input"
               disabled
               readOnly
+              aria-label={t('settings.shortcuts.tagQuickAddKey')}
             />
           </div>
         </div>
@@ -114,7 +124,7 @@ function ShortcutsSection({
       <small className="setting-hint">{t('settings.shortcuts.tagQuickAddHint')}</small>
       <small className="setting-hint">{t('settings.shortcuts.platformNotice')}</small>
       {shortcutError && (
-        <small className="setting-hint">
+        <small className="setting-hint" role="alert">
           <span className="setting-warning">{shortcutError}</span>
         </small>
       )}
@@ -122,7 +132,11 @@ function ShortcutsSection({
         <button
           type="button"
           className="shortcut-reset-btn"
-          onClick={restoreShortcutDefaults}
+          disabled={!generalConfigLoaded}
+          onClick={() => {
+            setShortcutDraftOverride(null);
+            void restoreShortcutDefaults();
+          }}
         >
           <span className="shortcut-reset-btn-icon" aria-hidden="true">
             <RotateCcw size={13} />

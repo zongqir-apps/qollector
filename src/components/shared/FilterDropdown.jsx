@@ -1,7 +1,7 @@
 function FilterDropdown({
   id,
   className = '',
-  role = 'dialog',
+  role = 'region',
   onClose,
   children,
 }) {

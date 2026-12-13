@@ -1,5 +1,5 @@
 use crate::core::clipboard_manager::ClipboardManager;
-use crate::core::models::{ClipboardItem, SearchFilters, Workbench};
+use crate::core::models::{ClipboardItem, SearchFilters};
 #[cfg(target_os = "windows")]
 use crate::window_lifecycle::{hide_main_window, MAIN_WINDOW_LABEL};
 use serde::Serialize;
@@ -9,12 +9,28 @@ use std::sync::Arc;
 use tauri::Manager;
 use tauri::State;
 
+const MAX_RECENT_ITEMS_LIMIT: i32 = 5_000;
+const MAX_SEARCH_ITEMS_LIMIT: i32 = 5_000;
+const MAX_SEARCH_ITEM_IDS_LIMIT: i32 = 10_000;
+const MAX_USER_TAGS_LIMIT: i32 = 1_000;
+
+fn clamp_i32_limit(value: i32, max_limit: i32) -> i32 {
+    value.clamp(1, max_limit)
+}
+
+fn clamp_usize_limit(value: Option<i32>, default_limit: i32, max_limit: i32) -> usize {
+    value.unwrap_or(default_limit).clamp(1, max_limit) as usize
+}
+
 #[tauri::command]
 pub async fn get_recent_items(
     manager: State<'_, Arc<ClipboardManager>>,
     limit: i32,
 ) -> Result<Vec<ClipboardItem>, String> {
-    manager.get_recent(limit).await.map_err(|e| e.to_string())
+    manager
+        .get_recent(clamp_i32_limit(limit, MAX_RECENT_ITEMS_LIMIT))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -23,7 +39,7 @@ pub async fn get_recent_items_light(
     limit: i32,
 ) -> Result<Vec<ClipboardItem>, String> {
     manager
-        .get_recent_light(limit)
+        .get_recent_light(clamp_i32_limit(limit, MAX_RECENT_ITEMS_LIMIT))
         .await
         .map_err(|e| e.to_string())
 }
@@ -35,64 +51,9 @@ pub async fn get_more_items(
     offset: i32,
 ) -> Result<Vec<ClipboardItem>, String> {
     manager
-        .get_recent_paged(limit, offset)
+        .get_recent_paged(clamp_i32_limit(limit, MAX_RECENT_ITEMS_LIMIT), offset.max(0))
         .await
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn get_workbench_pinned_items(
-    manager: State<'_, Arc<ClipboardManager>>,
-    workbench_id: Option<String>,
-) -> Result<Vec<ClipboardItem>, String> {
-    manager
-        .get_workbench_pinned_items(workbench_id.as_deref())
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn reorder_workbench_pinned_items(
-    manager: State<'_, Arc<ClipboardManager>>,
-    workbench_id: Option<String>,
-    ordered_ids: Vec<String>,
-) -> Result<(), String> {
-    manager
-        .reorder_workbench_pinned_items(workbench_id.as_deref(), &ordered_ids)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn get_workbenches(
-    manager: State<'_, Arc<ClipboardManager>>,
-) -> Result<Vec<Workbench>, String> {
-    manager.get_workbenches().await
-}
-
-#[tauri::command]
-pub async fn create_workbench(
-    manager: State<'_, Arc<ClipboardManager>>,
-    name: String,
-) -> Result<Workbench, String> {
-    manager.create_workbench(&name).await
-}
-
-#[tauri::command]
-pub async fn rename_workbench(
-    manager: State<'_, Arc<ClipboardManager>>,
-    id: String,
-    name: String,
-) -> Result<(), String> {
-    manager.rename_workbench(&id, &name).await
-}
-
-#[tauri::command]
-pub async fn delete_workbench(
-    manager: State<'_, Arc<ClipboardManager>>,
-    id: String,
-) -> Result<String, String> {
-    manager.delete_workbench(&id).await
 }
 
 #[tauri::command]
@@ -180,32 +141,6 @@ pub async fn delete_item(
 }
 
 #[tauri::command]
-pub async fn toggle_pin_item(
-    manager: State<'_, Arc<ClipboardManager>>,
-    id: String,
-    max_pinned: Option<usize>,
-    workbench_id: Option<String>,
-) -> Result<bool, String> {
-    manager
-        .toggle_pin(&id, max_pinned.unwrap_or(10), workbench_id.as_deref())
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn pin_item(
-    manager: State<'_, Arc<ClipboardManager>>,
-    id: String,
-    max_pinned: Option<usize>,
-    workbench_id: Option<String>,
-) -> Result<bool, String> {
-    manager
-        .pin_item(&id, max_pinned.unwrap_or(10), workbench_id.as_deref())
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 pub async fn toggle_favorite_item(
     manager: State<'_, Arc<ClipboardManager>>,
     id: String,
@@ -227,7 +162,7 @@ pub async fn search_items(
         .search_items_with_filters_ui(
             &query,
             filters.unwrap_or_default(),
-            limit.unwrap_or(200) as usize,
+            clamp_usize_limit(limit, 200, MAX_SEARCH_ITEMS_LIMIT),
         )
         .await
         .map_err(|e| e.to_string())
@@ -244,7 +179,7 @@ pub async fn search_item_ids(
         .search_item_ids_ui(
             &query,
             filters.unwrap_or_default(),
-            limit.unwrap_or(1000) as usize,
+            clamp_usize_limit(limit, 1000, MAX_SEARCH_ITEM_IDS_LIMIT),
         )
         .await
         .map_err(|e| e.to_string())
@@ -261,7 +196,7 @@ pub async fn get_user_tags(
     manager
         .get_user_tags(
             query.as_deref(),
-            limit.unwrap_or(80),
+            clamp_i32_limit(limit.unwrap_or(80), MAX_USER_TAGS_LIMIT),
             only_favorite.unwrap_or(false),
             only_pinned.unwrap_or(false),
         )
@@ -1049,46 +984,30 @@ pub async fn reveal_file_path(path: String) -> Result<(), String> {
     reveal_path_in_explorer(&canonical)
 }
 
-#[tauri::command]
-pub async fn get_items_by_date_range(
-    manager: State<'_, Arc<ClipboardManager>>,
-    start_timestamp: i64,
-    end_timestamp: i64,
-) -> Result<Vec<ClipboardItem>, String> {
-    manager
-        .get_items_by_date_range(start_timestamp, end_timestamp)
-        .await
-        .map_err(|e| e.to_string())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[derive(Serialize)]
-pub struct HistoryGroupCounts {
-    pub today: i64,
-    pub yesterday: i64,
-    pub last7: i64,
-    pub older: i64,
-}
+    #[test]
+    fn clamps_negative_and_excessive_query_limits_safely() {
+        assert_eq!(clamp_i32_limit(-1, MAX_RECENT_ITEMS_LIMIT), 1);
+        assert_eq!(clamp_i32_limit(0, MAX_RECENT_ITEMS_LIMIT), 1);
+        assert_eq!(clamp_i32_limit(i32::MIN, MAX_RECENT_ITEMS_LIMIT), 1);
+        assert_eq!(
+            clamp_i32_limit(i32::MAX, MAX_RECENT_ITEMS_LIMIT),
+            MAX_RECENT_ITEMS_LIMIT
+        );
+        assert_eq!(clamp_i32_limit(50, MAX_RECENT_ITEMS_LIMIT), 50);
 
-#[tauri::command]
-pub async fn get_history_group_counts(
-    manager: State<'_, Arc<ClipboardManager>>,
-    start_today: i64,
-    start_yesterday: i64,
-    start_last7: i64,
-) -> Result<HistoryGroupCounts, String> {
-    if !(start_last7 <= start_yesterday && start_yesterday <= start_today) {
-        return Err("Invalid day boundaries".to_string());
+        assert_eq!(clamp_usize_limit(None, 200, MAX_SEARCH_ITEMS_LIMIT), 200);
+        assert_eq!(clamp_usize_limit(Some(-1), 200, MAX_SEARCH_ITEMS_LIMIT), 1);
+        assert_eq!(
+            clamp_usize_limit(Some(i32::MIN), 1000, MAX_SEARCH_ITEM_IDS_LIMIT),
+            1
+        );
+        assert_eq!(
+            clamp_usize_limit(Some(999_999), 200, MAX_SEARCH_ITEMS_LIMIT),
+            MAX_SEARCH_ITEMS_LIMIT as usize
+        );
     }
-
-    let (today, yesterday, last7, older) = manager
-        .get_history_group_counts(start_today, start_yesterday, start_last7)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    Ok(HistoryGroupCounts {
-        today,
-        yesterday,
-        last7,
-        older,
-    })
 }

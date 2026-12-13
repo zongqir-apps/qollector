@@ -40,4 +40,3 @@ const timer = setInterval(() => {
   process.exit(0);
 }, 1000);
 
-timer.unref();

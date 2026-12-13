@@ -30,14 +30,16 @@ pub struct SendClipboardEmailRequest {
 pub async fn get_email_relay_config(
     state: State<'_, EmailState>,
 ) -> Result<EmailRelayConfig, String> {
-    Ok(state.config.lock().clone())
+    Ok(state.config.lock().masked_for_client())
 }
 
 #[tauri::command]
 pub async fn update_email_relay_config(
-    config: EmailRelayConfig,
+    mut config: EmailRelayConfig,
     state: State<'_, EmailState>,
 ) -> Result<(), String> {
+    let stored_password = { state.config.lock().password.clone() };
+    config.resolve_password_with_stored(&stored_password);
     config.validate()?;
     state
         .config_repo
@@ -50,9 +52,12 @@ pub async fn update_email_relay_config(
 
 #[tauri::command]
 pub async fn test_email_relay_connection(
-    config: EmailRelayConfig,
+    mut config: EmailRelayConfig,
     test_recipient: Option<String>,
+    state: State<'_, EmailState>,
 ) -> Result<String, String> {
+    let stored_password = { state.config.lock().password.clone() };
+    config.resolve_password_with_stored(&stored_password);
     EmailService::test_connection(&config, test_recipient).await
 }
 

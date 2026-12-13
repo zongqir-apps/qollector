@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -251,13 +252,13 @@ func TestContextSnapshotRejectsInvalidImageFormatAndSaturatedWorkerPool(t *testi
 		t.Fatalf("expected 400 for invalid image_format, got %d", badFmtRec.Code)
 	}
 
-	// Fill snapshotSem to capacity -> returns 503 instead of spawning unbounded goroutines
+	// Fill snapshotSem to capacity -> returns 503 for async Vision AI snapshots instead of spawning unbounded goroutines
 	c.snapshotSem = make(chan struct{}, 1)
 	c.snapshotSem <- struct{}{}
 	satReq := httptest.NewRequest(
 		http.MethodPost,
 		"/v1/context-snapshots",
-		strings.NewReader(`{"source_app":"WeChat","messages":[{"speaker":"me","role":"user","content":"hi"}]}`),
+		strings.NewReader(`{"source_app":"WeChat","window_title":"项目群","image_format":"jpeg","image_base64":"AAAA"}`),
 	)
 	satReq.RemoteAddr = "127.0.0.1:9999"
 	satReq.Header.Set("Authorization", "Bearer tok")
@@ -265,6 +266,20 @@ func TestContextSnapshotRejectsInvalidImageFormatAndSaturatedWorkerPool(t *testi
 	c.handleContextSnapshot(satRec, satReq)
 	if satRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when snapshot pool saturated, got %d", satRec.Code)
+	}
+
+	// Invalid base64 returns 400
+	badB64Req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/context-snapshots",
+		strings.NewReader(`{"source_app":"WeChat","window_title":"项目群","image_format":"jpeg","image_base64":"not@@valid!!base64"}`),
+	)
+	badB64Req.RemoteAddr = "127.0.0.1:9999"
+	badB64Req.Header.Set("Authorization", "Bearer tok")
+	badB64Rec := httptest.NewRecorder()
+	c.handleContextSnapshot(badB64Rec, badB64Req)
+	if badB64Rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid base64, got %d", badB64Rec.Code)
 	}
 }
 
@@ -353,5 +368,121 @@ func TestHealthzOptionalAuthAndEventDedupAnd413(t *testing.T) {
 	cleaned := cleanDialogueJSON(wrappedWithNote)
 	if cleaned != `[{"speaker":"张三","role":"peer","content":"ok"}]` {
 		t.Fatalf("cleanDialogueJSON failed with outer brackets: got %q", cleaned)
+	}
+}
+
+func TestDedupReleasesOnWriteFailureAndAllowsRetry(t *testing.T) {
+	// Point DataDir to an existing regular file so MkdirAll/OpenFile fails deterministically
+	tmpDir := t.TempDir()
+	blocker := tmpDir + "/not-a-dir"
+	c := newCollector(config{
+		Token:          "secret-token-12345678",
+		DataDir:        blocker,
+		ContextDir:     tmpDir + "/context",
+		MaxTextChars:   200,
+		PreviewChars:   50,
+		MaxRequestSize: 4096,
+		Location:       time.UTC,
+	})
+	if err := c.appendJSONLine(tmpDir, map[string]string{"seed": "1"}); err != nil {
+		t.Fatalf("seed write failed: %v", err)
+	}
+	// Make DataDir a file to force append failure
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatalf("create blocker failed: %v", err)
+	}
+
+	payload := `{"event_id":"retry-me-1","content_type":"text","content":"important clipboard text"}`
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(payload))
+	req1.Header.Set("Authorization", "Bearer secret-token-12345678")
+	rec1 := httptest.NewRecorder()
+	c.handleEvent(rec1, req1)
+	if rec1.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when append fails, got %d", rec1.Code)
+	}
+
+	// Recover storage directory and retry the same event_id: must NOT be silently deduplicated
+	c.cfg.DataDir = tmpDir + "/events-ok"
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(payload))
+	req2.Header.Set("Authorization", "Bearer secret-token-12345678")
+	rec2 := httptest.NewRecorder()
+	c.handleEvent(rec2, req2)
+	if rec2.Code != http.StatusAccepted || strings.Contains(rec2.Body.String(), `"deduplicated":true`) {
+		t.Fatalf("retry after failed write was wrongly deduplicated or rejected: %d %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestMultiHeaderXFFAndSSRFAndCodeBlockDialogueJSON(t *testing.T) {
+	// Multiple X-Forwarded-For headers must be merged (attacker spoofed first header, proxy appended second)
+	req := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Add("X-Forwarded-For", "198.51.100.99")
+	req.Header.Add("X-Forwarded-For", "203.0.113.42")
+	if got := clientIP(req); got != "203.0.113.42" {
+		t.Fatalf("multi-header XFF spoof bypass: got %q, want 203.0.113.42", got)
+	}
+
+	// SSRF hardening: block CGNAT, AWS IPv6 IMDS, unspecified, and credentialed URLs
+	for _, bad := range []string{
+		"https://100.100.100.200/v1",
+		"https://[fd00:ec2::254]/latest/meta-data",
+		"https://0.0.0.0/v1",
+		"https://user:pass@api.example.com/v1",
+		"https://api.example.com/v1?key=1",
+	} {
+		if err := validateAIBaseURL(bad); err == nil {
+			t.Fatalf("expected SSRF/invalid URL %q to be rejected", bad)
+		}
+	}
+
+	// Plain JSON array whose message content contains markdown triple backticks must NOT be corrupted
+	jsonWithBackticks := `[{"speaker":"dev","role":"peer","content":"run this:\n` + "```bash\\necho hi\\n```" + `"}]`
+	cleaned := cleanDialogueJSON(jsonWithBackticks)
+	var parsed []storedDialogueMessage
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		t.Fatalf("cleanDialogueJSON corrupted JSON containing backticks: %v (got %q)", err, cleaned)
+	}
+	if len(parsed) != 1 || !strings.Contains(parsed[0].Content, "echo hi") {
+		t.Fatalf("unexpected parsed content: %+v", parsed)
+	}
+}
+
+func TestLocalOCRSyncWriteFailureReturns500AndPruneRemovesEmptyDirs(t *testing.T) {
+	tmpDir := t.TempDir()
+	blocker := tmpDir + "/ctx-file"
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker failed: %v", err)
+	}
+	c := newCollector(config{
+		Token:         "secret-token-12345678",
+		DataDir:       tmpDir + "/events",
+		ContextDir:    blocker,
+		RetentionDays: 7,
+		Location:      time.UTC,
+	})
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/context-snapshots",
+		strings.NewReader(`{"source_app":"WeChat","messages":[{"speaker":"me","role":"user","content":"hi"}]}`),
+	)
+	req.Header.Set("Authorization", "Bearer secret-token-12345678")
+	rec := httptest.NewRecorder()
+	c.handleContextSnapshot(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when sync local_ocr write fails, got %d", rec.Code)
+	}
+
+	// Verify pruneOldDays removes expired JSONL and empty YYYY/MM directories
+	oldDir := tmpDir + "/events/2020/01"
+	if err := os.MkdirAll(oldDir, 0o750); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(oldDir+"/01.jsonl", []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write old jsonl failed: %v", err)
+	}
+	c.cfg.ContextDir = tmpDir + "/ctx-empty"
+	c.pruneOldDays(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	if _, err := os.Stat(tmpDir + "/events/2020"); !os.IsNotExist(err) {
+		t.Fatalf("expected empty expired directory 2020 to be removed, stat err=%v", err)
 	}
 }

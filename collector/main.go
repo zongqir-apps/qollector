@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,24 +29,39 @@ import (
 )
 
 const (
-	defaultPort             = "8080"
-	defaultDataDir          = "/data/events"
-	defaultContextDir       = "/data/context"
-	defaultRetentionDays    = 30
-	defaultMaxTextChars     = 2000
-	defaultPreviewChars     = 200
+	defaultPort              = "8080"
+	defaultDataDir           = "/data/events"
+	defaultContextDir        = "/data/context"
+	defaultRetentionDays     = 30
+	defaultMaxTextChars      = 2000
+	defaultPreviewChars      = 200
 	defaultMaxRequestBytes   = 256 * 1024
 	defaultMaxSnapshotBytes  = 4 * 1024 * 1024
 	maxVisionResponseBytes   = 2 * 1024 * 1024
 	maxVisionErrorBodyBytes  = 64 * 1024
+	maxStoredRawErrorRunes   = 4096
 	maxRatePerMinute         = 120
 	maxTrackedRateIPs        = 10000
 	ratePruneInterval        = 5 * time.Minute
 	maxConcurrentSnapshots   = 32
 	cleanupInterval          = time.Hour
 	maxEventIDLength         = 200
+	maxSourceAppRunes        = 160
+	maxWindowTitleRunes      = 320
+	maxAITagsCount           = 32
+	maxAITagRunes            = 64
+	maxSnapshotMessages      = 500
 	maxRecentEventIDs        = 4096
 	recentEventDedupTTL      = 10 * time.Minute
+	minProductionTokenLength = 16
+)
+
+var (
+	_, cgnatCIDR, _   = net.ParseCIDR("100.64.0.0/10")
+	_, awsIMDSv6, _   = net.ParseCIDR("fd00:ec2::/32")
+	_, ipv4Mapped, _  = net.ParseCIDR("::ffff:0:0/96")
+	_, ipv4Compat, _  = net.ParseCIDR("::/96")
+	_, nat64Prefix, _ = net.ParseCIDR("64:ff9b::/96")
 )
 
 type config struct {
@@ -143,6 +160,11 @@ type openAIChatResponse struct {
 	} `json:"error,omitempty"`
 }
 
+type recentEventEntry struct {
+	id     string
+	seenAt time.Time
+}
+
 type collector struct {
 	cfg           config
 	mu            sync.Mutex
@@ -151,16 +173,99 @@ type collector struct {
 	lastRatePrune time.Time
 	recentMu      sync.Mutex
 	recentEvents  map[string]time.Time
-	recentOrder   []string
+	recentOrder   []recentEventEntry
+	recentHead    int
 	visionClient  *http.Client
 	visionSem     chan struct{}
 	snapshotSem   chan struct{}
+	bgMu          sync.Mutex
+	shuttingDown  bool
 	bgWG          sync.WaitGroup
+	baseCtx       context.Context
+	baseCancel    context.CancelFunc
+}
+
+func isBlockedUpstreamIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if ip.IsLoopback() {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if cgnatCIDR != nil && cgnatCIDR.Contains(ip) {
+		return true
+	}
+	if awsIMDSv6 != nil && awsIMDSv6.Contains(ip) {
+		return true
+	}
+	if ipv4Compat != nil && ip.To4() == nil && ipv4Compat.Contains(ip) {
+		return true
+	}
+	if nat64Prefix != nil && ip.To4() == nil && nat64Prefix.Contains(ip) {
+		embedded := net.IP(ip[12:16])
+		return isBlockedUpstreamIP(embedded)
+	}
+	if ipv4Mapped != nil && ip.To4() == nil && ipv4Mapped.Contains(ip) {
+		embedded := net.IP(ip[12:16])
+		return isBlockedUpstreamIP(embedded)
+	}
+	return false
 }
 
 func newVisionHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, errors.New("DNS resolution returned no addresses")
+			}
+			var allowed []net.IP
+			for _, ipAddr := range ips {
+				if isBlockedUpstreamIP(ipAddr.IP) {
+					return nil, fmt.Errorf("upstream address %s is blocked", ipAddr.IP.String())
+				}
+				allowed = append(allowed, ipAddr.IP)
+			}
+			var lastErr error
+			for _, ip := range allowed {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, errors.New("failed to connect to upstream AI host")
+		},
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 90 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   4,
+	}
 	return &http.Client{
-		Timeout: 120 * time.Second,
+		Timeout:   120 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -168,6 +273,10 @@ func newVisionHTTPClient() *http.Client {
 }
 
 func newCollector(cfg config) *collector {
+	if cfg.Location == nil {
+		cfg.Location = time.UTC
+	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &collector{
 		cfg:          cfg,
 		rate:         make(map[string][]time.Time),
@@ -175,6 +284,41 @@ func newCollector(cfg config) *collector {
 		visionClient: newVisionHTTPClient(),
 		visionSem:    make(chan struct{}, 2),
 		snapshotSem:  make(chan struct{}, maxConcurrentSnapshots),
+		baseCtx:      baseCtx,
+		baseCancel:   baseCancel,
+	}
+}
+
+func (c *collector) location() *time.Location {
+	if c.cfg.Location != nil {
+		return c.cfg.Location
+	}
+	return time.UTC
+}
+
+func (c *collector) runtimeContext() context.Context {
+	if c.baseCtx != nil {
+		return c.baseCtx
+	}
+	return context.Background()
+}
+
+func (c *collector) beginBackgroundTask() bool {
+	c.bgMu.Lock()
+	defer c.bgMu.Unlock()
+	if c.shuttingDown {
+		return false
+	}
+	c.bgWG.Add(1)
+	return true
+}
+
+func (c *collector) stopAcceptingBackgroundTasks() {
+	c.bgMu.Lock()
+	c.shuttingDown = true
+	c.bgMu.Unlock()
+	if c.baseCancel != nil {
+		c.baseCancel()
 	}
 }
 
@@ -225,6 +369,7 @@ func main() {
 		}
 	case <-ctx.Done():
 		log.Printf("shutdown signal received, draining in-flight requests...")
+		c.stopAcceptingBackgroundTasks()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -241,6 +386,9 @@ func main() {
 		case <-time.After(15 * time.Second):
 			log.Printf("timed out waiting for background snapshot workers")
 		}
+		if c.visionClient != nil {
+			c.visionClient.CloseIdleConnections()
+		}
 	}
 }
 
@@ -251,6 +399,9 @@ func loadConfig() (config, error) {
 	}
 	if isInsecurePlaceholderToken(token) {
 		return config{}, errors.New("QOLLECT_TOKEN must not use an example placeholder value")
+	}
+	if len(token) < minProductionTokenLength {
+		return config{}, fmt.Errorf("QOLLECT_TOKEN must be at least %d characters long", minProductionTokenLength)
 	}
 
 	retentionDays, err := envInt("QOLLECT_RETENTION_DAYS", defaultRetentionDays, 1, 3650)
@@ -282,11 +433,22 @@ func loadConfig() (config, error) {
 	}
 	aiModel := envString("QOLLECT_AI_MODEL", "Qwen/Qwen3-VL-32B-Instruct")
 
+	port := envString("QOLLECT_PORT", defaultPort)
+	if portNum, err := strconv.Atoi(port); err != nil || portNum < 1 || portNum > 65535 {
+		return config{}, fmt.Errorf("invalid QOLLECT_PORT %q", port)
+	}
+
+	dataDir := filepath.Clean(envString("QOLLECT_DATA_DIR", defaultDataDir))
+	contextDir := filepath.Clean(envString("QOLLECT_CONTEXT_DIR", defaultContextDir))
+	if dataDir == contextDir {
+		return config{}, errors.New("QOLLECT_DATA_DIR and QOLLECT_CONTEXT_DIR must be distinct directories")
+	}
+
 	return config{
 		Token:          token,
-		Port:           envString("QOLLECT_PORT", defaultPort),
-		DataDir:        envString("QOLLECT_DATA_DIR", defaultDataDir),
-		ContextDir:     envString("QOLLECT_CONTEXT_DIR", defaultContextDir),
+		Port:           port,
+		DataDir:        dataDir,
+		ContextDir:     contextDir,
 		RetentionDays:  retentionDays,
 		MaxTextChars:   maxTextChars,
 		PreviewChars:   previewChars,
@@ -313,14 +475,20 @@ func validateAIBaseURL(raw string) error {
 	if err != nil || parsed.Host == "" {
 		return errors.New("must be a valid URL with host")
 	}
+	if parsed.User != nil {
+		return errors.New("AI base URL must not contain credentials")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("AI base URL must not contain query or fragment")
+	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 	if host == "metadata.google.internal" || host == "metadata.goog" || host == "metadata.azure.internal" || host == "metadata" || host == "instance-data" {
 		return errors.New("cloud metadata host is blocked")
 	}
 	isLoopback := host == "localhost" || strings.HasSuffix(host, ".localhost")
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return errors.New("link-local / metadata IP is blocked")
+		if isBlockedUpstreamIP(ip) {
+			return errors.New("blocked internal/metadata IP address")
 		}
 		isLoopback = ip.IsLoopback()
 	}
@@ -337,14 +505,22 @@ func validateAIBaseURL(raw string) error {
 	}
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
 func sanitizeLogValue(s string) string {
 	r := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
 	out := strings.TrimSpace(r.Replace(s))
-	if len(out) > 160 {
-		runes := []rune(out)
-		if len(runes) > 160 {
-			return string(runes[:160]) + "..."
-		}
+	if utf8.RuneCountInString(out) > 160 {
+		return truncateRunes(out, 160) + "..."
 	}
 	return out
 }
@@ -356,14 +532,14 @@ func envString(name, fallback string) string {
 	return fallback
 }
 
-func envInt(name string, fallback, min, max int) (int, error) {
+func envInt(name string, fallback, minVal, maxVal int) (int, error) {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
 		return fallback, nil
 	}
 	parsed, err := strconv.Atoi(value)
-	if err != nil || parsed < min || parsed > max {
-		return 0, fmt.Errorf("%s must be an integer between %d and %d", name, min, max)
+	if err != nil || parsed < minVal || parsed > maxVal {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d", name, minVal, maxVal)
 	}
 	return parsed, nil
 }
@@ -388,9 +564,13 @@ func (c *collector) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (c *collector) isDuplicateRecentEvent(eventID string, now time.Time) bool {
+// reserveRecentEvent checks whether eventID is already recorded within TTL.
+// If not, it reserves eventID with timestamp `now` and returns (false, now).
+// Callers MUST invoke releaseRecentEvent(eventID, reservedAt) if persistence fails
+// so transient disk/IO errors never cause permanent silent data loss on client retry.
+func (c *collector) reserveRecentEvent(eventID string, now time.Time) (bool, time.Time) {
 	if eventID == "" {
-		return false
+		return false, time.Time{}
 	}
 	c.recentMu.Lock()
 	defer c.recentMu.Unlock()
@@ -398,22 +578,41 @@ func (c *collector) isDuplicateRecentEvent(eventID string, now time.Time) bool {
 		c.recentEvents = make(map[string]time.Time)
 	}
 	if seenAt, ok := c.recentEvents[eventID]; ok && now.Sub(seenAt) <= recentEventDedupTTL {
-		return true
+		return true, seenAt
 	}
 	c.recentEvents[eventID] = now
-	c.recentOrder = append(c.recentOrder, eventID)
-	if len(c.recentOrder) > maxRecentEventIDs {
-		cutoff := now.Add(-recentEventDedupTTL)
-		evictCount := len(c.recentOrder) - maxRecentEventIDs
-		for i := 0; i < evictCount; i++ {
-			oldID := c.recentOrder[i]
-			if seenAt, ok := c.recentEvents[oldID]; ok && (seenAt.Before(cutoff) || i < evictCount) {
-				delete(c.recentEvents, oldID)
-			}
+	c.recentOrder = append(c.recentOrder, recentEventEntry{id: eventID, seenAt: now})
+
+	// Evict stale or excess entries without copying the whole queue on every request.
+	for len(c.recentOrder)-c.recentHead > maxRecentEventIDs {
+		oldest := c.recentOrder[c.recentHead]
+		c.recentOrder[c.recentHead] = recentEventEntry{}
+		c.recentHead++
+		if currentSeenAt, ok := c.recentEvents[oldest.id]; ok && currentSeenAt.Equal(oldest.seenAt) {
+			delete(c.recentEvents, oldest.id)
 		}
-		c.recentOrder = append([]string(nil), c.recentOrder[evictCount:]...)
 	}
-	return false
+	if c.recentHead >= maxRecentEventIDs {
+		remaining := len(c.recentOrder) - c.recentHead
+		copy(c.recentOrder, c.recentOrder[c.recentHead:])
+		for i := remaining; i < len(c.recentOrder); i++ {
+			c.recentOrder[i] = recentEventEntry{}
+		}
+		c.recentOrder = c.recentOrder[:remaining]
+		c.recentHead = 0
+	}
+	return false, now
+}
+
+func (c *collector) releaseRecentEvent(eventID string, reservedAt time.Time) {
+	if eventID == "" {
+		return
+	}
+	c.recentMu.Lock()
+	defer c.recentMu.Unlock()
+	if currentSeenAt, ok := c.recentEvents[eventID]; ok && currentSeenAt.Equal(reservedAt) {
+		delete(c.recentEvents, eventID)
+	}
 }
 
 func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
@@ -455,17 +654,26 @@ func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(event.EventID) != "" && c.isDuplicateRecentEvent(stored.EventID, time.Now()) {
-		writeJSON(w, http.StatusAccepted, map[string]interface{}{
-			"accepted":     true,
-			"deduplicated": true,
-			"event_id":     stored.EventID,
-			"truncated":    stored.Truncated,
-		})
-		return
+	hasClientEventID := strings.TrimSpace(event.EventID) != ""
+	var reservedAt time.Time
+	if hasClientEventID {
+		var dup bool
+		dup, reservedAt = c.reserveRecentEvent(stored.EventID, time.Now())
+		if dup {
+			writeJSON(w, http.StatusAccepted, map[string]interface{}{
+				"accepted":     true,
+				"deduplicated": true,
+				"event_id":     stored.EventID,
+				"truncated":    stored.Truncated,
+			})
+			return
+		}
 	}
 
 	if err := c.append(stored); err != nil {
+		if hasClientEventID {
+			c.releaseRecentEvent(stored.EventID, reservedAt)
+		}
 		log.Printf("append event failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failed"})
 		return
@@ -476,6 +684,22 @@ func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
 		"event_id":  stored.EventID,
 		"truncated": stored.Truncated,
 	})
+}
+
+func validateBase64Payload(raw string) (string, error) {
+	cleaned := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, raw)
+	if cleaned == "" {
+		return "", errors.New("image_base64 is empty")
+	}
+	if _, err := base64.StdEncoding.DecodeString(cleaned); err != nil {
+		return "", errors.New("image_base64 is not valid base64")
+	}
+	return cleaned, nil
 }
 
 func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -506,6 +730,8 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	req.SourceApp = truncateRunes(strings.TrimSpace(req.SourceApp), maxSourceAppRunes)
+	req.WindowTitle = truncateRunes(strings.TrimSpace(req.WindowTitle), maxWindowTitleRunes)
 	if strings.TrimSpace(req.CapturedAt) == "" {
 		req.CapturedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
@@ -515,13 +741,71 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if len(req.Messages) == 0 {
-		normalizedFmt, err := normalizeImageFormat(req.ImageFormat)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	if len(req.Messages) > 0 {
+		if len(req.Messages) > maxSnapshotMessages {
+			req.Messages = req.Messages[:maxSnapshotMessages]
+		}
+		modelName := strings.TrimSpace(req.Engine)
+		if modelName == "" {
+			modelName = "local_ocr"
+		}
+		record := storedContextSnapshot{
+			CapturedAt:  req.CapturedAt,
+			ReceivedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+			SourceApp:   req.SourceApp,
+			WindowTitle: req.WindowTitle,
+			Model:       modelName,
+			Messages:    req.Messages,
+		}
+		log.Printf("Received %d local OCR messages for %s (%s)", len(req.Messages), sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
+		if appendErr := c.appendContext(record); appendErr != nil {
+			log.Printf("Failed to append context snapshot: %v", appendErr)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failed"})
 			return
 		}
-		req.ImageFormat = normalizedFmt
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"accepted":     true,
+			"source_app":   req.SourceApp,
+			"window_title": req.WindowTitle,
+		})
+		return
+	}
+
+	normalizedFmt, err := normalizeImageFormat(req.ImageFormat)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	req.ImageFormat = normalizedFmt
+
+	cleanedBase64, err := validateBase64Payload(req.ImageBase64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	req.ImageBase64 = cleanedBase64
+
+	if isLikelyNonChatWindow(req.WindowTitle) {
+		log.Printf("Skipping Vision AI for non-chat window: %s (%s)", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
+		record := storedContextSnapshot{
+			CapturedAt:  req.CapturedAt,
+			ReceivedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+			SourceApp:   req.SourceApp,
+			WindowTitle: req.WindowTitle,
+			Model:       "skipped_non_chat",
+			Messages:    nil,
+		}
+		if appendErr := c.appendContext(record); appendErr != nil {
+			log.Printf("Failed to append context snapshot: %v", appendErr)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failed"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"accepted":     true,
+			"source_app":   req.SourceApp,
+			"window_title": req.WindowTitle,
+		})
+		return
 	}
 
 	// Enforce bounded background concurrency before accepting so traffic bursts cannot exhaust memory.
@@ -534,75 +818,54 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Immediately acknowledge client
+	if !c.beginBackgroundTask() {
+		if c.snapshotSem != nil {
+			<-c.snapshotSem
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "collector shutting down"})
+		return
+	}
+
+	// Immediately acknowledge client after background slot & shutdown gate succeeded
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
 		"accepted":     true,
 		"source_app":   req.SourceApp,
 		"window_title": req.WindowTitle,
 	})
 
-	// Process in background with bounded slot release and shutdown tracking
-	c.bgWG.Add(1)
+	// Process Vision AI asynchronously with cancellation bound to shutdown context
 	go func() {
 		defer c.bgWG.Done()
 		if c.snapshotSem != nil {
 			defer func() { <-c.snapshotSem }()
 		}
-		if len(req.Messages) > 0 {
-			modelName := req.Engine
-			if modelName == "" {
-				modelName = "local_ocr"
-			}
-			record := storedContextSnapshot{
-				CapturedAt:  req.CapturedAt,
-				ReceivedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-				SourceApp:   req.SourceApp,
-				WindowTitle: req.WindowTitle,
-				Model:       modelName,
-				Messages:    req.Messages,
-			}
-			log.Printf("Received %d local OCR messages for %s (%s)", len(req.Messages), sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
-			if appendErr := c.appendContext(record); appendErr != nil {
-				log.Printf("Failed to append context snapshot: %v", appendErr)
-			}
-			return
-		}
 
-		if isLikelyNonChatWindow(req.WindowTitle) {
-			log.Printf("Skipping Vision AI for non-chat window: %s (%s)", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
-			record := storedContextSnapshot{
-				CapturedAt:  req.CapturedAt,
-				ReceivedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-				SourceApp:   req.SourceApp,
-				WindowTitle: req.WindowTitle,
-				Model:       "skipped_non_chat",
-				Messages:    nil,
-			}
-			if appendErr := c.appendContext(record); appendErr != nil {
-				log.Printf("Failed to append context snapshot: %v", appendErr)
-			}
-			return
-		}
-
-		// Throttle concurrent Vision AI requests to avoid overwhelming upstream providers
+		ctx := c.runtimeContext()
 		if c.visionSem != nil {
-			c.visionSem <- struct{}{}
-			defer func() { <-c.visionSem }()
+			select {
+			case c.visionSem <- struct{}{}:
+				defer func() { <-c.visionSem }()
+			case <-ctx.Done():
+				log.Printf("Cancelled queued Vision AI task during shutdown for %s (%s)", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
+				return
+			}
 		}
 
-		msgs, raw, err := c.callVisionAI(req)
+		msgs, rawErr, callErr := c.callVisionAI(ctx, req)
 		record := storedContextSnapshot{
 			CapturedAt:  req.CapturedAt,
 			ReceivedAt:  time.Now().UTC().Format(time.RFC3339Nano),
 			SourceApp:   req.SourceApp,
 			WindowTitle: req.WindowTitle,
 			Model:       c.cfg.AIModel,
-			RawResponse: raw,
 			Messages:    msgs,
 		}
-		if err != nil {
-			log.Printf("Vision AI error for %s (%s): %s", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle), sanitizeLogValue(err.Error()))
-			record.Error = sanitizeLogValue(err.Error())
+		if callErr != nil {
+			log.Printf("Vision AI error for %s (%s): %s", sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle), sanitizeLogValue(callErr.Error()))
+			record.Error = sanitizeLogValue(callErr.Error())
+			if rawErr != "" {
+				record.RawResponse = truncateRunes(rawErr, maxStoredRawErrorRunes)
+			}
 		} else {
 			log.Printf("Vision AI parsed %d messages for %s (%s)", len(msgs), sanitizeLogValue(req.SourceApp), sanitizeLogValue(req.WindowTitle))
 		}
@@ -648,7 +911,7 @@ func normalizeImageFormat(raw string) (string, error) {
 	}
 }
 
-func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialogueMessage, string, error) {
+func (c *collector) callVisionAI(ctx context.Context, snapshot contextSnapshotRequest) ([]storedDialogueMessage, string, error) {
 	if c.cfg.AIAPIKey == "" {
 		return nil, "", errors.New("QOLLECT_AI_API_KEY is not configured")
 	}
@@ -699,15 +962,22 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 
 	var resp *http.Response
 	var lastErr error
+	var lastErrBody string
 	maxRetries := 1
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			time.Sleep(1500 * time.Millisecond)
+			timer := time.NewTimer(1500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, lastErrBody, ctx.Err()
+			case <-timer.C:
+			}
 			log.Printf("Retrying Vision AI request (attempt %d) for %s (%s)...", attempt+1, sanitizeLogValue(snapshot.SourceApp), sanitizeLogValue(snapshot.WindowTitle))
 		}
 
-		httpReq, reqErr := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 		if reqErr != nil {
 			return nil, "", reqErr
 		}
@@ -717,28 +987,33 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 		resp, err = client.Do(httpReq)
 		if err != nil {
 			lastErr = err
+			if ctx.Err() != nil {
+				return nil, lastErrBody, ctx.Err()
+			}
 			continue
 		}
 		if resp.StatusCode == http.StatusOK {
 			lastErr = nil
+			lastErrBody = ""
 			break
 		}
 
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxVisionErrorBodyBytes))
 		resp.Body.Close()
 		lastErr = fmt.Errorf("AI API returned status %d", resp.StatusCode)
+		lastErrBody = sanitizeLogValue(string(respBytes))
 
 		// Only retry for server busy (503), internal server error (500), bad gateway (502) or rate limit (429)
 		if resp.StatusCode != http.StatusServiceUnavailable &&
 			resp.StatusCode != http.StatusInternalServerError &&
 			resp.StatusCode != http.StatusBadGateway &&
 			resp.StatusCode != http.StatusTooManyRequests {
-			return nil, sanitizeLogValue(string(respBytes)), lastErr
+			return nil, lastErrBody, lastErr
 		}
 	}
 
 	if lastErr != nil {
-		return nil, "", lastErr
+		return nil, lastErrBody, lastErr
 	}
 	defer resp.Body.Close()
 
@@ -767,7 +1042,7 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 		return nil, rawContent, fmt.Errorf("parse dialogue json failed: %w", err)
 	}
 
-	return messages, rawContent, nil
+	return messages, "", nil
 }
 
 func sanitizeJSONStringLiterals(raw string) string {
@@ -818,13 +1093,24 @@ func sanitizeJSONStringLiterals(raw string) string {
 
 func cleanDialogueJSON(raw string) string {
 	raw = strings.TrimSpace(raw)
+
+	// If the entire payload is already a JSON array (even if message text contains ``` code fences),
+	// sanitize string literals directly instead of splitting on inner backticks.
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		candidate := sanitizeJSONStringLiterals(raw)
+		if json.Valid([]byte(candidate)) {
+			return candidate
+		}
+	}
+
 	// Prefer an explicit fenced code block if present so commentary brackets like [note] outside
-	// the fence do not corrupt the extracted JSON array slice.
+	// the fence do not corrupt the extracted JSON array slice. Use LastIndex for the closing fence
+	// so code blocks inside message content do not truncate the JSON.
 	if fenceStart := strings.Index(raw, "```"); fenceStart != -1 {
 		afterFence := raw[fenceStart+3:]
 		if nl := strings.Index(afterFence, "\n"); nl != -1 {
 			inner := afterFence[nl+1:]
-			if fenceEnd := strings.Index(inner, "```"); fenceEnd != -1 {
+			if fenceEnd := strings.LastIndex(inner, "```"); fenceEnd != -1 {
 				candidate := strings.TrimSpace(inner[:fenceEnd])
 				if start := strings.Index(candidate, "["); start != -1 {
 					if end := strings.LastIndex(candidate, "]"); end > start {
@@ -860,11 +1146,19 @@ func clientIP(r *http.Request) string {
 	// Only trust forwarding headers when the direct peer is a local/private reverse proxy
 	// (e.g., Caddy/Nginx on 127.0.0.1 or Docker bridge); ignore spoofed headers from public peers.
 	if isTrustedProxyIP(remoteHost) {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			parts := strings.Split(xff, ",")
+		xffHeaders := r.Header.Values("X-Forwarded-For")
+		if len(xffHeaders) > 0 {
+			var parts []string
+			for _, hdr := range xffHeaders {
+				for _, p := range strings.Split(hdr, ",") {
+					if trimmed := strings.TrimSpace(p); trimmed != "" {
+						parts = append(parts, trimmed)
+					}
+				}
+			}
 			// Walk from right to left to pick the closest untrusted client hop appended by the proxy.
 			for i := len(parts) - 1; i >= 0; i-- {
-				candidate := strings.TrimSpace(parts[i])
+				candidate := parts[i]
 				if parsed := net.ParseIP(candidate); parsed != nil {
 					if !isTrustedProxyIP(candidate) || i == 0 {
 						return parsed.String()
@@ -898,6 +1192,27 @@ func (c *collector) pruneRateMapLocked(cutoff time.Time) {
 	}
 }
 
+func (c *collector) evictOldestRateBucketLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for key, entries := range c.rate {
+		if len(entries) == 0 {
+			delete(c.rate, key)
+			return
+		}
+		lastSeen := entries[len(entries)-1]
+		if first || lastSeen.Before(oldestTime) {
+			oldestKey = key
+			oldestTime = lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(c.rate, oldestKey)
+	}
+}
+
 func (c *collector) pruneRateTable(now time.Time) {
 	cutoff := now.Add(-time.Minute)
 	c.rateMu.Lock()
@@ -925,7 +1240,8 @@ func (c *collector) allowRequest(ip string) bool {
 		c.pruneRateMapLocked(cutoff)
 		c.lastRatePrune = now
 		if len(c.rate) >= maxTrackedRateIPs {
-			return false
+			// Evict the stalest bucket instead of locking out all legitimate new IPs globally.
+			c.evictOldestRateBucketLocked()
 		}
 	}
 
@@ -989,6 +1305,8 @@ func (c *collector) normalize(event incomingEvent) (storedEvent, error) {
 	capturedAt := strings.TrimSpace(event.CapturedAt)
 	if capturedAt == "" {
 		capturedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	} else if _, err := time.Parse(time.RFC3339Nano, capturedAt); err != nil {
+		capturedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
 	return storedEvent{
@@ -998,7 +1316,7 @@ func (c *collector) normalize(event incomingEvent) (storedEvent, error) {
 		ContentType:   contentType,
 		Content:       content,
 		AITags:        normalizeAITags(event.AITags),
-		SourceApp:     strings.TrimSpace(event.SourceApp),
+		SourceApp:     truncateRunes(strings.TrimSpace(event.SourceApp), maxSourceAppRunes),
 		OriginalChars: originalChars,
 		ContentSHA256: hex.EncodeToString(digest[:]),
 		Truncated:     truncated,
@@ -1006,9 +1324,12 @@ func (c *collector) normalize(event incomingEvent) (storedEvent, error) {
 }
 
 func normalizeAITags(tags []string) []string {
-	result := make([]string, 0, len(tags))
+	result := make([]string, 0, min(len(tags), maxAITagsCount))
 	for _, tag := range tags {
-		if normalized := strings.TrimSpace(tag); normalized != "" {
+		if len(result) >= maxAITagsCount {
+			break
+		}
+		if normalized := truncateRunes(strings.TrimSpace(tag), maxAITagRunes); normalized != "" {
 			result = append(result, normalized)
 		}
 	}
@@ -1022,9 +1343,15 @@ func isTextContentType(contentType string) bool {
 	return strings.HasPrefix(contentType, "text/")
 }
 
-func (c *collector) append(event storedEvent) error {
-	day := time.Now().In(c.cfg.Location).Format("2006/01/02")
-	path := filepath.Join(c.cfg.DataDir, day+".jsonl")
+func (c *collector) appendJSONLine(baseDir string, payload interface{}) error {
+	line, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+
+	day := time.Now().In(c.location()).Format("2006/01/02")
+	path := filepath.Join(baseDir, day+".jsonl")
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1036,30 +1363,31 @@ func (c *collector) append(event storedEvent) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 
-	encoder := json.NewEncoder(file)
-	return encoder.Encode(event)
+	var origSize int64 = -1
+	if info, statErr := file.Stat(); statErr == nil {
+		origSize = info.Size()
+	}
+
+	if _, writeErr := file.Write(line); writeErr != nil {
+		if origSize >= 0 {
+			_ = file.Truncate(origSize)
+		}
+		_ = file.Close()
+		return writeErr
+	}
+	if closeErr := file.Close(); closeErr != nil {
+		return closeErr
+	}
+	return nil
+}
+
+func (c *collector) append(event storedEvent) error {
+	return c.appendJSONLine(c.cfg.DataDir, event)
 }
 
 func (c *collector) appendContext(snapshot storedContextSnapshot) error {
-	day := time.Now().In(c.cfg.Location).Format("2006/01/02")
-	path := filepath.Join(c.cfg.ContextDir, day+".jsonl")
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	return encoder.Encode(snapshot)
+	return c.appendJSONLine(c.cfg.ContextDir, snapshot)
 }
 
 func (c *collector) cleanupLoop(ctx context.Context) {
@@ -1077,20 +1405,39 @@ func (c *collector) cleanupLoop(ctx context.Context) {
 }
 
 func (c *collector) pruneOldDays(now time.Time) {
-	nowLoc := now.In(c.cfg.Location)
-	startOfToday := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, c.cfg.Location)
+	loc := c.location()
+	nowLoc := now.In(loc)
+	startOfToday := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, loc)
 	cutoff := startOfToday.AddDate(0, 0, -c.cfg.RetentionDays)
+
 	pruneDir := func(baseDir string) {
+		if strings.TrimSpace(baseDir) == "" {
+			return
+		}
+		var subdirs []string
 		_ = filepath.Walk(baseDir, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil || info == nil || info.IsDir() || filepath.Ext(path) != ".jsonl" {
-				return walkErr
+			if walkErr != nil {
+				log.Printf("prune walk skipped %s: %v", path, walkErr)
+				return nil
+			}
+			if info == nil {
+				return nil
+			}
+			if info.IsDir() {
+				if path != baseDir {
+					subdirs = append(subdirs, path)
+				}
+				return nil
+			}
+			if filepath.Ext(path) != ".jsonl" {
+				return nil
 			}
 			relative, err := filepath.Rel(baseDir, path)
 			if err != nil {
 				return nil
 			}
 			datePath := strings.TrimSuffix(filepath.ToSlash(relative), ".jsonl")
-			date, err := time.ParseInLocation("2006/01/02", datePath, c.cfg.Location)
+			date, err := time.ParseInLocation("2006/01/02", datePath, loc)
 			if err == nil && date.Before(cutoff) {
 				c.mu.Lock()
 				removeErr := os.Remove(path)
@@ -1101,6 +1448,16 @@ func (c *collector) pruneOldDays(now time.Time) {
 			}
 			return nil
 		})
+
+		// Remove now-empty YYYY/MM and YYYY directories deepest-first.
+		sort.Slice(subdirs, func(i, j int) bool {
+			return len(subdirs[i]) > len(subdirs[j])
+		})
+		for _, dir := range subdirs {
+			c.mu.Lock()
+			_ = os.Remove(dir)
+			c.mu.Unlock()
+		}
 	}
 
 	pruneDir(c.cfg.DataDir)
@@ -1120,10 +1477,25 @@ func writeJSON(w http.ResponseWriter, status int, value interface{}) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		next.ServeHTTP(w, r)
-		log.Printf("%s %s (%s)", r.Method, sanitizeLogValue(r.URL.Path), time.Since(started).Round(time.Millisecond))
+		sw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		// Avoid filling container logs on unauthenticated healthy Docker healthchecks.
+		if r.URL.Path == "/healthz" && r.Method == http.MethodGet && sw.status == http.StatusOK && strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+			return
+		}
+		log.Printf("%s %s %d (%s)", r.Method, sanitizeLogValue(r.URL.Path), sw.status, time.Since(started).Round(time.Millisecond))
 	})
 }

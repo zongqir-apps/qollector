@@ -209,5 +209,33 @@
 }
 
 .lock-reset-actions .danger-btn:hover {
-  background: var(--state-error-fg);
+  opacity: 0.9;
+}
+
+@media (max-width: 420px), (max-height: 500px) {
+  .lock-screen-content {
+    gap: 14px;
+    padding: 44px 18px 18px;
+  }
+
+  .lock-screen-icon {
+    font-size: 36px;
+  }
+
+  .lock-screen-title {
+    font-size: 17px;
+  }
+
+  .lock-reset-dialog {
+    padding: 16px;
+    gap: 12px;
+  }
+
+  .lock-reset-actions {
+    flex-direction: column-reverse;
+  }
+
+  .lock-reset-actions button {
+    width: 100%;
+  }
 }

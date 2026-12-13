@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { detectClientPlatform } from '../../../store/modules/platformSupport';
+import useIsMounted from '../../hooks/useIsMounted';
 
 const SHORTCUT_CONFIG_FIELDS = [
   'toggle_window_shortcut_enabled',
@@ -15,6 +16,7 @@ function useShortcutSettings({
 }) {
   const [shortcutError, setShortcutError] = useState('');
   const [recordingTarget, setRecordingTarget] = useState(null);
+  const mountedRef = useIsMounted();
 
   const normalizeShortcutText = (value) => (value || '').trim().toLowerCase();
 
@@ -46,7 +48,7 @@ function useShortcutSettings({
     if (platform === 'macos') return 'macOS';
     if (platform === 'windows') return 'Windows';
     if (platform === 'linux') return 'Linux';
-    return 'Current OS';
+    return t('settings.shortcuts.currentOs');
   };
 
   const getDefaultSuggestedShortcut = () => {
@@ -109,14 +111,18 @@ function useShortcutSettings({
       return false;
     }
     const error = result?.error;
-    const message = typeof error === 'string' ? error : String(error || 'Save failed');
+    const message = typeof error === 'string'
+      ? error
+      : String(error || t('settings.shortcuts.saveFailed'));
     const enrichedMessage = message.includes('Failed to register shortcut')
       ? `${message} ${t('settings.shortcuts.occupiedHintOne', {
         platform: getPlatformLabel(getShortcutPlatform()),
         shortcut: getDefaultSuggestedShortcut(),
       })}`
       : message;
-    setShortcutError(enrichedMessage);
+    if (mountedRef.current) {
+      setShortcutError(enrichedMessage);
+    }
     console.error('Failed to save shortcut config:', error);
     return false;
   };

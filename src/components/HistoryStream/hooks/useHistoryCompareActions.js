@@ -18,19 +18,30 @@ export default function useHistoryCompareActions({
   panelMode,
   compareCandidateIds,
   setPanelMode,
+  containerRef = null,
 }) {
   const effectiveCompareFeedback = null;
 
   const selectedItemsForCompare = useMemo(() => {
     if (selectedItemIds.length < 2) return [];
     const selectedIdSet = new Set(selectedItemIds);
-    const orderedByVisible = contextMenuItems.filter((item) => selectedIdSet.has(item.id));
-    if (orderedByVisible.length >= 2) return orderedByVisible;
-
+    const visibleById = new Map(contextMenuItems.map((item) => [item.id, item]));
     const fallbackById = itemsById instanceof Map ? itemsById : null;
-    return selectedItemIds
-      .map((id) => fallbackById?.get(id))
-      .filter(Boolean);
+    const orderedByVisible = contextMenuItems.filter((item) => selectedIdSet.has(item.id));
+    if (orderedByVisible.length === selectedItemIds.length) {
+      return orderedByVisible;
+    }
+    const merged = [...orderedByVisible];
+    const includedIds = new Set(orderedByVisible.map((item) => item.id));
+    selectedItemIds.forEach((id) => {
+      if (includedIds.has(id)) return;
+      const item = visibleById.get(id) || fallbackById?.get(id);
+      if (item) {
+        merged.push(item);
+        includedIds.add(id);
+      }
+    });
+    return merged;
   }, [selectedItemIds, contextMenuItems, itemsById]);
 
   const selectedCompareCandidateIds = useMemo(
@@ -59,6 +70,8 @@ export default function useHistoryCompareActions({
     const handleQuickCompareShortcut = (event) => {
       if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
       if (hasActiveModalOverlay()) return;
+      const containerEl = containerRef?.current;
+      if (containerEl instanceof HTMLElement && containerEl.offsetParent === null) return;
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
       if (isEditableElement(event.target)) return;
       // Shift+2 produces '@' (or layout variants) in event.key, so check physical Digit2 first.
@@ -72,7 +85,7 @@ export default function useHistoryCompareActions({
 
     window.addEventListener('keydown', handleQuickCompareShortcut);
     return () => window.removeEventListener('keydown', handleQuickCompareShortcut);
-  }, [selectedItemIds.length, contextMenuItems, handleQuickCompareTopVisible]);
+  }, [containerRef, selectedItemIds.length, contextMenuItems, handleQuickCompareTopVisible]);
 
   return {
     effectiveCompareFeedback,

@@ -67,10 +67,26 @@
 .share-spinner {
   width: 32px;
   height: 32px;
-  border: 3px solid color-mix(in srgb, var(--text-on-accent) 12%, transparent);
+  border: 3px solid var(--border-color);
   border-top-color: var(--accent-color);
   border-radius: 50%;
   animation: share-spin var(--motion-spin) var(--ease-linear) infinite;
+}
+
+.share-cancel-btn {
+  padding: 5px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--control-button-border);
+  background: var(--control-button-bg);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+.share-cancel-btn:hover {
+  background: var(--control-button-hover-bg);
+  color: var(--text-primary);
 }
 
 @keyframes share-spin {
@@ -435,7 +451,8 @@
   }
 
   .share-copy-link-btn,
-  .share-retry-btn {
+  .share-retry-btn,
+  .share-cancel-btn {
     width: 100%;
     justify-content: center;
   }

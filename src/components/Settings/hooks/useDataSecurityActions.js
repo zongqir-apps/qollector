@@ -1,8 +1,10 @@
 import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../../store/useAppStore';
+import useIsMounted from '../../hooks/useIsMounted';
 
 export default function useDataSecurityActions({ t, onConfigChange }) {
+  const mountedRef = useIsMounted();
   const [lockHasPassword, setLockHasPassword] = useState(false);
   const [lockOldPassword, setLockOldPassword] = useState('');
   const [lockNewPassword, setLockNewPassword] = useState('');
@@ -44,17 +46,23 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
         includeImages: exportIncludeImages,
         password: exportEncrypt ? exportPassword : null,
       });
+      if (!mountedRef.current) return;
+      setExportPassword('');
+      setExportConfirmPassword('');
       setExportResult({ success: true, message: t('export.exportSuccess', { path }) });
     } catch (error) {
+      if (!mountedRef.current) return;
       if (error === 'CANCELLED') {
         setExportResult({ success: false, message: t('export.cancelled') });
       } else {
         setExportResult({ success: false, message: t('export.exportFailed', { error }) });
       }
     } finally {
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+      }
     }
-  }, [exportConfirmPassword, exportEncrypt, exportIncludeImages, exportPassword, exporting, t]);
+  }, [exportConfirmPassword, exportEncrypt, exportIncludeImages, exportPassword, exporting, mountedRef, t]);
 
   const handleImport = useCallback(async (pwd, path) => {
     if (importing) return;
@@ -63,6 +71,9 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
     setImportResult(null);
     try {
       const result = await invoke('import_data', { password: pwd || null, filePath: path || null });
+      await useAppStore.getState().loadItems();
+      if (onConfigChange) onConfigChange();
+      if (!mountedRef.current) return;
       setImportResult({
         success: true,
         message: t('export.importSuccess', { imported: result.imported, skipped: result.skipped }),
@@ -70,9 +81,8 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
       setImportNeedPassword(false);
       setImportPassword('');
       setImportFilePath(null);
-      await useAppStore.getState().loadItems();
-      if (onConfigChange) onConfigChange();
     } catch (error) {
+      if (!mountedRef.current) return;
       if (typeof error === 'string' && error.startsWith('ENCRYPTED:')) {
         const encPath = error.substring('ENCRYPTED:'.length);
         setImportNeedPassword(true);
@@ -84,9 +94,11 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
         setImportResult({ success: false, message: t('export.importFailed', { error }) });
       }
     } finally {
-      setImporting(false);
+      if (mountedRef.current) {
+        setImporting(false);
+      }
     }
-  }, [importing, onConfigChange, t]);
+  }, [importing, mountedRef, onConfigChange, t]);
 
   const handleClearAllData = useCallback(async () => {
     if (clearing) return;
@@ -100,15 +112,19 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
     try {
       await invoke('clear_all_data');
       useAppStore.getState().resetClipboardDataState();
+      if (onConfigChange) onConfigChange();
+      if (!mountedRef.current) return;
       setClearDataResult({ success: true, message: t('export.clearSuccess') });
       setClearDataConfirm(false);
-      if (onConfigChange) onConfigChange();
     } catch (error) {
+      if (!mountedRef.current) return;
       setClearDataResult({ success: false, message: t('export.clearFailed', { error }) });
     } finally {
-      setClearing(false);
+      if (mountedRef.current) {
+        setClearing(false);
+      }
     }
-  }, [clearDataConfirm, clearing, onConfigChange, t]);
+  }, [clearDataConfirm, clearing, mountedRef, onConfigChange, t]);
 
   return {
     lockHasPassword,

@@ -1,5 +1,9 @@
 import { useCallback, useEffect } from 'react';
-import { hasActiveModalOverlay, isEditableElement } from '../../../utils/domHelpers';
+import {
+  hasActiveModalOverlay,
+  INTERACTIVE_CONTROL_SELECTOR,
+  isEditableElement,
+} from '../../../utils/domHelpers';
 
 export default function useHistoryKeyboardNavigation({
   filteredItems,
@@ -149,7 +153,6 @@ export default function useHistoryKeyboardNavigation({
 
       // Never hijack Enter/Space/Tab/Backspace when focus is inside a native interactive control
       // (buttons, links, menu items, etc.) so keyboard accessibility and toolbar controls work properly.
-      const INTERACTIVE_CONTROL_SELECTOR = 'button, a, [role="button"], [role="menuitem"], [role="option"], summary';
       const onInteractiveControl = Boolean(
         target?.closest(INTERACTIVE_CONTROL_SELECTOR)
         || (document.activeElement instanceof Element && document.activeElement.closest(INTERACTIVE_CONTROL_SELECTOR))
@@ -208,7 +211,6 @@ export default function useHistoryKeyboardNavigation({
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
         if (!historyTagShortcutEnabled) return;
-        e.preventDefault();
         if (panelMode === 'preview' && selectedItemIds.length === 0) {
           return;
         }
@@ -217,13 +219,17 @@ export default function useHistoryKeyboardNavigation({
             ? filteredItems[focusedIndex]
             : null;
           if (!focusedItem) return;
+          e.preventDefault();
           toggleSelectItem(focusedItem.id);
+        } else {
+          e.preventDefault();
         }
         openBatchTagEditor();
         return;
       }
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
+        if (!historyTagShortcutEnabled) return;
         const focusedItem = focusedIndex >= 0 && focusedIndex < filteredItems.length
           ? filteredItems[focusedIndex]
           : null;

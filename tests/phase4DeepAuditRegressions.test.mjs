@@ -410,10 +410,10 @@ test('P0/P1 structural regression guards: ImageLightbox portal, modal Escape, Di
   assert.equal(lightboxSrc.includes('getOverlayPortalTarget()'), true);
 
   const shortcutOverlaySrc = fs.readFileSync(path.join(root, 'src/components/ShortcutHelpOverlay.jsx'), 'utf8');
-  assert.equal(shortcutOverlaySrc.includes('allowInModal: true'), true);
+  assert.equal(shortcutOverlaySrc.includes('useModalLayer'), true);
 
   const releaseModalSrc = fs.readFileSync(path.join(root, 'src/components/ReleaseNotesModal.jsx'), 'utf8');
-  assert.equal(releaseModalSrc.includes('allowInModal: true'), true);
+  assert.equal(releaseModalSrc.includes('useModalLayer'), true);
 
   const compareActionsSrc = fs.readFileSync(path.join(root, 'src/components/HistoryStream/hooks/useHistoryCompareActions.js'), 'utf8');
   assert.equal(compareActionsSrc.includes("event.code === 'Digit2'"), true);

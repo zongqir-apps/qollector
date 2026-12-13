@@ -44,45 +44,30 @@ pub fn validate_ai_base_url(raw: &str) -> Result<String, AIError> {
 
     let is_loopback = match parsed.host() {
         Some(url::Host::Ipv4(v4)) => {
-            if v4.is_link_local() {
+            if crate::http_client::is_blocked_ipv4(v4) {
                 return Err(AIError::ConfigError(
-                    "Blocked link-local / cloud metadata endpoint".to_string(),
+                    "Blocked unspecified, link-local, multicast, or cloud metadata endpoint"
+                        .to_string(),
                 ));
             }
             v4.is_loopback()
         }
         Some(url::Host::Ipv6(v6)) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                if v4.is_link_local() {
-                    return Err(AIError::ConfigError(
-                        "Blocked link-local / cloud metadata endpoint".to_string(),
-                    ));
-                }
-                v4.is_loopback()
-            } else {
-                let segs = v6.segments();
-                if (segs[0] == 0xfd00 && segs[1] == 0x0ec2) || (segs[0] & 0xffc0) == 0xfe80 {
-                    return Err(AIError::ConfigError(
-                        "Blocked link-local / cloud metadata endpoint".to_string(),
-                    ));
-                }
-                v6.is_loopback()
+            if crate::http_client::is_blocked_ipv6(v6) {
+                return Err(AIError::ConfigError(
+                    "Blocked unspecified, link-local, multicast, or cloud metadata endpoint"
+                        .to_string(),
+                ));
             }
+            crate::http_client::is_loopback_ip(std::net::IpAddr::V6(v6))
         }
         Some(url::Host::Domain(domain)) => {
-            let host = domain.trim_end_matches('.').to_ascii_lowercase();
-            if matches!(
-                host.as_str(),
-                "metadata.google.internal"
-                    | "metadata.goog"
-                    | "metadata.azure.internal"
-                    | "metadata"
-                    | "instance-data"
-            ) {
+            if crate::http_client::is_blocked_metadata_domain(domain) {
                 return Err(AIError::ConfigError(
                     "Blocked cloud metadata endpoint".to_string(),
                 ));
             }
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
             host == "localhost" || host.ends_with(".localhost")
         }
         None => {
@@ -673,9 +658,16 @@ struct ModelEntry {
 /// Fetch available models from a provider's /models endpoint (OpenAI-compatible).
 pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, AIError> {
     let validated_base = validate_ai_base_url(base_url)?;
-    let client = crate::http_client::client();
-
     let url = format!("{}/models", validated_base);
+    let client = crate::http_client::build_pinned_client_for_url(
+        &url,
+        Duration::from_secs(30),
+        Duration::from_secs(10),
+        true,
+    )
+    .await
+    .map_err(AIError::ConfigError)?;
+
     println!("[AI] Fetching models from: {}", url);
 
     let response = client
@@ -705,14 +697,11 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, 
 
 pub struct AIService {
     config: AIConfig,
-    client: reqwest::Client,
 }
 
 impl AIService {
     pub fn new(config: AIConfig) -> Self {
-        let client = crate::http_client::long_running_client().clone();
-
-        Self { config, client }
+        Self { config }
     }
 
     pub async fn generate_tags(
@@ -775,6 +764,14 @@ impl AIService {
 
         let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
         let url = format!("{}/chat/completions", validated_base);
+        let client = crate::http_client::build_pinned_client_for_url(
+            &url,
+            Duration::from_secs(45),
+            Duration::from_secs(15),
+            true,
+        )
+        .await
+        .map_err(AIError::ConfigError)?;
 
         println!(
             "[AI] request: model={}, language={}, prompt_len={}",
@@ -785,8 +782,7 @@ impl AIService {
 
         let mut attempt = 1;
         let response = loop {
-            let send_result = self
-                .client
+            let send_result = client
                 .post(&url)
                 .timeout(Duration::from_secs(45))
                 .header("Authorization", format!("Bearer {}", api_key))
@@ -876,6 +872,14 @@ impl AIService {
         }
         let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
         let url = format!("{}/chat/completions", validated_base);
+        let client = crate::http_client::build_pinned_client_for_url(
+            &url,
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            true,
+        )
+        .await
+        .map_err(AIError::ConfigError)?;
         let request = ChatRequest {
             model: self.config.get_current_model(),
             messages: vec![ChatMessage {
@@ -885,8 +889,7 @@ impl AIService {
             max_tokens: 8,
             temperature: 0.0,
         };
-        let response = self
-            .client
+        let response = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
@@ -943,9 +946,16 @@ impl AIService {
 
         let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
         let url = format!("{}/chat/completions", validated_base);
+        let client = crate::http_client::build_pinned_client_for_url(
+            &url,
+            Duration::from_secs(120),
+            Duration::from_secs(15),
+            true,
+        )
+        .await
+        .map_err(AIError::ConfigError)?;
 
-        let response = self
-            .client
+        let response = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
@@ -1060,11 +1070,18 @@ impl AIService {
 
         let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
         let url = format!("{}/chat/completions", validated_base);
+        let client = crate::http_client::build_pinned_client_for_url(
+            &url,
+            Duration::from_secs(120),
+            Duration::from_secs(15),
+            true,
+        )
+        .await
+        .map_err(AIError::ConfigError)?;
 
         println!("[Timeline AI] Sending request to: {}", url);
 
-        let response = self
-            .client
+        let response = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
@@ -1182,6 +1199,15 @@ mod tests {
         assert!(validate_ai_base_url("https://api.openai.com/v1#evil").is_err());
         assert!(validate_ai_base_url("http://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_ai_base_url("http://127.0.0.1:38470").is_err());
+        assert!(validate_ai_base_url("https://0.0.0.0/v1").is_err());
+        assert!(validate_ai_base_url("http://0.0.0.0:11434/v1").is_err());
+        assert!(validate_ai_base_url("https://[::]/v1").is_err());
+        assert!(validate_ai_base_url("https://[::ffff:0.0.0.0]/v1").is_err());
+        assert!(validate_ai_base_url("https://[fd00:ec2::254]/v1").is_err());
+        assert_eq!(
+            validate_ai_base_url("http://[::1]:11434/v1").unwrap(),
+            "http://[::1]:11434/v1"
+        );
     }
 
     #[test]

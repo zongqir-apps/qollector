@@ -163,10 +163,13 @@ impl ClipboardTools {
         let limit = parse_bounded_limit(&args, 20)?;
 
         match self.clipboard_manager.search_items(query, limit).await {
-            Ok(items) => Ok(json!({
-                "items": items,
-                "count": items.len()
-            })),
+            Ok(items) => {
+                let items: Vec<_> = items.into_iter().map(sanitize_mcp_item).collect();
+                Ok(json!({
+                    "items": items,
+                    "count": items.len()
+                }))
+            }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
     }
@@ -176,10 +179,13 @@ impl ClipboardTools {
         let limit = parse_bounded_limit(&args, 10)?;
 
         match self.clipboard_manager.get_recent_items(limit).await {
-            Ok(items) => Ok(json!({
-                "items": items,
-                "count": items.len()
-            })),
+            Ok(items) => {
+                let items: Vec<_> = items.into_iter().map(sanitize_mcp_item).collect();
+                Ok(json!({
+                    "items": items,
+                    "count": items.len()
+                }))
+            }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
     }
@@ -191,7 +197,7 @@ impl ClipboardTools {
             .ok_or_else(|| ToolError::InvalidArguments("缺少 id 参数".to_string()))?;
 
         match self.clipboard_manager.get_item_by_id(id).await {
-            Ok(Some(item)) => Ok(json!(item)),
+            Ok(Some(item)) => Ok(json!(sanitize_mcp_item(item))),
             Ok(None) => Err(ToolError::ExecutionFailed(format!("条目不存在: {}", id))),
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
@@ -207,7 +213,7 @@ impl ClipboardTools {
         match self.clipboard_manager.add_text_item(content, notes).await {
             Ok(item) => Ok(json!({
                 "success": true,
-                "item": item
+                "item": sanitize_mcp_item(item)
             })),
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
@@ -243,6 +249,13 @@ impl ClipboardTools {
     }
 }
 
+fn sanitize_mcp_item(
+    mut item: crate::core::models::ClipboardItem,
+) -> crate::core::models::ClipboardItem {
+    item.metadata = crate::core::models::scrub_sensitive_metadata(item.metadata.as_deref());
+    item
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +268,26 @@ mod tests {
         assert!(parse_bounded_limit(&json!({ "limit": 0 }), 20).is_err());
         assert!(parse_bounded_limit(&json!({ "limit": -1 }), 20).is_err());
         assert!(parse_bounded_limit(&json!({ "limit": "all" }), 20).is_err());
+    }
+
+    #[test]
+    fn mcp_item_sanitizer_strips_legacy_share_cache() {
+        let mut item = crate::core::models::ClipboardItem::new_text(
+            "hello".to_string(),
+            crate::core::models::WindowMetadata {
+                source_app: "Editor".to_string(),
+                window_title: "Doc".to_string(),
+                source_url: None,
+                is_self: false,
+            },
+        );
+        item.metadata = Some(
+            r#"{"source_app":"Editor","share_cache":{"url":"https://relay.example.com/a#k"}}"#
+                .to_string(),
+        );
+        let sanitized = sanitize_mcp_item(item);
+        let meta = sanitized.metadata.unwrap();
+        assert!(!meta.contains("share_cache"));
+        assert!(meta.contains("Editor"));
     }
 }

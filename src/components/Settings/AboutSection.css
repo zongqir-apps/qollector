@@ -1,0 +1,102 @@
+.about-section-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 28px 0;
+}
+
+.about-section-icon {
+  font-size: 40px;
+  line-height: 1;
+}
+
+.about-section-name {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.about-section-slogan {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+.about-section-version {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.about-section-link {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--accent-color);
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+
+.about-section-link:hover,
+.about-section-link:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.about-section-beta {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--state-warning-bg);
+  color: var(--state-warning-fg);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.about-update-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-update-stack-error {
+  gap: 6px;
+}
+
+.about-update-available {
+  font-size: 13px;
+  color: var(--accent-color);
+}
+
+.about-update-hint,
+.about-update-muted {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.about-update-hint {
+  font-size: 12px;
+}
+
+.about-update-up-to-date {
+  font-size: 13px;
+  color: var(--state-success-fg);
+}
+
+.about-update-error {
+  font-size: 12px;
+  color: var(--state-error-fg);
+  text-align: center;
+}
+
+.about-update-action-btn {
+  font-size: 13px;
+}
+
+.about-update-retry-btn {
+  font-size: 12px;
+}

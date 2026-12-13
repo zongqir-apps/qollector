@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { detectClientPlatform } from '../../../store/modules/platformSupport';
+import useIsMounted from '../../hooks/useIsMounted';
+import useWindowHiddenProbe from '../hooks/useWindowHiddenProbe';
+import SettingToggleRow from '../primitives/SettingToggleRow';
 
 function supportsInputCapture() {
   return detectClientPlatform() === 'windows';
@@ -10,58 +12,54 @@ function supportsInputCapture() {
 function FeatureModulesSection({
   t,
   generalConfig,
+  generalConfigLoaded = true,
   patchGeneralConfig,
   aiConfig,
   mcpConfig,
+  mcpError = '',
   onToggleAiEnabled,
   onToggleMcpEnabled,
 }) {
-  const [inputProbePending, setInputProbePending] = useState(false);
+  const mountedRef = useIsMounted();
+  const { activeProbeId, runHiddenProbe } = useWindowHiddenProbe();
   const [inputProbeResult, setInputProbeResult] = useState(null);
-  const [chatProbePending, setChatProbePending] = useState(false);
   const [chatProbeResult, setChatProbeResult] = useState(null);
   const inputCaptureSupported = supportsInputCapture();
 
-  const runChatContextProbe = async () => {
-    setChatProbePending(true);
-    setChatProbeResult(null);
-    const appWindow = getCurrentWindow();
-    const probe = invoke('probe_and_send_chat_context', { delayMs: 2500 });
+  const inputProbePending = activeProbeId === 'input';
+  const chatProbePending = activeProbeId === 'chat';
+  const anyProbeRunning = activeProbeId !== null;
 
-    try {
-      await appWindow.hide();
-      const result = await probe;
+  const runChatContextProbe = async () => {
+    setChatProbeResult(null);
+    const outcome = await runHiddenProbe('chat', () => (
+      invoke('probe_and_send_chat_context', { delayMs: 2500 })
+    ));
+    if (outcome.skipped || !mountedRef.current) return;
+    if (outcome.ok) {
+      const result = outcome.result;
       setChatProbeResult({
         type: result.uploaded ? 'success' : (result.captured ? 'warning' : 'error'),
         result,
       });
-    } catch (error) {
-      console.error('Chat context probe failed:', error);
-      setChatProbeResult({ type: 'error', error: String(error) });
-    } finally {
-      await appWindow.show().catch(() => {});
-      await appWindow.setFocus().catch(() => {});
-      setChatProbePending(false);
+    } else {
+      console.error('Chat context probe failed:', outcome.error);
+      setChatProbeResult({ type: 'error', error: String(outcome.error) });
     }
   };
 
   const runInputAccessProbe = async () => {
-    setInputProbePending(true);
     setInputProbeResult(null);
-    const appWindow = getCurrentWindow();
-    const probe = invoke('probe_focused_text', { delayMs: 6000 });
-
-    try {
-      await appWindow.hide();
-      const result = await probe;
+    const outcome = await runHiddenProbe('input', () => (
+      invoke('probe_focused_text', { delayMs: 6000 })
+    ));
+    if (outcome.skipped || !mountedRef.current) return;
+    if (outcome.ok) {
+      const result = outcome.result;
       setInputProbeResult({ type: result.readable ? 'success' : 'neutral', result });
-    } catch (error) {
-      console.error('Focused text probe failed:', error);
-      setInputProbeResult({ type: 'error', error: String(error) });
-    } finally {
-      await appWindow.show().catch(() => {});
-      await appWindow.setFocus().catch(() => {});
-      setInputProbePending(false);
+    } else {
+      console.error('Focused text probe failed:', outcome.error);
+      setInputProbeResult({ type: 'error', error: String(outcome.error) });
     }
   };
 
@@ -69,62 +67,42 @@ function FeatureModulesSection({
     <>
       <div className="setting-group-title section-title">{t('settings.general.featureModules')}</div>
       <div className="setting-group">
-        <label className="sg-row setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.enableAI')}</span>
-            <span className="toggle-desc">{t('settings.general.enableAIHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={aiConfig.enabled}
-              onChange={(e) => onToggleAiEnabled(e.target.checked)}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
-        <label className="sg-row setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-title-inline">
-              <span className="toggle-label">{t('settings.general.enableMCP')}</span>
-              <span className="beta-badge">{t('settings.general.betaBadge')}</span>
-            </span>
-            <span className="toggle-desc">{t('settings.general.enableMCPHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={mcpConfig.enabled}
-              onChange={(e) => onToggleMcpEnabled(e.target.checked)}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
+        <SettingToggleRow
+          label={t('settings.general.enableAI')}
+          description={t('settings.general.enableAIHint')}
+          checked={aiConfig.enabled}
+          onChange={(checked) => onToggleAiEnabled(checked)}
+        />
+        <SettingToggleRow
+          label={t('settings.general.enableMCP')}
+          badge={t('settings.general.betaBadge')}
+          description={t('settings.general.enableMCPHint')}
+          checked={mcpConfig.enabled}
+          onChange={(checked) => onToggleMcpEnabled(checked)}
+        />
+        {mcpError && (
+          <small className="setting-status error setting-inline-feedback" role="alert">
+            {mcpError}
+          </small>
+        )}
         {inputCaptureSupported && (
           <>
-            <label className="sg-row setting-toggle-row">
-              <span className="toggle-label-group">
-                <span className="toggle-label">{t('settings.general.inputCapture')}</span>
-                <span className="toggle-desc">{t('settings.general.inputCaptureHint')}</span>
-              </span>
-              <span className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={generalConfig.input_capture_enabled || false}
-                  onChange={(event) => {
-                    void patchGeneralConfig({ input_capture_enabled: event.target.checked });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </span>
-            </label>
+            <SettingToggleRow
+              label={t('settings.general.inputCapture')}
+              description={t('settings.general.inputCaptureHint')}
+              checked={generalConfig.input_capture_enabled || false}
+              disabled={!generalConfigLoaded}
+              onChange={(checked) => {
+                void patchGeneralConfig({ input_capture_enabled: checked });
+              }}
+            />
             <div className="input-capture-tools">
               <small className="setting-hint">{t('settings.general.inputAccessProbeHint')}</small>
               <div className="setting-action-row">
                 <button
                   type="button"
                   className="test-btn"
-                  disabled={inputProbePending}
+                  disabled={anyProbeRunning}
                   onClick={runInputAccessProbe}
                 >
                   {inputProbePending
@@ -164,29 +142,22 @@ function FeatureModulesSection({
                 </small>
               )}
             </div>
-            <label className="sg-row setting-toggle-row">
-              <span className="toggle-label-group">
-                <span className="toggle-label">{t('settings.general.chatContextCapture')}</span>
-                <span className="toggle-desc">{t('settings.general.chatContextCaptureHint')}</span>
-              </span>
-              <span className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={generalConfig.chat_context_capture_enabled || false}
-                  onChange={(event) => {
-                    void patchGeneralConfig({ chat_context_capture_enabled: event.target.checked });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </span>
-            </label>
+            <SettingToggleRow
+              label={t('settings.general.chatContextCapture')}
+              description={t('settings.general.chatContextCaptureHint')}
+              checked={generalConfig.chat_context_capture_enabled || false}
+              disabled={!generalConfigLoaded}
+              onChange={(checked) => {
+                void patchGeneralConfig({ chat_context_capture_enabled: checked });
+              }}
+            />
             {generalConfig.chat_context_capture_enabled && (
-              <div className="setting-item" style={{ paddingLeft: '1rem', marginTop: '0.25rem' }}>
-                <div className="info-box" style={{ marginBottom: '0.75rem' }}>
+              <div className="setting-item chat-context-mode-panel">
+                <div className="info-box chat-context-mode-hint">
                   {t('settings.general.chatContextCaptureModeHint')}
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: 'pointer' }}>
+                <div className="chat-context-mode-list">
+                  <label className="chat-context-mode-option">
                     <input
                       type="radio"
                       name="chatContextCaptureMode"
@@ -195,19 +166,18 @@ function FeatureModulesSection({
                       onChange={() => {
                         void patchGeneralConfig({ chat_context_capture_mode: 'local_ocr' });
                       }}
-                      style={{ marginTop: '0.2rem', cursor: 'pointer' }}
                     />
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                      <div className="chat-context-mode-title">
                         {t('settings.general.chatContextCaptureModeLocalOcr')}
                       </div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.4 }}>
+                      <div className="chat-context-mode-desc">
                         {t('settings.general.chatContextCaptureModeLocalOcrDesc')}
                       </div>
                     </div>
                   </label>
 
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: 'pointer' }}>
+                  <label className="chat-context-mode-option">
                     <input
                       type="radio"
                       name="chatContextCaptureMode"
@@ -216,26 +186,25 @@ function FeatureModulesSection({
                       onChange={() => {
                         void patchGeneralConfig({ chat_context_capture_mode: 'cloud_llm' });
                       }}
-                      style={{ marginTop: '0.2rem', cursor: 'pointer' }}
                     />
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                      <div className="chat-context-mode-title">
                         {t('settings.general.chatContextCaptureModeCloudLlm')}
                       </div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.4 }}>
+                      <div className="chat-context-mode-desc">
                         {t('settings.general.chatContextCaptureModeCloudLlmDesc')}
                       </div>
                     </div>
                   </label>
                 </div>
 
-                <div className="chat-context-probe-tools" style={{ marginTop: '1rem', borderTop: '1px solid var(--border-light)', paddingTop: '0.75rem' }}>
+                <div className="chat-context-probe-tools">
                   <small className="setting-hint">{t('settings.general.chatContextProbeHint')}</small>
-                  <div className="setting-action-row" style={{ marginTop: '0.5rem', marginBottom: '0.5rem' }}>
+                  <div className="setting-action-row chat-context-probe-actions">
                     <button
                       type="button"
                       className="test-btn"
-                      disabled={chatProbePending}
+                      disabled={anyProbeRunning}
                       onClick={runChatContextProbe}
                     >
                       {chatProbePending
@@ -248,25 +217,13 @@ function FeatureModulesSection({
                     <div
                       className={`chat-context-probe-result ${chatProbeResult.type}`}
                       role="status"
-                      style={{ marginTop: '0.75rem' }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div className="chat-context-probe-head">
                         <strong>
                           {chatProbeResult.result.source_app || t('item.unknown')} · {chatProbeResult.result.window_title || t('common.untitled')}
                         </strong>
                         <span
-                          className={`badge ${chatProbeResult.result.is_chat_target ? 'badge-success' : 'badge-warning'}`}
-                          style={{
-                            fontSize: '11px',
-                            padding: '2px 6px',
-                            borderRadius: '4px',
-                            background: chatProbeResult.result.is_chat_target
-                              ? 'var(--state-success-bg)'
-                              : 'var(--state-warning-bg)',
-                            color: chatProbeResult.result.is_chat_target
-                              ? 'var(--state-success-fg)'
-                              : 'var(--state-warning-fg)',
-                          }}
+                          className={`chat-context-probe-badge ${chatProbeResult.result.is_chat_target ? 'is-hit' : 'is-miss'}`}
                         >
                           {chatProbeResult.result.is_chat_target
                             ? t('settings.general.chatContextProbeTargetHit')
@@ -275,7 +232,7 @@ function FeatureModulesSection({
                       </div>
 
                       {chatProbeResult.result.captured && (
-                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        <div className="chat-context-probe-meta">
                           {t('settings.general.chatContextProbeCaptured', {
                             width: chatProbeResult.result.window_width,
                             height: chatProbeResult.result.window_height,
@@ -285,34 +242,27 @@ function FeatureModulesSection({
                       )}
 
                       {chatProbeResult.result.image_preview_base64 && (
-                        <div style={{ marginTop: '0.5rem' }}>
-                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                        <div className="chat-context-probe-preview-wrap">
+                          <div className="chat-context-probe-preview-label">
                             {t('settings.general.chatContextProbePreview')}
                           </div>
                           <img
                             src={`data:image/jpeg;base64,${chatProbeResult.result.image_preview_base64}`}
                             alt={t('settings.general.chatContextProbePreviewAlt', { defaultValue: 'Captured Preview' })}
-                            style={{
-                              maxWidth: '100%',
-                              maxHeight: '180px',
-                              objectFit: 'contain',
-                              borderRadius: '4px',
-                              border: '1px solid var(--border-light)',
-                              background: 'var(--bg-secondary)',
-                            }}
+                            className="chat-context-probe-preview-img"
                           />
                         </div>
                       )}
 
                       {chatProbeResult.result.uploaded ? (
-                        <div style={{ color: 'var(--state-success-fg)', fontWeight: 500, marginTop: '0.25rem' }}>
-                          ✅ {t('settings.general.chatContextProbeUploadSuccess')}
+                        <div className="chat-context-probe-upload-ok">
+                          {t('settings.general.chatContextProbeUploadSuccess')}
                           {chatProbeResult.result.engine === 'local_ocr' && ` ${t('settings.general.chatContextProbeLocalOcrCount', { count: chatProbeResult.result.message_count })}`}
                         </div>
                       ) : (
                         chatProbeResult.result.error && (
-                          <div style={{ color: 'var(--state-error-fg)', marginTop: '0.25rem' }}>
-                            ❌ {t('settings.general.chatContextProbeUploadFailed', { error: chatProbeResult.result.error })}
+                          <div className="chat-context-probe-upload-err">
+                            {t('settings.general.chatContextProbeUploadFailed', { error: chatProbeResult.result.error })}
                           </div>
                         )
                       )}
@@ -320,7 +270,7 @@ function FeatureModulesSection({
                   )}
 
                   {chatProbeResult?.error && (
-                    <small className="setting-status setting-status-emphasis error" role="alert" style={{ marginTop: '0.5rem', display: 'block' }}>
+                    <small className="setting-status setting-status-emphasis error chat-context-probe-error" role="alert">
                       {t('settings.general.chatContextProbeUploadFailed', { error: chatProbeResult.error })}
                     </small>
                   )}
@@ -329,22 +279,15 @@ function FeatureModulesSection({
             )}
           </>
         )}
-        <label className="sg-row setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.textChunkSplitter')}</span>
-            <span className="toggle-desc">{t('settings.general.textChunkSplitterHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={generalConfig.text_chunk_splitter_enabled || false}
-              onChange={(event) => {
-                void patchGeneralConfig({ text_chunk_splitter_enabled: event.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
+        <SettingToggleRow
+          label={t('settings.general.textChunkSplitter')}
+          description={t('settings.general.textChunkSplitterHint')}
+          checked={generalConfig.text_chunk_splitter_enabled || false}
+          disabled={!generalConfigLoaded}
+          onChange={(checked) => {
+            void patchGeneralConfig({ text_chunk_splitter_enabled: checked });
+          }}
+        />
       </div>
     </>
   );

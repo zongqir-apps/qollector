@@ -1,10 +1,12 @@
 use super::{provider::OcrProvider, OcrError, OcrResult};
 use crate::ai::validate_ai_base_url;
-use crate::http_client::read_response_text_bounded;
+use crate::http_client::{build_pinned_client_for_url, read_response_text_bounded};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const MAX_OCR_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_OCR_IMAGE_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const OCR_PROMPT: &str = "请识别图片中的所有文字，直接返回文字内容，不要添加任何解释或格式。如果图片中没有文字，返回空字符串。";
 
 /// OpenAI-compatible Vision Language Model (VLM) OCR provider.
@@ -15,7 +17,6 @@ pub struct OpenAiCompatVisionOcr {
     model: String,
     provider_label: &'static str,
     result_provider: &'static str,
-    client: reqwest::Client,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,7 +85,6 @@ impl OpenAiCompatVisionOcr {
     ) -> Result<Self, OcrError> {
         let validated_base_url = validate_ai_base_url(&base_url)
             .map_err(|e| OcrError::ConfigError(e.to_string()))?;
-        let client = crate::http_client::long_running_client().clone();
 
         Ok(Self {
             api_key,
@@ -92,7 +92,6 @@ impl OpenAiCompatVisionOcr {
             model,
             provider_label,
             result_provider,
-            client,
         })
     }
 
@@ -137,6 +136,13 @@ impl OpenAiCompatVisionOcr {
     }
 
     async fn read_image_to_base64(&self, image_path: &str) -> Result<String, OcrError> {
+        let metadata = tokio::fs::metadata(image_path).await?;
+        if metadata.len() > MAX_OCR_IMAGE_FILE_BYTES {
+            return Err(OcrError::ImageError(format!(
+                "Image exceeds {}MB OCR size limit",
+                MAX_OCR_IMAGE_FILE_BYTES / (1024 * 1024)
+            )));
+        }
         let image_data = tokio::fs::read(image_path).await?;
         self.bytes_to_base64_async(image_data).await
     }
@@ -170,9 +176,16 @@ impl OpenAiCompatVisionOcr {
         };
 
         let url = format!("{}/chat/completions", self.base_url);
+        let client = build_pinned_client_for_url(
+            &url,
+            Duration::from_secs(120),
+            Duration::from_secs(15),
+            true,
+        )
+        .await
+        .map_err(OcrError::ConfigError)?;
 
-        let response = self
-            .client
+        let response = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
@@ -249,11 +262,18 @@ impl OcrProvider for OpenAiCompatVisionOcr {
             )));
         }
         let url = format!("{}/models", self.base_url);
-        let resp = self
-            .client
+        let client = build_pinned_client_for_url(
+            &url,
+            Duration::from_secs(15),
+            Duration::from_secs(10),
+            true,
+        )
+        .await
+        .map_err(OcrError::ConfigError)?;
+        let resp = client
             .get(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(Duration::from_secs(15))
             .send()
             .await
             .map_err(OcrError::RequestError)?;

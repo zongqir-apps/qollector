@@ -24,72 +24,67 @@ pub async fn get_share_config(state: tauri::State<'_, ShareState>) -> Result<Sha
     Ok(config.unwrap_or_default())
 }
 
+pub fn validate_share_relay_url(relay: &str) -> Result<(), String> {
+    let trimmed = relay.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Relay URL contains invalid control characters".to_string());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "Relay URL must be a valid HTTPS URL".to_string())?;
+    if parsed.scheme() != "https" || parsed.host().is_none() {
+        return Err("Relay URL must use https://".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Relay URL must not contain query parameters or '#' fragments".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Relay URL must not contain embedded credentials".to_string());
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            if crate::http_client::is_blocked_ipv4(v4) || v4.is_loopback() {
+                return Err(
+                    "Relay URL cannot target loopback, unspecified, or link-local addresses"
+                        .to_string(),
+                );
+            }
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            if crate::http_client::is_blocked_ipv6(v6)
+                || crate::http_client::is_loopback_ip(std::net::IpAddr::V6(v6))
+            {
+                return Err(
+                    "Relay URL cannot target loopback, unspecified, or link-local addresses"
+                        .to_string(),
+                );
+            }
+        }
+        Some(url::Host::Domain(domain)) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            if host == "localhost"
+                || host.ends_with(".localhost")
+                || crate::http_client::is_blocked_metadata_domain(domain)
+            {
+                return Err("Relay URL cannot target localhost or metadata endpoints".to_string());
+            }
+        }
+        None => {
+            return Err("Relay URL must include a host".to_string());
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn update_share_config(
     config: ShareConfig,
     state: tauri::State<'_, ShareState>,
 ) -> Result<String, String> {
     if let Some(ref relay) = config.relay_url {
-        let trimmed = relay.trim();
-        if !trimmed.is_empty() {
-            if trimmed.chars().any(|c| c.is_control()) {
-                return Err("Relay URL contains invalid control characters".to_string());
-            }
-            let parsed = url::Url::parse(trimmed)
-                .map_err(|_| "Relay URL must be a valid HTTPS URL".to_string())?;
-            if parsed.scheme() != "https" || parsed.host().is_none() {
-                return Err("Relay URL must use https://".to_string());
-            }
-            if parsed.query().is_some() || parsed.fragment().is_some() {
-                return Err("Relay URL must not contain query parameters or '#' fragments".to_string());
-            }
-            if !parsed.username().is_empty() || parsed.password().is_some() {
-                return Err("Relay URL must not contain embedded credentials".to_string());
-            }
-            match parsed.host() {
-                Some(url::Host::Ipv4(v4)) => {
-                    if v4.is_link_local() || v4.is_loopback() {
-                        return Err(
-                            "Relay URL cannot target loopback or link-local addresses".to_string(),
-                        );
-                    }
-                }
-                Some(url::Host::Ipv6(v6)) => {
-                    let v4_blocked = v6
-                        .to_ipv4_mapped()
-                        .or_else(|| v6.to_ipv4())
-                        .is_some_and(|v4| v4.is_loopback() || v4.is_link_local());
-                    let segs = v6.segments();
-                    let is_link_local_or_imds =
-                        (segs[0] & 0xffc0) == 0xfe80 || (segs[0] == 0xfd00 && segs[1] == 0x0ec2);
-                    if v6.is_loopback() || v4_blocked || is_link_local_or_imds {
-                        return Err(
-                            "Relay URL cannot target loopback or link-local addresses".to_string(),
-                        );
-                    }
-                }
-                Some(url::Host::Domain(domain)) => {
-                    let host = domain.trim_end_matches('.').to_ascii_lowercase();
-                    if matches!(
-                        host.as_str(),
-                        "localhost"
-                            | "metadata.google.internal"
-                            | "metadata.goog"
-                            | "metadata.azure.internal"
-                            | "metadata"
-                            | "instance-data"
-                    ) || host.ends_with(".localhost")
-                    {
-                        return Err(
-                            "Relay URL cannot target localhost or metadata endpoints".to_string(),
-                        );
-                    }
-                }
-                None => {
-                    return Err("Relay URL must include a host".to_string());
-                }
-            }
-        }
+        validate_share_relay_url(relay)?;
     }
     if config.provider == crate::share::ShareProvider::S3 {
         if let Some(ref s3) = config.s3_config {
@@ -185,4 +180,24 @@ pub async fn get_item_share_data(
 #[tauri::command]
 pub fn generate_qr(text: String) -> Result<String, String> {
     crate::share::qr_generator::generate_qr_base64(&text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_share_relay_url;
+
+    #[test]
+    fn relay_url_blocks_unspecified_loopback_and_metadata_targets() {
+        assert!(validate_share_relay_url("").is_ok());
+        assert!(validate_share_relay_url("https://relay.example.com").is_ok());
+        assert!(validate_share_relay_url("http://relay.example.com").is_err());
+        assert!(validate_share_relay_url("https://0.0.0.0").is_err());
+        assert!(validate_share_relay_url("https://[::]").is_err());
+        assert!(validate_share_relay_url("https://[::ffff:0.0.0.0]").is_err());
+        assert!(validate_share_relay_url("https://127.0.0.1").is_err());
+        assert!(validate_share_relay_url("https://[::1]").is_err());
+        assert!(validate_share_relay_url("https://169.254.169.254").is_err());
+        assert!(validate_share_relay_url("https://[fd00:ec2::254]").is_err());
+        assert!(validate_share_relay_url("https://metadata.google.internal").is_err());
+    }
 }

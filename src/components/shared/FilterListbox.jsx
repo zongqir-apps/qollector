@@ -51,17 +51,33 @@ const FilterListbox = forwardRef(
     }, [normalizedOptions, isSelectedOption]);
 
     const [activeIndex, setActiveIndex] = useState(defaultActiveIndex);
-    const [prevSync, setPrevSync] = useState({ defaultActiveIndex, id });
+    const [prevSync, setPrevSync] = useState({ defaultActiveIndex, id, optionsLen: normalizedOptions.length });
 
-    if (prevSync.defaultActiveIndex !== defaultActiveIndex || prevSync.id !== id) {
-      setPrevSync({ defaultActiveIndex, id });
+    if (prevSync.id !== id) {
+      setPrevSync({ defaultActiveIndex, id, optionsLen: normalizedOptions.length });
       setActiveIndex(defaultActiveIndex);
+    } else if (!multiselect && prevSync.defaultActiveIndex !== defaultActiveIndex) {
+      setPrevSync({ defaultActiveIndex, id, optionsLen: normalizedOptions.length });
+      setActiveIndex(defaultActiveIndex);
+    } else if (prevSync.optionsLen !== normalizedOptions.length) {
+      setPrevSync({ defaultActiveIndex, id, optionsLen: normalizedOptions.length });
+      if (activeIndex < 0 || activeIndex >= normalizedOptions.length || normalizedOptions[activeIndex]?.disabled) {
+        setActiveIndex(defaultActiveIndex);
+      }
     }
 
     useEffect(() => {
       if (!autoFocus) return;
       listRef.current?.focus();
     }, [autoFocus, id]);
+
+    useEffect(() => {
+      if (activeIndex < 0) return;
+      const activeOption = normalizedOptions[activeIndex];
+      if (!activeOption) return;
+      const optionEl = listRef.current?.querySelector?.(`[data-listbox-index="${activeIndex}"]`);
+      optionEl?.scrollIntoView?.({ block: 'nearest' });
+    }, [activeIndex, normalizedOptions]);
 
     useEffect(() => {
       if (typeof onActiveOptionChange !== 'function') return;
@@ -172,6 +188,7 @@ const FilterListbox = forwardRef(
             <div
               key={option.key}
               id={`${id}-option-${option.key}`}
+              data-listbox-index={index}
               role="option"
               aria-selected={isSelected}
               aria-disabled={option.disabled ? 'true' : undefined}

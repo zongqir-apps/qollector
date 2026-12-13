@@ -83,7 +83,7 @@ function CollectionBoard({
     backendFilterError,
     allFavoriteItems,
     collectionItems,
-    allCollectionTags,
+    totalCollectionTagsCount,
     visibleCollectionTags,
     collectionTagCounts,
     sessionUnfavoritedMapRef,
@@ -193,9 +193,15 @@ function CollectionBoard({
     onFilterStatusChange?.({ busy: isBackendBusy, error: backendStateError });
   }, [isBackendBusy, backendStateError, onFilterStatusChange]);
 
+  const collectionItemsRef = useRef(collectionItems);
   useEffect(() => {
-    if (focusedIndex < 0 || focusedIndex >= collectionItems.length) return;
-    const targetItem = collectionItems[focusedIndex];
+    collectionItemsRef.current = collectionItems;
+  }, [collectionItems]);
+
+  useEffect(() => {
+    const currentItems = collectionItemsRef.current;
+    if (focusedIndex < 0 || focusedIndex >= currentItems.length) return;
+    const targetItem = currentItems[focusedIndex];
     if (!targetItem?.id) return;
     if (!shouldUseDndLayout && virtuosoRef.current?.scrollToIndex) {
       virtuosoRef.current.scrollToIndex({ index: focusedIndex, align: 'auto', behavior: 'auto' });
@@ -203,7 +209,7 @@ function CollectionBoard({
     }
     const node = collectionCardRefsRef.current.get(targetItem.id);
     node?.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
-  }, [focusedIndex, collectionItems, shouldUseDndLayout]);
+  }, [focusedIndex, shouldUseDndLayout]);
 
   const activeItem = activeItemId ? itemsById.get(activeItemId) : null;
   const truncatedCollectionQuery = useMemo(() => {
@@ -487,7 +493,7 @@ function CollectionBoard({
           selectedCollectionTags={selectedCollectionTags}
           selectedCollectionTagSet={selectedCollectionTagSet}
           onClearSelectedTags={() => setSelectedCollectionTags([])}
-          allCollectionTags={allCollectionTags}
+          totalCollectionTagsCount={totalCollectionTagsCount}
           visibleCollectionTags={visibleCollectionTags}
           collectionTagCounts={collectionTagCounts}
           onToggleRailTag={toggleRailTag}
@@ -512,7 +518,9 @@ function CollectionBoard({
       {isBackendBusy && collectionItems.length === 0 ? (
         <div className="collection-loading state-panel state-panel--loading panel-state-stack" role="status" aria-live="polite">
           <div className="loading-spinner"></div>
-          <div className="loading-text state-panel__text panel-state-text">{t('search.searching')}</div>
+          <div className="loading-text state-panel__text panel-state-text">
+            {backendLoading ? t('app.loading') : t('search.searching')}
+          </div>
         </div>
       ) : backendStateError && collectionItems.length === 0 ? (
         <div className="collection-empty error state-panel state-panel--error panel-state-stack" role="status" aria-live="polite">
@@ -576,7 +584,6 @@ function CollectionBoard({
             scrollerRef={handleCollectionScrollerRef}
             components={collectionVirtuosoComponents}
             totalCount={collectionItems.length}
-            initialItemCount={Math.min(collectionItems.length, 12)}
             computeItemKey={computeCollectionItemKey}
             itemContent={renderVirtualCollectionItem}
             endReached={handleLoadMore}

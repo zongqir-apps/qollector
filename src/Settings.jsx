@@ -3,6 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { useTranslation } from 'react-i18next';
 import useAppStore from './store/useAppStore';
+import { safeSetStorageItem } from './utils/safeStorage';
+import useIsMounted from './components/hooks/useIsMounted';
+import useModalLayer from './components/hooks/useModalLayer';
 import DataSecurityDataSection from './components/Settings/DataSecurityDataSection';
 import DataSecuritySecuritySection from './components/Settings/DataSecuritySecuritySection';
 import IntegrationsShareSection from './components/Settings/IntegrationsShareSection';
@@ -56,9 +59,16 @@ const getWheelNextNumber = ({
 
 function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const { t, i18n } = useTranslation();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  const mountedRef = useIsMounted();
+  const dialogRef = useRef(null);
   const settingsInitialTab = useAppStore((s) => s.settingsInitialTab);
   const [prevInitialTab, setPrevInitialTab] = useState(settingsInitialTab);
-  const [activeTab, setActiveTab] = useState(() => normalizeSettingsTab(settingsInitialTab));
+  const [activeTab, setActiveTabState] = useState(() => normalizeSettingsTab(settingsInitialTab));
   const settingsPanelsRef = useRef(null);
   const [settingsSaveError, setSettingsSaveError] = useState('');
   const [generalConfigLoaded, setGeneralConfigLoaded] = useState(false);
@@ -68,7 +78,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   if (settingsInitialTab !== prevInitialTab) {
     setPrevInitialTab(settingsInitialTab);
     if (settingsInitialTab) {
-      setActiveTab(normalizeSettingsTab(settingsInitialTab));
+      setActiveTabState(normalizeSettingsTab(settingsInitialTab));
     }
   }
 
@@ -94,7 +104,6 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     auto_layout_switch_enabled: true,
   }), { isReady: generalConfigLoaded });
 
-  // About / Update (unified store source of truth shared with App.jsx)
   const [appVersion, setAppVersion] = useState('');
   const updateInfo = useAppStore((s) => s.updateInfo);
   const aboutUpdateStatus = useAppStore((s) => s.updateStatus);
@@ -107,7 +116,15 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const aboutUpdateRef = updateInfo?.update || null;
 
   useEffect(() => {
-    getVersion().then((v) => setAppVersion(v)).catch(() => {});
+    let active = true;
+    getVersion()
+      .then((v) => {
+        if (active) setAppVersion(v);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleCheckUpdate = useCallback(async () => {
@@ -122,15 +139,24 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     await relaunchAfterUpdate();
   }, [relaunchAfterUpdate]);
 
+  const dataSecurity = useDataSecurityActions({ t, onConfigChange });
+  const { setLockHasPassword, setClearDataConfirm } = dataSecurity;
+
+  const setActiveTab = useCallback((nextTab) => {
+    setActiveTabState((prev) => {
+      if (prev === 'dataSecurity' && nextTab !== 'dataSecurity') {
+        setClearDataConfirm(false);
+      }
+      return nextTab;
+    });
+  }, [setClearDataConfirm]);
+
   const search = useSettingsSearch({
     t,
     activeTab,
     setActiveTab,
     settingsPanelsRef,
   });
-
-  const dataSecurity = useDataSecurityActions({ t, onConfigChange });
-  const { setLockHasPassword } = dataSecurity;
 
   const integrations = useIntegrationsSettings({ t, onConfigChange, configsLoaded });
   const { loadIntegrationConfigs, saveIntegrations } = integrations;
@@ -175,27 +201,50 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
         }
       })
       .catch((error) => {
-        console.error('Settings operation failed:', error);
+        console.error('Settings load failed:', error);
         if (!cancelled) {
-          setSettingsSaveError(t('error.saveFailed', { error: String(error) }));
+          setSettingsSaveError(tRef.current('settings.loadFailed', { error: String(error) }));
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [setGeneralConfig, setLockHasPassword, t]);
+  }, [setGeneralConfig, setLockHasPassword]);
+
+  const isBusy = Boolean(
+    isSavingIntegrations
+    || dataSecurity.exporting
+    || dataSecurity.importing
+    || dataSecurity.clearing,
+  );
+
+  const reportGeneralSaveError = useCallback((error) => {
+    if (!mountedRef.current) return;
+    if (!error) {
+      setSettingsSaveError('');
+      return;
+    }
+    const message = typeof error === 'string' ? error : (error?.message || String(error));
+    setSettingsSaveError(t('error.saveFailed', { error: message }));
+  }, [mountedRef, t]);
 
   const changeLanguage = async (lng) => {
     if (!generalConfigLoaded) return;
-    i18n.changeLanguage(lng);
-    localStorage.setItem('language', lng);
+    const prevLng = i18n.language;
+    setSettingsSaveError('');
+    await i18n.changeLanguage(lng);
+    safeSetStorageItem('language', lng);
     const result = await patchGeneralConfig({ language: lng });
     if (!result.ok) {
-      console.error('Settings operation failed:', result.error);
+      console.error('Settings language save failed:', result.error);
+      await i18n.changeLanguage(prevLng);
+      safeSetStorageItem('language', prevLng);
+      reportGeneralSaveError(result.error);
     }
   };
 
   const handleClose = useCallback(() => {
+    if (isBusy) return;
     setSettingsSaveError('');
     if (onConfigChange) {
       void flushGeneralConfigWrites().finally(() => {
@@ -203,26 +252,28 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
       });
     }
     onClose();
-  }, [flushGeneralConfigWrites, onClose, onConfigChange]);
+  }, [flushGeneralConfigWrites, isBusy, onClose, onConfigChange]);
 
   const { settingsSearchDropdownOpen, setSettingsSearchDropdownOpen } = search;
-  useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-      if (event.defaultPrevented || event.key !== 'Escape') return;
-      if (recordingTarget) return;
+
+  useModalLayer({
+    isOpen: true,
+    containerRef: dialogRef,
+    onDismiss: () => {
+      if (recordingTarget) {
+        stopShortcutRecording();
+        return;
+      }
       if (settingsSearchDropdownOpen) {
-        event.preventDefault();
         setSettingsSearchDropdownOpen(false);
         return;
       }
-      event.preventDefault();
-      event.stopPropagation();
       handleClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClose, recordingTarget, setSettingsSearchDropdownOpen, settingsSearchDropdownOpen]);
+    },
+    canDismiss: () => Boolean(recordingTarget || settingsSearchDropdownOpen || !isBusy),
+    autoFocus: true,
+    priority: 10,
+  });
 
   const handleIntegrationsSave = async () => {
     if (!configsLoaded || isSavingIntegrations) return;
@@ -230,13 +281,27 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     setSettingsSaveError('');
     try {
       const result = await saveIntegrations();
+      if (!mountedRef.current) return;
       if (result.success) {
-        handleClose();
+        setIsSavingIntegrations(false);
+        setSettingsSaveError('');
+        if (onConfigChange) {
+          void flushGeneralConfigWrites().finally(() => {
+            onConfigChange();
+          });
+        }
+        onClose();
         return;
       }
       setSettingsSaveError(t('error.saveFailed', { error: String(result.error) }));
+    } catch (error) {
+      if (mountedRef.current) {
+        setSettingsSaveError(t('error.saveFailed', { error: String(error) }));
+      }
     } finally {
-      setIsSavingIntegrations(false);
+      if (mountedRef.current) {
+        setIsSavingIntegrations(false);
+      }
     }
   };
 
@@ -245,23 +310,27 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
       className="settings-overlay"
       data-modal-overlay="true"
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !isBusy) {
           handleClose();
         }
       }}
     >
       <div
+        ref={dialogRef}
         className="settings-modal"
         role="dialog"
         aria-modal="true"
         aria-label={t('settings.title')}
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <SettingsSearchHeader
           t={t}
           onClose={handleClose}
+          closeDisabled={isBusy}
           settingsSearchQuery={search.settingsSearchQuery}
           settingsSearchDropdownOpen={search.settingsSearchDropdownOpen}
+          setSettingsSearchDropdownOpen={search.setSettingsSearchDropdownOpen}
           settingsSearchActiveIndex={search.settingsSearchActiveIndex}
           setSettingsSearchActiveIndex={search.setSettingsSearchActiveIndex}
           settingsSearchResults={search.settingsSearchResults}
@@ -292,8 +361,11 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                   i18nLanguage={i18n.language}
                   changeLanguage={changeLanguage}
                   generalConfig={generalConfig}
+                  generalConfigLoaded={generalConfigLoaded}
                   patchGeneralConfig={patchGeneralConfig}
                   onThemeModeChange={onThemeModeChange}
+                  onSaveError={reportGeneralSaveError}
+                  onCloseSettings={handleClose}
                 />
               </div>
             )}
@@ -303,7 +375,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                 <ShortcutsSection
                   t={t}
                   generalConfig={generalConfig}
-                  setGeneralConfig={setGeneralConfig}
+                  generalConfigLoaded={generalConfigLoaded}
                   saveShortcutConfig={saveShortcutConfig}
                   normalizeShortcutText={normalizeShortcutText}
                   recordingTarget={recordingTarget}
@@ -322,10 +394,12 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                 <IntegrationsCoreSection
                   t={t}
                   generalConfig={generalConfig}
+                  generalConfigLoaded={generalConfigLoaded}
                   patchGeneralConfig={patchGeneralConfig}
                   aiConfig={integrations.aiConfig}
                   ocrConfig={integrations.ocrConfig}
                   mcpConfig={integrations.mcpConfig}
+                  mcpError={integrations.mcpError}
                   collectorConfig={integrations.collectorConfig}
                   setCollectorConfig={integrations.setCollectorConfig}
                   collectorTesting={integrations.collectorTesting}
@@ -360,7 +434,6 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                   setCustomName={integrations.setCustomName}
                   customUrl={integrations.customUrl}
                   setCustomUrl={integrations.setCustomUrl}
-                  setAiConfig={integrations.setAiConfig}
                   currentAiApiKey={integrations.currentAiApiKey}
                   setCurrentAiApiKey={integrations.setCurrentAiApiKey}
                   currentAiModel={integrations.currentAiModel}
@@ -378,8 +451,6 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                   aiTestResult={integrations.aiTestResult}
                   currentOcrApiKey={integrations.currentOcrApiKey}
                   setCurrentOcrApiKey={integrations.setCurrentOcrApiKey}
-                  currentOcrApiSecret={integrations.currentOcrApiSecret}
-                  setCurrentOcrApiSecret={integrations.setCurrentOcrApiSecret}
                   currentOcrModel={integrations.currentOcrModel}
                   setCurrentOcrModel={integrations.setCurrentOcrModel}
                   showOcrApiKey={integrations.showOcrApiKey}
@@ -401,6 +472,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                 <DataSecurityDataSection
                   t={t}
                   generalConfig={generalConfig}
+                  generalConfigLoaded={generalConfigLoaded}
                   patchGeneralConfig={patchGeneralConfig}
                   getWheelNextNumber={getWheelNextNumber}
                   exportIncludeImages={dataSecurity.exportIncludeImages}
@@ -495,7 +567,14 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
               {settingsSaveError}
             </span>
           )}
-          <button type="button" onClick={handleClose} className="cancel-btn">{t('settings.close')}</button>
+          {activeTab === 'integrations' && integrations.hasUnsavedChanges && !settingsSaveError && (
+            <span className="setting-status settings-footer-unsaved" role="status">
+              {t('settings.unsavedChangesHint')}
+            </span>
+          )}
+          <button type="button" onClick={handleClose} disabled={isBusy} className="cancel-btn">
+            {t('settings.close')}
+          </button>
           {activeTab === 'integrations' && (
             <button
               type="button"

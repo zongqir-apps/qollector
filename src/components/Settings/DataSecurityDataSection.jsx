@@ -1,9 +1,11 @@
 import { useCallback, useState } from 'react';
 import DiagnosticsDoctorCard from './DiagnosticsDoctorCard';
+import useIsMounted from '../hooks/useIsMounted';
 
 function DataSecurityDataSection({
   t,
   generalConfig,
+  generalConfigLoaded = true,
   patchGeneralConfig,
   getWheelNextNumber,
   exportIncludeImages,
@@ -34,6 +36,7 @@ function DataSecurityDataSection({
   setClearDataResult,
   clearDataResult,
 }) {
+  const mountedRef = useIsMounted();
   const [cleanupConfigError, setCleanupConfigError] = useState('');
   const [maxItemsOverride, setMaxItemsOverride] = useState(null);
   const [maxAgeDaysOverride, setMaxAgeDaysOverride] = useState(null);
@@ -43,13 +46,15 @@ function DataSecurityDataSection({
   const persistCleanupPatch = useCallback(async (patch) => {
     setCleanupConfigError('');
     const result = await patchGeneralConfig(patch);
-    if (!result.ok) {
+    if (!result.ok && !result.skipped) {
       console.error('[DataSecurityDataSection] update_general_config failed:', result.error);
       const err = result.error;
       const message = typeof err === 'string' ? err : (err?.message || String(err));
-      setCleanupConfigError(message);
+      if (mountedRef.current) {
+        setCleanupConfigError(message);
+      }
     }
-  }, [patchGeneralConfig]);
+  }, [mountedRef, patchGeneralConfig]);
 
   const commitMaxItemsDraft = useCallback(() => {
     const fallback = generalConfig.cleanup_max_items ?? 50000;
@@ -85,6 +90,7 @@ function DataSecurityDataSection({
             <input
               type="checkbox"
               checked={generalConfig.auto_cleanup_enabled}
+              disabled={!generalConfigLoaded}
               onChange={(e) => {
                 void persistCleanupPatch({ auto_cleanup_enabled: e.target.checked });
               }}
@@ -103,6 +109,7 @@ function DataSecurityDataSection({
                 min={100}
                 max={999999}
                 value={maxItemsDraft}
+                disabled={!generalConfigLoaded}
                 onChange={(e) => {
                   setMaxItemsOverride(e.target.value);
                 }}
@@ -130,6 +137,7 @@ function DataSecurityDataSection({
                   void persistCleanupPatch({ cleanup_max_items: value });
                 }}
                 className="setting-input compact"
+                aria-label={t('settings.general.cleanupMaxItems')}
               />
             </div>
             <small className="setting-hint">{t('settings.general.cleanupMaxItemsHint')}</small>
@@ -141,6 +149,7 @@ function DataSecurityDataSection({
                 min={1}
                 max={3650}
                 value={maxAgeDaysDraft}
+                disabled={!generalConfigLoaded}
                 onChange={(e) => {
                   setMaxAgeDaysOverride(e.target.value);
                 }}
@@ -167,6 +176,7 @@ function DataSecurityDataSection({
                   void persistCleanupPatch({ cleanup_max_age_days: value });
                 }}
                 className="setting-input compact"
+                aria-label={t('settings.general.cleanupMaxAgeDays')}
               />
             </div>
             <small className="setting-hint">{t('settings.general.cleanupMaxAgeDaysHint')}</small>
@@ -186,6 +196,7 @@ function DataSecurityDataSection({
             <input
               type="checkbox"
               checked={exportIncludeImages}
+              disabled={exporting || importing}
               onChange={(e) => setExportIncludeImages(e.target.checked)}
             />
             <span className="toggle-slider" />
@@ -197,6 +208,7 @@ function DataSecurityDataSection({
             <input
               type="checkbox"
               checked={exportEncrypt}
+              disabled={exporting || importing}
               onChange={(e) => {
                 setExportEncrypt(e.target.checked);
                 setExportPassword('');
@@ -211,15 +223,19 @@ function DataSecurityDataSection({
             <input
               type="password"
               value={exportPassword}
+              disabled={exporting}
               onChange={(e) => setExportPassword(e.target.value)}
               placeholder={t('export.password')}
+              aria-label={t('export.password')}
               className="setting-input"
             />
             <input
               type="password"
               value={exportConfirmPassword}
+              disabled={exporting}
               onChange={(e) => setExportConfirmPassword(e.target.value)}
               placeholder={t('export.confirmPassword')}
+              aria-label={t('export.confirmPassword')}
               className="setting-input"
             />
           </div>
@@ -228,6 +244,7 @@ function DataSecurityDataSection({
 
       <div className="setting-btn-row">
         <button
+          type="button"
           className="test-btn"
           onClick={handleExport}
           disabled={exporting || importing}
@@ -235,13 +252,14 @@ function DataSecurityDataSection({
           {exporting ? t('export.exporting') : t('export.export')}
         </button>
         <button
+          type="button"
           className="test-btn secondary"
           onClick={() => {
             setImportNeedPassword(false);
             setImportPassword('');
             setImportFilePath(null);
             setImportResult(null);
-            handleImport(null, null);
+            void handleImport(null, null);
           }}
           disabled={exporting || importing}
         >
@@ -254,16 +272,21 @@ function DataSecurityDataSection({
           <input
             type="password"
             value={importPassword}
+            disabled={importing}
             onChange={(e) => setImportPassword(e.target.value)}
             placeholder={t('export.password')}
+            aria-label={t('export.password')}
             className="setting-input"
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && importPassword) handleImport(importPassword, importFilePath);
+              if (e.key === 'Enter' && importPassword && !importing) {
+                void handleImport(importPassword, importFilePath);
+              }
             }}
           />
           <button
+            type="button"
             className="test-btn"
-            onClick={() => handleImport(importPassword, importFilePath)}
+            onClick={() => void handleImport(importPassword, importFilePath)}
             disabled={!importPassword || importing}
           >
             {t('export.import')}
@@ -272,7 +295,10 @@ function DataSecurityDataSection({
       )}
 
       {(exportResult || importResult) && (
-        <small className={`setting-status ${(exportResult || importResult)?.success ? 'success' : 'error'}`}>
+        <small
+          className={`setting-status ${(exportResult || importResult)?.success ? 'success' : 'error'}`}
+          role={(exportResult || importResult)?.success ? 'status' : 'alert'}
+        >
           {(exportResult || importResult)?.message}
         </small>
       )}
@@ -280,12 +306,13 @@ function DataSecurityDataSection({
       <DiagnosticsDoctorCard t={t} />
 
       <div className="clear-data-zone">
-        <label className="setting-label clear-data-title">{t('export.clearData')}</label>
+        <span className="setting-label clear-data-title">{t('export.clearData')}</span>
         <small className="setting-hint-block clear-data-warning">
           {t('export.clearDataWarning')}
         </small>
         <div className="setting-btn-row clear-data-actions">
           <button
+            type="button"
             className={`test-btn ${clearDataConfirm ? 'danger' : 'secondary'}`}
             onClick={handleClearAllData}
             disabled={clearing || exporting || importing}
@@ -294,6 +321,7 @@ function DataSecurityDataSection({
           </button>
           {clearDataConfirm && (
             <button
+              type="button"
               className="test-btn"
               onClick={() => {
                 setClearDataConfirm(false);
@@ -306,7 +334,10 @@ function DataSecurityDataSection({
           )}
         </div>
         {clearDataResult && (
-          <small className={`setting-status clear-data-status ${clearDataResult.success ? 'success' : 'error'}`}>
+          <small
+            className={`setting-status clear-data-status ${clearDataResult.success ? 'success' : 'error'}`}
+            role={clearDataResult.success ? 'status' : 'alert'}
+          >
             {clearDataResult.message}
           </small>
         )}

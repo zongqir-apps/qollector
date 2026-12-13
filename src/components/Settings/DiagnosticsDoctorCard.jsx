@@ -129,18 +129,22 @@ function DiagnosticsDoctorCard({ t }) {
     const text = buildDiagnosticReportText(report);
     try {
       await invoke('copy_plain_text', { text });
+      if (!mountedRef.current) return;
       setStatusMessage({ type: 'success', text: t('diagnostics.copied') });
     } catch {
       try {
         await navigator.clipboard.writeText(text);
+        if (!mountedRef.current) return;
         setStatusMessage({ type: 'success', text: t('diagnostics.copied') });
       } catch (err) {
+        if (!mountedRef.current) return;
         setStatusMessage({ type: 'error', text: t('diagnostics.copyFailed', { error: String(err) }) });
       }
     }
   };
 
   const handleClearLogs = async () => {
+    if (clearingLogs) return;
     setClearingLogs(true);
     setStatusMessage(null);
     try {
@@ -148,13 +152,18 @@ function DiagnosticsDoctorCard({ t }) {
         invoke('clear_crash_log'),
         invoke('clear_runtime_log'),
       ]);
+      if (!mountedRef.current) return;
       setLogContent('');
       await loadHealthReport(false);
+      if (!mountedRef.current) return;
       setStatusMessage({ type: 'success', text: t('diagnostics.logsCleared') });
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatusMessage({ type: 'error', text: t('diagnostics.clearLogsFailed', { error: String(err) }) });
     } finally {
-      setClearingLogs(false);
+      if (mountedRef.current) {
+        setClearingLogs(false);
+      }
     }
   };
 
@@ -213,8 +222,10 @@ function DiagnosticsDoctorCard({ t }) {
           <div className="diagnostics-metric-item">
             <span className="diagnostics-metric-label">{t('diagnostics.memoryUsage')}</span>
             <span className="diagnostics-metric-value">
-              App {formatDiagnosticBytes(report.memory?.app_memory_bytes)} · WebView2{' '}
-              {formatDiagnosticBytes(report.memory?.webview2_memory_bytes_total)}
+              {t('diagnostics.memoryUsageValue', {
+                app: formatDiagnosticBytes(report.memory?.app_memory_bytes),
+                webview: formatDiagnosticBytes(report.memory?.webview2_memory_bytes_total),
+              })}
             </span>
           </div>
         </div>

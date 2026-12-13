@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Bot, Check, Download, Edit2, ExternalLink, FileText, FolderOpen, Mail, MoreHorizontal,
   Palette, RefreshCw, ScanText, Share2, Sparkles, StickyNote,
@@ -9,6 +9,7 @@ function PreviewToolbar({
   language,
   item,
   isEditingContent,
+  isSavingContent = false,
   onCancelEditContent,
   onSaveContent,
   copiedToolbarAction,
@@ -17,7 +18,7 @@ function PreviewToolbar({
   activeTransforms,
   pureColorPreview,
   shouldShowAIButton,
-  generatingAI,
+  isGeneratingAI,
   onGenerateAITags,
   showPreviewToast,
   showAIAssistant,
@@ -40,7 +41,7 @@ function PreviewToolbar({
   onToggleNoteEdit,
   onOpenShareModal,
   shouldShowOCRButton,
-  ocrProcessing,
+  isOcrProcessing,
   onTriggerOCR,
 }) {
   const [isToolbarCompact, setIsToolbarCompact] = useState(false);
@@ -48,7 +49,12 @@ function PreviewToolbar({
   const toolbarRef = useRef(null);
   const expandedToolbarWidthRef = useRef(0);
 
-  // Non-destructive toolbar overflow detection (no DOM cloning / layout thrashing)
+  const hasRawPlainTextBtn = Boolean(item.has_raw_formats && item.content);
+  const hasPureColorBtns = Boolean(pureColorPreview);
+  const hasEmailRelayBtn = Boolean(emailRelayEnabled && emailRelayConfig?.from_address);
+  const activeTransformCount = activeTransforms.length;
+
+  // Non-destructive toolbar overflow detection (re-measures whenever dynamic tool buttons change)
   useEffect(() => {
     const toolbarEl = toolbarRef.current;
     if (!toolbarEl) return undefined;
@@ -96,7 +102,20 @@ function PreviewToolbar({
       if (rafId) cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
     };
-  }, [item.id, isEditingContent]);
+  }, [
+    item.id,
+    isEditingContent,
+    activeTransformCount,
+    hasRawPlainTextBtn,
+    hasPureColorBtns,
+    shouldShowAIButton,
+    shouldShowOpenButton,
+    shouldShowRevealButton,
+    shouldShowSaveImageButton,
+    hasEmailRelayBtn,
+    shouldShowOCRButton,
+    language,
+  ]);
 
   const effectiveShowSecondaryTools = isToolbarCompact && !isEditingContent && showSecondaryTools;
 
@@ -111,6 +130,7 @@ function PreviewToolbar({
           <button
             type="button"
             className="preview-tool-btn"
+            disabled={isSavingContent}
             onClick={(e) => {
               e.stopPropagation();
               onCancelEditContent();
@@ -121,6 +141,7 @@ function PreviewToolbar({
           <button
             type="button"
             className="preview-tool-btn active"
+            disabled={isSavingContent}
             onClick={(e) => {
               e.stopPropagation();
               onSaveContent();
@@ -132,7 +153,7 @@ function PreviewToolbar({
         </>
       ) : (
         <>
-          {item.has_raw_formats && item.content && (
+          {hasRawPlainTextBtn && (
             <button
               type="button"
               className={`preview-tool-btn secondary ${copiedToolbarAction === 'plain-text' ? 'copied' : ''}`}
@@ -152,7 +173,10 @@ function PreviewToolbar({
                 className={`preview-tool-btn secondary ${isCopied ? 'copied' : ''}`}
                 onClick={() => runToolbarCopyAction(
                   rule.id,
-                  () => onCopyPlainText(rule.apply(item.content, { language }), 'preview'),
+                  () => onCopyPlainText(
+                    rule.apply(item.content, { language, code_language: item.code_language }),
+                    'preview',
+                  ),
                 )}
                 title={t(rule.titleKey)}
               >
@@ -209,10 +233,10 @@ function PreviewToolbar({
                   showPreviewToast(t('item.aiTagFailed', { error: msg }), 3000);
                 }
               }}
-              disabled={generatingAI === item.id}
+              disabled={isGeneratingAI}
             >
               <Sparkles size={14} />
-              <span>{generatingAI === item.id ? t('item.generating') : t('item.aiTag')}</span>
+              <span>{isGeneratingAI ? t('item.generating') : t('item.aiTag')}</span>
             </button>
           )}
           <button
@@ -270,7 +294,7 @@ function PreviewToolbar({
               <span>{t('item.saveAs')}</span>
             </button>
           )}
-          {emailRelayEnabled && emailRelayConfig?.from_address && (
+          {hasEmailRelayBtn && (
             <button
               type="button"
               className={`preview-tool-btn secondary email-tool-btn ${isSendingEmail ? 'loading' : ''}`}
@@ -282,7 +306,7 @@ function PreviewToolbar({
               <span>{t('item.sendToEmailBtn')}</span>
             </button>
           )}
-          {item.type_ !== 'image' && item.type_ !== 'file' && !item.code_language && (
+          {item.type_ !== 'image' && item.type_ !== 'file' && (
             <button
               type="button"
               className="preview-tool-btn secondary"
@@ -319,17 +343,17 @@ function PreviewToolbar({
           {shouldShowOCRButton && (
             <button
               type="button"
-              className={`preview-tool-btn secondary ocr-tool-btn ${ocrProcessing === item.id ? 'loading' : ''}`}
+              className={`preview-tool-btn secondary ocr-tool-btn ${isOcrProcessing ? 'loading' : ''}`}
               onClick={onTriggerOCR}
-              disabled={ocrProcessing === item.id}
-              title={ocrProcessing === item.id ? t('item.ocrRecognizing') : t('item.recognizeText')}
+              disabled={isOcrProcessing}
+              title={isOcrProcessing ? t('item.ocrRecognizing') : t('item.recognizeText')}
             >
-              {ocrProcessing === item.id ? (
+              {isOcrProcessing ? (
                 <RefreshCw size={14} className="spin-icon" />
               ) : (
                 <ScanText size={14} />
               )}
-              <span>{ocrProcessing === item.id ? t('item.recognizing') : t('item.ocr')}</span>
+              <span>{isOcrProcessing ? t('item.recognizing') : t('item.ocr')}</span>
             </button>
           )}
         </>
@@ -338,4 +362,4 @@ function PreviewToolbar({
   );
 }
 
-export default PreviewToolbar;
+export default memo(PreviewToolbar);

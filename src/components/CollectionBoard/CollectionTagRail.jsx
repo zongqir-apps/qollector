@@ -15,7 +15,7 @@ function CollectionTagRail({
   selectedCollectionTags,
   selectedCollectionTagSet,
   onClearSelectedTags,
-  allCollectionTags,
+  totalCollectionTagsCount,
   visibleCollectionTags,
   collectionTagCounts,
   onToggleRailTag,
@@ -88,7 +88,7 @@ function CollectionTagRail({
             title={selectedCollectionTags.length > 0 ? t('collection.clearTagFilter') : undefined}
           >
             {t('collection.allTags')}
-            <span className="collection-tag-chip-count">{allCollectionTags.length}</span>
+            <span className="collection-tag-chip-count">{totalCollectionTagsCount}</span>
           </button>
           {visibleCollectionTags.map((tag) => (
             <button
@@ -165,7 +165,9 @@ function CollectionTagRail({
       {shouldShowCollectionMetaRow && (
         <PanelSummaryRow className="collection-tag-rail-meta">
           {isBackendBusy && (
-            <PanelSummaryBadge className="is-busy panel-summary-item--status">{t('search.searching')}</PanelSummaryBadge>
+            <PanelSummaryBadge className="is-busy panel-summary-item--status">
+              {hasCollectionFilterSummary || selectedCollectionTags.length > 0 ? t('search.searching') : t('app.loading')}
+            </PanelSummaryBadge>
           )}
           {hasCollectionFilterSummary && (
             <PanelSummaryText className="collection-filter-summary panel-summary-item--primary">

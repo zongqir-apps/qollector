@@ -61,7 +61,7 @@ fn convert_to_web_friendly_image(bytes: Vec<u8>, ext: &str) -> (Vec<u8>, String,
         "png" => (bytes, "png".to_string(), "image/png".to_string()),
         _ => {
             // 将 WebP, BMP, TIFF 等格式转为通用 PNG，确保各大邮件客户端（尤其是 Outlook、各类移动端/网页端）原生内嵌完整渲染
-            if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+            if let Ok(dyn_img) = crate::core::thumbnail::decode_image_bounded_default(&bytes) {
                 let mut png_bytes = Vec::new();
                 let mut cursor = std::io::Cursor::new(&mut png_bytes);
                 if dyn_img.write_to(&mut cursor, image::ImageFormat::Png).is_ok() {

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PinyinMatch from 'pinyin-match';
-import { getTags, getSourceApp, buildSourceTag, buildTypeTag } from '../../../utils/tagHelpers';
+import { getTags, getSourceApp, buildSourceTag, buildTypeTag, hasReservedTagPrefix } from '../../../utils/tagHelpers';
 import { buildSearchRequest } from '../../../utils/searchRequestBuilder';
-import { getUserTags, searchItems } from '../../../services/clipboardService';
+import { searchItems } from '../../../services/clipboardService';
+import useBackendUserTags from '../../../hooks/useBackendUserTags';
 import {
   isPinyinEligibleTerm,
   PINYIN_SCAN_CHAR_LIMIT,
@@ -66,15 +67,6 @@ const itemMatchesFilterSnapshot = (item, snapshot, t) => {
     if (!selectedTags.some((tag) => allItemTags.includes(tag))) return false;
   }
 
-  const selectedDateRange = snapshot?.selectedDateRange;
-  if (selectedDateRange) {
-    const createdAt = Number(item.created_at || 0);
-    const start = selectedDateRange.start != null ? Number(selectedDateRange.start) : null;
-    const end = selectedDateRange.end != null ? Number(selectedDateRange.end) : null;
-    if (start != null && createdAt < start) return false;
-    if (end != null && createdAt > end) return false;
-  }
-
   return true;
 };
 
@@ -110,8 +102,6 @@ export default function useHistoryBackendSearch({
     request: null,
     limit: HISTORY_SEARCH_PAGE_SIZE,
   }));
-  const [backendUserTags, setBackendUserTags] = useState([]);
-  const [debouncedTagSearchQuery, setDebouncedTagSearchQuery] = useState('');
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -171,10 +161,14 @@ export default function useHistoryBackendSearch({
   ]);
 
   const isSearching = Boolean(isBackendQueryActive && backendSearchState.queryKey !== activeSearchQueryKey);
-  const backendSearchResults = isBackendQueryActive && backendSearchState.request === backendSearchRequest
-    ? backendSearchState.items
+  const isCurrentRequestSettled = backendSearchState.request === backendSearchRequest;
+  // Keep previous results mounted while a new query/filter is in flight so Virtuoso never unmounts/flashes.
+  const backendSearchResults = isBackendQueryActive
+    ? (isCurrentRequestSettled
+      ? backendSearchState.items
+      : (Array.isArray(backendSearchState.items) ? backendSearchState.items : null))
     : null;
-  const backendSearchError = isBackendQueryActive && backendSearchState.request === backendSearchRequest
+  const backendSearchError = isBackendQueryActive && isCurrentRequestSettled
     ? backendSearchState.error
     : '';
 
@@ -224,68 +218,63 @@ export default function useHistoryBackendSearch({
     };
   }, [isBackendQueryActive, activeSearchQueryKey, backendSearchRequest, effectiveSearchLimit, t]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedTagSearchQuery(tagSearchQuery.trim());
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [tagSearchQuery]);
+  const shouldLoadFilterTags = !showFavoritesOnly && showTagFilter;
+  const rawFilterBackendTags = useBackendUserTags({
+    enabled: shouldLoadFilterTags,
+    query: tagSearchQuery.trim(),
+    refreshKey: itemsRevision,
+    limit: 120,
+    debounceMs: 180,
+  });
+  const rawQuickPopoverTags = useBackendUserTags({
+    enabled: Boolean(hasQuickTagPopover),
+    query: '',
+    refreshKey: itemsRevision,
+    limit: 120,
+    debounceMs: 80,
+  });
 
-  const shouldComputeTagCatalog = (!showFavoritesOnly && showTagFilter) || Boolean(hasQuickTagPopover);
-
-  useEffect(() => {
-    if (!shouldComputeTagCatalog) {
-      return undefined;
-    }
-
-    let cancelled = false;
-    getUserTags(debouncedTagSearchQuery, 120)
-      .then((tags) => {
-        if (cancelled) return;
-        if (!Array.isArray(tags)) {
-          setBackendUserTags([]);
-          return;
-        }
-        setBackendUserTags(tags.filter((tag) => typeof tag === 'string' && tag.trim() && !tag.startsWith('AI:')));
-      })
-      .catch((error) => {
-        console.error('[History] load user tags failed:', error);
-        if (!cancelled) setBackendUserTags([]);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [debouncedTagSearchQuery, shouldComputeTagCatalog, itemsRevision]);
-
-  const pureUserTags = useMemo(() => {
-    if (!shouldComputeTagCatalog) return [];
+  const localFallbackUserTags = useMemo(() => {
+    if (!shouldLoadFilterTags && !hasQuickTagPopover) return [];
     const fallbackUserTags = new Set();
     items.forEach((item) => {
-      const tags = getTags(item.tags);
-      tags.forEach((tag) => {
-        if (!tag.startsWith('AI:')) fallbackUserTags.add(tag);
+      getTags(item.tags).forEach((tag) => {
+        if (!hasReservedTagPrefix(tag)) fallbackUserTags.add(tag);
       });
     });
+    return Array.from(fallbackUserTags).sort();
+  }, [hasQuickTagPopover, items, shouldLoadFilterTags]);
 
-    const localFallbackList = Array.from(fallbackUserTags).sort();
-    const seenBackendTags = new Set();
-    const normalizedBackendTags = [];
-    backendUserTags.forEach((tag) => {
+  const normalizeTagList = useCallback((rawList) => {
+    const seen = new Set();
+    const out = [];
+    (rawList || []).forEach((tag) => {
       if (typeof tag !== 'string') return;
       const normalized = tag.trim();
-      if (!normalized || seenBackendTags.has(normalized)) return;
-      seenBackendTags.add(normalized);
-      normalizedBackendTags.push(normalized);
+      if (!normalized || hasReservedTagPrefix(normalized) || seen.has(normalized)) return;
+      seen.add(normalized);
+      out.push(normalized);
     });
+    return out;
+  }, []);
 
-    return normalizedBackendTags.length > 0
-      ? normalizedBackendTags
-      : (!debouncedTagSearchQuery ? localFallbackList : []);
-  }, [shouldComputeTagCatalog, items, backendUserTags, debouncedTagSearchQuery]);
+  const filterUserTags = useMemo(() => {
+    if (!shouldLoadFilterTags) return [];
+    const normalized = normalizeTagList(rawFilterBackendTags);
+    return normalized.length > 0
+      ? normalized
+      : (!tagSearchQuery.trim() ? localFallbackUserTags : []);
+  }, [localFallbackUserTags, normalizeTagList, rawFilterBackendTags, shouldLoadFilterTags, tagSearchQuery]);
+
+  // Decoupled unfiltered user tag catalog for QuickTagPopover so SearchBar's tagSearchQuery never filters popover suggestions.
+  const pureUserTags = useMemo(() => {
+    if (!hasQuickTagPopover) return [];
+    const normalized = normalizeTagList(rawQuickPopoverTags);
+    return normalized.length > 0 ? normalized : localFallbackUserTags;
+  }, [hasQuickTagPopover, localFallbackUserTags, normalizeTagList, rawQuickPopoverTags]);
 
   const allTags = useMemo(() => {
-    if (!shouldComputeTagCatalog) return [];
+    if (!shouldLoadFilterTags) return [];
     const sourceTags = new Set();
     const typeTags = new Set();
 
@@ -299,10 +288,10 @@ export default function useHistoryBackendSearch({
 
     return [
       ...Array.from(typeTags).sort(),
-      ...pureUserTags,
+      ...filterUserTags,
       ...Array.from(sourceTags).sort(),
     ];
-  }, [shouldComputeTagCatalog, items, pureUserTags, t]);
+  }, [shouldLoadFilterTags, items, filterUserTags, t]);
 
   const filteredTagsList = useMemo(() => {
     if (!tagSearchQuery.trim()) return allTags;

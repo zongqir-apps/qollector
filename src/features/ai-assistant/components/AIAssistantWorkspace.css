@@ -189,19 +189,35 @@
 .ai-workspace-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   height: 27px;
-  padding: 0 11px;
+  padding: 0 8px 0 11px;
   border-radius: 9999px;
   border: 1px solid var(--surface-border-soft);
   background: color-mix(in srgb, var(--surface-muted) 85%, var(--surface-elevated));
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
   user-select: none;
   flex-shrink: 0;
   transition: all var(--motion-fast) var(--ease-standard);
+}
+
+.ai-workspace-chip-run-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 3px 0 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ai-workspace-chip-run-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .ai-workspace-chip:hover {
@@ -274,7 +290,8 @@
   transition: all var(--motion-fast) var(--ease-standard);
 }
 
-.ai-workspace-chip:hover .ai-workspace-chip-edit-btn {
+.ai-workspace-chip:hover .ai-workspace-chip-edit-btn,
+.ai-workspace-chip:focus-within .ai-workspace-chip-edit-btn {
   width: 16px;
   max-width: 16px;
   opacity: 0.75;
@@ -655,16 +672,16 @@
   border-color: var(--state-success-fg);
 }
 
-/* 编辑 / 新增弹层（防误触，防穿透） */
+/* 编辑 / 新增弹层（Portal 挂载至 body，防误触防穿透） */
 .ai-workspace-modal-overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: var(--shadow-overlay);
   backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 200;
+  z-index: var(--z-modal);
   padding: 16px;
   animation: aiWorkspaceFadeIn var(--motion-fast) var(--ease-standard);
 }
@@ -893,5 +910,16 @@
     max-height: 100%;
     overflow-y: auto;
     border-radius: var(--radius-md);
+  }
+
+  .ai-workspace-modal-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .ai-workspace-modal-footer-right {
+    width: 100%;
+    justify-content: flex-end;
   }
 }

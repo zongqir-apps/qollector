@@ -14,13 +14,26 @@ const CORS_HEADERS = {
 };
 
 const VALID_SHARE_TYPES = new Set(['text', 'image', 'file']);
-const HTML_SECURITY_HEADERS = {
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate',
+  'Pragma': 'no-cache',
+};
+const BASE_HTML_SECURITY_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy':
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
+const HTML_SECURITY_HEADERS = {
+  ...BASE_HTML_SECURITY_HEADERS,
+  ...NO_STORE_HEADERS,
+};
+const DOCS_HTML_HEADERS = {
+  ...BASE_HTML_SECURITY_HEADERS,
+  'Cache-Control': 'public, max-age=300',
+};
+const BASE64_LIKE_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 // 10 minutes retention in seconds
 const DEFAULT_TTL_SECONDS = 600;
@@ -54,7 +67,7 @@ export default {
     if ((request.method === 'GET' || request.method === 'HEAD') && (path === '/docs' || path === '/docs/' || path === '/guide')) {
       return new Response(request.method === 'HEAD' ? null : renderDocsHtml(), {
         status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        headers: DOCS_HTML_HEADERS,
       });
     }
 
@@ -70,14 +83,85 @@ export default {
   },
 };
 
+async function readBodyTextWithLimit(request, maxBytes) {
+  if (!request.body) {
+    const fallbackText = await request.text();
+    if (new TextEncoder().encode(fallbackText).byteLength > maxBytes) {
+      return { tooLarge: true, text: '' };
+    }
+    return { tooLarge: false, text: fallbackText };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          return { tooLarge: true, text: '' };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (_) {}
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { tooLarge: false, text: new TextDecoder().decode(merged) };
+}
+
+function decodeBase64ByteLength(raw) {
+  const cleaned = raw.trim();
+  if (!cleaned || !BASE64_LIKE_RE.test(cleaned)) return -1;
+  const standard = cleaned.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (standard.length % 4)) % 4;
+  try {
+    return atob(standard + '='.repeat(padLen)).length;
+  } catch (_) {
+    return -1;
+  }
+}
+
+function sanitizeShareFilename(raw) {
+  if (typeof raw !== 'string') return null;
+  const stripped = raw
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
+    .split(/[/\\]/)
+    .pop()
+    ?.trim();
+  if (!stripped || stripped === '.' || stripped === '..') return null;
+  return stripped.slice(0, 255);
+}
+
 async function handleShareUpload(request, env) {
   try {
     const clientHeader = request.headers.get('X-Qollect-Client');
     if (clientHeader !== 'qollect-desktop') {
       return new Response(JSON.stringify({ error: 'Forbidden: unauthorized client request' }), {
         status: 403,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
+    }
+
+    // Optional Cloudflare Rate Limiting binding (configure SHARE_RATE_LIMITER in wrangler.toml)
+    if (env.SHARE_RATE_LIMITER && typeof env.SHARE_RATE_LIMITER.limit === 'function') {
+      const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+      const outcome = await env.SHARE_RATE_LIMITER.limit({ key: `share:${clientIp}` });
+      if (outcome && outcome.success === false) {
+        return new Response(JSON.stringify({ error: 'Rate limit exceeded' }), {
+          status: 429,
+          headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
     }
 
     // Optional deployment-level Bearer token (configure SHARE_UPLOAD_TOKEN via `wrangler secret put`)
@@ -88,25 +172,24 @@ async function handleShareUpload(request, env) {
       if (!provided || !(await timingSafeEqualString(provided, requiredToken))) {
         return new Response(JSON.stringify({ error: 'Unauthorized: invalid share token' }), {
           status: 401,
-          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
         });
       }
     }
 
     const contentLength = parseInt(request.headers.get('Content-Length') || '0', 10);
-    if (contentLength > MAX_PAYLOAD_BYTES) {
+    if (Number.isFinite(contentLength) && contentLength > MAX_PAYLOAD_BYTES) {
       return new Response(JSON.stringify({ error: 'Payload exceeds 2MB limit' }), {
         status: 413,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
     }
 
-    const bodyText = await request.text();
-    const bodyByteLength = new TextEncoder().encode(bodyText).byteLength;
-    if (bodyByteLength > MAX_PAYLOAD_BYTES) {
+    const { tooLarge, text: bodyText } = await readBodyTextWithLimit(request, MAX_PAYLOAD_BYTES);
+    if (tooLarge) {
       return new Response(JSON.stringify({ error: 'Payload exceeds 2MB limit' }), {
         status: 413,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
     }
 
@@ -116,7 +199,7 @@ async function handleShareUpload(request, env) {
     } catch (_) {
       return new Response(JSON.stringify({ error: 'Malformed JSON payload' }), {
         status: 400,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
     }
 
@@ -129,31 +212,44 @@ async function handleShareUpload(request, env) {
     ) {
       return new Response(JSON.stringify({ error: 'Invalid payload: ciphertext and iv must be non-empty strings' }), {
         status: 400,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+
+    const ciphertext = body.ciphertext.trim();
+    const iv = body.iv.trim();
+    if (!BASE64_LIKE_RE.test(ciphertext) || decodeBase64ByteLength(iv) !== 12) {
+      return new Response(JSON.stringify({ error: 'Invalid payload: malformed base64 ciphertext or 12-byte iv' }), {
+        status: 400,
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
     }
 
     const shareType = typeof body.type === 'string' && VALID_SHARE_TYPES.has(body.type) ? body.type : 'text';
-    const safeFilename = typeof body.filename === 'string' && body.filename.trim()
-      ? body.filename.trim().slice(0, 255)
-      : null;
-
-    // Generate collision-resistant 8-char nanoid
-    const id = generateId(8);
-    const payload = JSON.stringify({
-      ciphertext: body.ciphertext,
-      iv: body.iv,
-      type: shareType,
-      filename: safeFilename,
-      created_at: Date.now(),
-    });
+    const safeFilename = sanitizeShareFilename(body.filename);
 
     if (!env.SHARE_KV) {
       return new Response(JSON.stringify({ error: 'Worker KV binding SHARE_KV is not configured' }), {
         status: 500,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
     }
+
+    // Generate unbiased collision-resistant 12-char id with existence check
+    let id = generateId(12);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const existing = await env.SHARE_KV.get(id);
+      if (!existing) break;
+      id = generateId(12);
+    }
+
+    const payload = JSON.stringify({
+      ciphertext,
+      iv,
+      type: shareType,
+      filename: safeFilename,
+      created_at: Date.now(),
+    });
 
     await env.SHARE_KV.put(id, payload, { expirationTtl: DEFAULT_TTL_SECONDS });
 
@@ -166,13 +262,14 @@ async function handleShareUpload(request, env) {
       }),
       {
         status: 200,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       }
     );
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message || 'Internal Server Error' }), {
+    console.error('Share upload failed:', err);
+    return new Response(JSON.stringify({ error: 'Internal Server Error' }), {
       status: 500,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
     });
   }
 }
@@ -202,7 +299,7 @@ async function handleShareView(id, env, wantsJson, isHead = false) {
     if (wantsJson) {
       return new Response(isHead ? null : JSON.stringify({ error: 'Expired or not found' }), {
         status: 404,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
       });
     }
     return new Response(isHead ? null : renderExpiredHtml(), {
@@ -214,7 +311,7 @@ async function handleShareView(id, env, wantsJson, isHead = false) {
   if (wantsJson) {
     return new Response(isHead ? null : raw, {
       status: 200,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      headers: { ...CORS_HEADERS, ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
     });
   }
 
@@ -233,15 +330,29 @@ async function handleShareView(id, env, wantsJson, isHead = false) {
   });
 }
 
-function generateId(length = 8) {
+function generateId(length = 12) {
   const chars = '23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ';
-  const array = new Uint8Array(length);
-  crypto.getRandomValues(array);
+  const maxValid = Math.floor(256 / chars.length) * chars.length; // 216 -> unbiased rejection sampling
   let id = '';
-  for (let i = 0; i < length; i++) {
-    id += chars[array[i] % chars.length];
+  const buf = new Uint8Array(length * 2);
+  while (id.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && id.length < length; i++) {
+      if (buf[i] < maxValid) {
+        id += chars[buf[i] % chars.length];
+      }
+    }
   }
   return id;
+}
+
+function escapeJsonForScript(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 function renderExpiredHtml() {
@@ -249,7 +360,7 @@ function renderExpiredHtml() {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>分享已失效 · Qollect</title>
   <style>
     :root {
@@ -308,12 +419,12 @@ function renderExpiredHtml() {
 }
 
 function renderDecryptionHtml(id, data) {
-  const safeData = JSON.stringify(data).replace(/</g, '\\u003c');
+  const safeData = escapeJsonForScript(data);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Qollect 极速分享</title>
   <style>
     :root {
@@ -509,18 +620,43 @@ function renderDecryptionHtml(id, data) {
   <script>
     const payload = ${safeData};
     let decryptedText = '';
+    let activeObjectUrl = null;
+    const isWeChat = /MicroMessenger/i.test(navigator.userAgent || '');
+
+    window.addEventListener('pagehide', () => {
+      if (activeObjectUrl) {
+        try { URL.revokeObjectURL(activeObjectUrl); } catch (_) {}
+        activeObjectUrl = null;
+      }
+    });
 
     function base64ToBytes(base64) {
-      const bin = atob(base64.replace(/-/g, '+').replace(/_/g, '/'));
+      const normalized = String(base64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+      const padLen = (4 - (normalized.length % 4)) % 4;
+      const bin = atob(normalized + '='.repeat(padLen));
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return bytes;
     }
 
+    function triggerDownload(url, filename) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+
     async function decrypt() {
-      const hash = window.location.hash.slice(1);
+      const hash = window.location.hash.slice(1).trim();
       if (!hash) {
         showError('链接缺少解密密钥（Hash Key），无法在本地还原内容。');
+        return;
+      }
+      if (!window.crypto || !window.crypto.subtle) {
+        showError('当前页面非安全上下文（需通过 HTTPS 访问），浏览器禁止调用本地加密接口。');
         return;
       }
 
@@ -554,18 +690,20 @@ function renderDecryptionHtml(id, data) {
             : 'image/png';
           const blob = new Blob([decryptedBuffer], { type: mime });
           const url = URL.createObjectURL(blob);
+          activeObjectUrl = url;
           const img = document.getElementById('imageContent');
           img.src = url;
           img.style.display = 'block';
 
           const copyBtn = document.getElementById('copyBtn');
           copyBtn.style.display = 'flex';
-          document.getElementById('btnLabel').innerText = '下载图片';
+          document.getElementById('btnLabel').textContent = isWeChat ? '长按上方图片保存（或点此下载）' : '下载图片';
           copyBtn.onclick = () => {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            a.click();
+            if (isWeChat) {
+              alert('微信内置浏览器会拦截直接下载，请长按上方图片保存，或点击右上角“在浏览器中打开”。');
+              return;
+            }
+            triggerDownload(url, filename);
           };
         } else if (payload.type === 'file') {
           const filename = payload.filename || 'shared-file.bin';
@@ -577,22 +715,24 @@ function renderDecryptionHtml(id, data) {
               : byteSize + ' B';
           const blob = new Blob([decryptedBuffer], { type: 'application/octet-stream' });
           const url = URL.createObjectURL(blob);
+          activeObjectUrl = url;
           const textEl = document.getElementById('textContent');
-          textEl.innerText = '文件：' + filename + '\\n大小：' + sizeLabel;
+          textEl.textContent = '文件：' + filename + '\\n大小：' + sizeLabel + (isWeChat ? '\\n提示：微信内请点击右上角“在浏览器中打开”以下载文件。' : '');
 
           const copyBtn = document.getElementById('copyBtn');
           copyBtn.style.display = 'flex';
-          document.getElementById('btnLabel').innerText = '下载文件 (' + sizeLabel + ')';
+          document.getElementById('btnLabel').textContent = '下载文件 (' + sizeLabel + ')';
           copyBtn.onclick = () => {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            a.click();
+            if (isWeChat) {
+              alert('微信内置浏览器不支持直接下载加密文件，请点击右上角菜单选择“在默认浏览器中打开”。');
+              return;
+            }
+            triggerDownload(url, filename);
           };
         } else {
           decryptedText = new TextDecoder().decode(decryptedBuffer);
           const textEl = document.getElementById('textContent');
-          textEl.innerText = decryptedText;
+          textEl.textContent = decryptedText;
 
           const copyBtn = document.getElementById('copyBtn');
           copyBtn.style.display = 'flex';
@@ -604,38 +744,53 @@ function renderDecryptionHtml(id, data) {
       }
     }
 
+    function copyViaTextareaFallback(text) {
+      const textarea = document.getElementById('hiddenArea');
+      const prevReadOnly = textarea.readOnly;
+      textarea.readOnly = false;
+      textarea.value = text;
+      textarea.focus();
+      textarea.select();
+      try {
+        textarea.setSelectionRange(0, textarea.value.length);
+      } catch (_) {}
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (_) {}
+      textarea.value = '';
+      textarea.readOnly = prevReadOnly;
+      textarea.blur();
+      return ok;
+    }
+
     async function handleCopy() {
       const copyBtn = document.getElementById('copyBtn');
       const btnLabel = document.getElementById('btnLabel');
       const btnIcon = document.getElementById('btnIcon');
 
       let copied = false;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
+      if (isWeChat || !navigator.clipboard || !navigator.clipboard.writeText) {
+        copied = copyViaTextareaFallback(decryptedText);
+      }
+      if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
         try {
           await navigator.clipboard.writeText(decryptedText);
           copied = true;
         } catch (_) {}
       }
-
       if (!copied) {
-        // Fallback for WeChat / iOS Webview
-        const textarea = document.getElementById('hiddenArea');
-        textarea.value = decryptedText;
-        textarea.select();
-        textarea.setSelectionRange(0, textarea.value.length);
-        try {
-          copied = document.execCommand('copy');
-        } catch (_) {}
+        copied = copyViaTextareaFallback(decryptedText);
       }
 
       if (copied) {
         copyBtn.classList.add('success');
-        btnIcon.innerText = '✓';
-        btnLabel.innerText = '已复制到剪贴板！';
+        btnIcon.textContent = '✓';
+        btnLabel.textContent = '已复制到剪贴板！';
         setTimeout(() => {
           copyBtn.classList.remove('success');
-          btnIcon.innerText = '📋';
-          btnLabel.innerText = '一键复制全文';
+          btnIcon.textContent = '📋';
+          btnLabel.textContent = '一键复制全文';
         }, 2200);
       } else {
         alert('自动复制受限，请在上方框内长按选中文本复制。');
@@ -645,7 +800,7 @@ function renderDecryptionHtml(id, data) {
     function showError(msg) {
       document.getElementById('loadingView').style.display = 'none';
       const errEl = document.getElementById('errorView');
-      errEl.innerText = msg;
+      errEl.textContent = msg;
       errEl.style.display = 'block';
     }
 
@@ -660,7 +815,7 @@ function renderDocsHtml() {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Qollect 端到端加密分享中继 · 自建部署指引</title>
   <style>
     :root {
@@ -882,7 +1037,7 @@ function renderDocsHtml() {
     </div>
 
     <div class="footer">
-      Powered by Cloudflare Workers · <a href="https://github.com/zongqir/qollector" target="_blank" rel="noopener">Qollect 开源项目</a>
+      Powered by Cloudflare Workers · <a href="https://github.com/zongqir-apps/qollector" target="_blank" rel="noopener">Qollect 开源项目</a>
     </div>
   </div>
 </body>

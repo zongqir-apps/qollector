@@ -112,6 +112,7 @@ export default function useHistoryQuickAdd({
 
       await loadItems();
       setSearchQuery('');
+      useAppStore.getState().setDebouncedSearchQuery('');
       setFocusedIndex(-1);
 
       showQuickAddFeedback({

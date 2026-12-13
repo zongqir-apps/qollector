@@ -20,33 +20,6 @@ impl OcrState {
 }
 
 #[tauri::command]
-pub async fn init_ocr_service(
-    config: OcrConfig,
-    state: State<'_, OcrState>,
-    manager: State<'_, Arc<ClipboardManager>>,
-) -> Result<String, String> {
-    let service = OcrService::new(config.clone())
-        .map_err(|e| format!("Failed to initialize OCR service: {}", e))?;
-
-    let provider_name = service.provider_name().to_string();
-
-    // Persist to SQLite BEFORE updating in-memory state so DB write errors never cause divergence.
-    state
-        .config_repo
-        .save_ocr_config(&config)
-        .await
-        .map_err(|e| format!("保存配置失败: {}", e))?;
-
-    *state.service.lock() = Some(service.clone());
-    manager.update_ocr_service(Some(service));
-
-    Ok(format!(
-        "OCR service initialized with provider: {}",
-        provider_name
-    ))
-}
-
-#[tauri::command]
 pub async fn get_ocr_config(state: State<'_, OcrState>) -> Result<OcrConfig, String> {
     println!("获取 OCR 配置");
     let in_memory_config = {
@@ -133,35 +106,6 @@ fn validate_managed_ocr_image_path(
 }
 
 #[tauri::command]
-pub async fn recognize_image(
-    image_path: String,
-    state: State<'_, OcrState>,
-    manager: State<'_, Arc<ClipboardManager>>,
-) -> Result<String, String> {
-    let image_dir = manager.image_dir().to_path_buf();
-    let safe_path = tokio::task::spawn_blocking(move || {
-        validate_managed_ocr_image_path(&image_path, &image_dir)
-    })
-    .await
-    .map_err(|e| format!("OCR path validation failed: {}", e))??;
-
-    let service_opt = {
-        let service_guard = state.service.lock();
-        service_guard.clone()
-    };
-
-    if let Some(service) = service_opt {
-        let result = service
-            .recognize(&safe_path)
-            .await
-            .map_err(|e| format!("OCR recognition failed: {}", e))?;
-        Ok(result.text)
-    } else {
-        Err("OCR service not initialized".to_string())
-    }
-}
-
-#[tauri::command]
 pub async fn recognize_and_update(
     item_id: String,
     image_path: String,
@@ -205,34 +149,4 @@ pub async fn test_ocr_config(config: OcrConfig) -> Result<bool, String> {
     let service = OcrService::new(config).map_err(|e| e.to_string())?;
     service.test_connection().await.map_err(|e| e.to_string())?;
     Ok(true)
-}
-
-#[tauri::command]
-pub async fn check_ocr_available(state: State<'_, OcrState>) -> Result<bool, String> {
-    println!("检查 OCR 服务可用性");
-
-    let service_opt = {
-        let service_guard = state.service.lock();
-        service_guard.clone()
-    };
-
-    if let Some(service) = service_opt {
-        let available = service.is_available().await;
-        println!("OCR 服务可用性: {}", available);
-        println!("提供商: {}", service.provider_name());
-        Ok(available)
-    } else {
-        println!("OCR 服务未初始化");
-        Ok(false)
-    }
-}
-
-#[tauri::command]
-pub async fn get_ocr_providers() -> Result<Vec<String>, String> {
-    Ok(vec![
-        "Native OCR".to_string(),
-        "本地 Tesseract".to_string(),
-        "硅基流动 OCR".to_string(),
-        "DeepSeek OCR".to_string(),
-    ])
 }

@@ -70,9 +70,9 @@
 
 /* Copy button - copied state */
 .preview-action-btn.copy-btn.copied {
-  background: var(--color-success);
-  color: white;
-  border-color: var(--color-success);
+  background: var(--toast-success-bg);
+  color: var(--toast-success-fg);
+  border-color: var(--toast-success-bg);
 }
 
 /* Favorite button - active state */
@@ -94,7 +94,7 @@
 
 .preview-action-btn.delete-btn.confirm {
   background: var(--color-danger);
-  color: white;
+  color: var(--text-on-accent);
   border-color: var(--color-danger);
   animation: deleteConfirmPulse var(--motion-flash) var(--ease-standard);
 }
@@ -1343,10 +1343,37 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  cursor: pointer;
   user-select: none;
   background: var(--bg-card);
   transition: background var(--motion-fast) var(--ease-standard);
+}
+
+.preview-chunk-toggle-trigger {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+}
+
+.preview-chunk-toggle-btn {
+  border: none;
+  background: transparent;
+  padding: 2px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.preview-chunk-toggle-btn:hover {
+  color: var(--text-primary);
 }
 
 .preview-chunk-toggle-header:hover {
@@ -1512,7 +1539,7 @@
 
 .preview-chunk-btn.primary {
   background: var(--accent-color);
-  color: white;
+  color: var(--text-on-accent);
   border-color: var(--accent-color);
 }
 
@@ -1531,9 +1558,9 @@
 }
 
 .preview-chunk-btn.copied {
-  background: var(--color-success);
-  color: white;
-  border-color: var(--color-success);
+  background: var(--toast-success-bg);
+  color: var(--toast-success-fg);
+  border-color: var(--toast-success-bg);
 }
 
 .preview-chunk-snippet {

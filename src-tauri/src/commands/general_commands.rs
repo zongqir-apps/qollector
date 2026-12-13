@@ -698,19 +698,6 @@ pub async fn get_health_report(
 }
 
 #[tauri::command]
-pub async fn get_runtime_diagnostics() -> Result<RuntimeDiagnosticsSnapshot, String> {
-    tokio::task::spawn_blocking(collect_runtime_diagnostics_snapshot)
-        .await
-        .map_err(|e| format!("Failed to collect runtime diagnostics: {}", e))
-}
-
-#[tauri::command]
-pub fn open_devtools(_window: tauri::WebviewWindow) {
-    #[cfg(all(debug_assertions, feature = "devtools"))]
-    _window.open_devtools();
-}
-
-#[tauri::command]
 pub fn toggle_devtools(_window: tauri::WebviewWindow) {
     #[cfg(all(debug_assertions, feature = "devtools"))]
     if _window.is_devtools_open() {

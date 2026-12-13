@@ -112,6 +112,8 @@ export default function useHistoryContextMenu({
 
     const handlePointerDown = (event) => {
       if (contextMenuRef.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
       closeContextMenu();
     };
 

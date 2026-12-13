@@ -8,10 +8,12 @@ import McpConfigSection from './integrations/McpConfigSection';
 function IntegrationsCoreSection({
   t,
   generalConfig,
+  generalConfigLoaded = true,
   patchGeneralConfig,
   aiConfig,
   ocrConfig,
   mcpConfig,
+  mcpError,
   collectorConfig,
   setCollectorConfig,
   collectorTesting,
@@ -46,7 +48,6 @@ function IntegrationsCoreSection({
   setCustomName,
   customUrl,
   setCustomUrl,
-  setAiConfig,
   currentAiApiKey,
   setCurrentAiApiKey,
   currentAiModel,
@@ -64,8 +65,6 @@ function IntegrationsCoreSection({
   aiTestResult,
   currentOcrApiKey,
   setCurrentOcrApiKey,
-  currentOcrApiSecret,
-  setCurrentOcrApiSecret,
   currentOcrModel,
   setCurrentOcrModel,
   showOcrApiKey,
@@ -85,9 +84,11 @@ function IntegrationsCoreSection({
         <FeatureModulesSection
           t={t}
           generalConfig={generalConfig}
+          generalConfigLoaded={generalConfigLoaded}
           patchGeneralConfig={patchGeneralConfig}
           aiConfig={aiConfig}
           mcpConfig={mcpConfig}
+          mcpError={mcpError}
           onToggleAiEnabled={onToggleAiEnabled}
           onToggleMcpEnabled={onToggleMcpEnabled}
         />
@@ -124,7 +125,6 @@ function IntegrationsCoreSection({
         <AiConfigSection
           t={t}
           aiConfig={aiConfig}
-          setAiConfig={setAiConfig}
           collapsed={collapsedSections.ai}
           onToggleSection={() => toggleSection('ai')}
           getAiProviderValue={getAiProviderValue}
@@ -162,8 +162,6 @@ function IntegrationsCoreSection({
         onToggleSection={() => toggleSection('ocr')}
         currentOcrApiKey={currentOcrApiKey}
         setCurrentOcrApiKey={setCurrentOcrApiKey}
-        currentOcrApiSecret={currentOcrApiSecret}
-        setCurrentOcrApiSecret={setCurrentOcrApiSecret}
         currentOcrModel={currentOcrModel}
         setCurrentOcrModel={setCurrentOcrModel}
         showOcrApiKey={showOcrApiKey}
@@ -178,6 +176,7 @@ function IntegrationsCoreSection({
         mcpConfig={mcpConfig}
         setMcpConfig={setMcpConfig}
         actualMcpPort={actualMcpPort}
+        mcpError={mcpError}
         collapsed={collapsedSections.mcp}
         onToggleSection={() => toggleSection('mcp')}
         getWheelNextNumber={getWheelNextNumber}

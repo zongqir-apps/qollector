@@ -49,7 +49,12 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
     e?.stopPropagation();
     if (onCopyChunk) {
       const ok = await onCopyChunk(chunk.content);
-      if (ok === false) return;
+      if (ok === false) {
+        if (mountedRef.current && showToast) {
+          showToast(t('item.copyFailed'));
+        }
+        return;
+      }
     }
     if (!mountedRef.current) return;
     setCopiedIndex(chunk.index);
@@ -88,7 +93,12 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
         const frame = `---QOLLECT-CHUNK:v1:${sessionId}:${chunk.index}:${total}---\n${chunk.content}\n---QOLLECT-CHUNK-END---`;
         if (onCopyChunk) {
           const ok = await onCopyChunk(frame);
-          if (ok === false) return;
+          if (ok === false) {
+            if (mountedRef.current && dispatchTokenRef.current === myToken && showToast) {
+              showToast(t('item.copyFailed'));
+            }
+            return;
+          }
         }
         if (!mountedRef.current || dispatchTokenRef.current !== myToken) return;
         if (i < total - 1) {
@@ -101,6 +111,9 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
       }
     } catch (error) {
       console.error('[TextChunkSplitter] sequential dispatch failed:', error);
+      if (mountedRef.current && dispatchTokenRef.current === myToken && showToast) {
+        showToast(t('item.copyFailed'));
+      }
     } finally {
       if (mountedRef.current && dispatchTokenRef.current === myToken) {
         setIsDispatching(false);
@@ -111,23 +124,25 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
 
   return (
     <div className="preview-chunk-splitter-card">
-      <div 
-        className="preview-chunk-toggle-header"
-        onClick={() => setIsExpanded((prev) => !prev)}
-        role="button"
-        tabIndex={0}
-        title={t('item.chunkToggleTitle')}
-      >
-        <div className="preview-chunk-title-group">
-          <Layers size={14} className="preview-chunk-icon" />
-          <span className="preview-chunk-title-text">
-            {t('item.chunkSplitBanner', { count: chunks.length, totalChars: text.length })}
+      <div className="preview-chunk-toggle-header">
+        <button
+          type="button"
+          className="preview-chunk-toggle-trigger"
+          onClick={() => setIsExpanded((prev) => !prev)}
+          aria-expanded={isExpanded}
+          title={t('item.chunkToggleTitle')}
+        >
+          <span className="preview-chunk-title-group">
+            <Layers size={14} className="preview-chunk-icon" />
+            <span className="preview-chunk-title-text">
+              {t('item.chunkSplitBanner', { count: chunks.length, totalChars: text.length })}
+            </span>
+            <span className="preview-chunk-safe-tag">
+              <ShieldCheck size={11} />
+              <span>&le;4096</span>
+            </span>
           </span>
-          <span className="preview-chunk-safe-tag">
-            <ShieldCheck size={11} />
-            <span>&le;4096</span>
-          </span>
-        </div>
+        </button>
         <div className="preview-chunk-action-group">
           <button
             type="button"
@@ -148,9 +163,16 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
               </>
             )}
           </button>
-          <span className="preview-chunk-toggle-btn">
+          <button
+            type="button"
+            className="preview-chunk-toggle-btn"
+            onClick={() => setIsExpanded((prev) => !prev)}
+            aria-expanded={isExpanded}
+            aria-label={t('item.chunkToggleTitle')}
+            title={t('item.chunkToggleTitle')}
+          >
             {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          </span>
+          </button>
         </div>
       </div>
 
@@ -160,8 +182,8 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
             const isCopied = copiedIndex === chunk.index;
             const isReadyNext = activeChunkIndex === chunk.index;
             return (
-              <div 
-                key={chunk.index} 
+              <div
+                key={chunk.index}
                 className={`preview-chunk-item ${isReadyNext ? 'ready' : ''} ${isCopied ? 'copied' : ''}`}
               >
                 <div className="preview-chunk-item-top">

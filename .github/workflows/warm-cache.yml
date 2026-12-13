@@ -68,6 +68,7 @@ jobs:
           npx tauri build --no-bundle
 
       - name: Commit updated Cargo.lock if changed
+        if: ${{ github.ref == 'refs/heads/dev-fav' }}
         shell: bash
         run: |
           if [ -n "$(git status --porcelain src-tauri/Cargo.lock)" ]; then

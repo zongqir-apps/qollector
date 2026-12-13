@@ -10,7 +10,7 @@ COPY main.go ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/qollect-collector .
 
-FROM alpine:3.20
+FROM alpine:3.21
 
 RUN apk add --no-cache ca-certificates \
     && addgroup -g 1000 -S qollect && adduser -u 1000 -S -G qollect qollect \

@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, memo, Suspense, useMemo } from 'react';
 import { Check, Copy, FileText, Languages, ScanText, StickyNote, X } from 'lucide-react';
 import {
   isContentOverRenderThreshold,
@@ -102,6 +102,7 @@ function PreviewContentBody({
   textChunkSplitterEnabled,
   onCopyPlainText,
   showPreviewToast,
+  getCopyFailureMessage,
   onContentDoubleClick,
   onContentKeyDown,
   onOpenLightbox,
@@ -113,11 +114,29 @@ function PreviewContentBody({
   saveNote,
   cancelNoteEdit,
 }) {
-  const isContentTooLong = isContentOverRenderThreshold(contentToDisplay);
-  const safeContentToRender = (!isContentTooLong || isPreviewExpanded)
-    ? contentToDisplay
-    : getRenderTruncatedContent(contentToDisplay);
-  const translation = getTranslationFromMetadata(item.metadata);
+  const isContentTooLong = useMemo(
+    () => isContentOverRenderThreshold(contentToDisplay),
+    [contentToDisplay],
+  );
+  const safeContentToRender = useMemo(
+    () => ((!isContentTooLong || isPreviewExpanded)
+      ? contentToDisplay
+      : getRenderTruncatedContent(contentToDisplay)),
+    [contentToDisplay, isContentTooLong, isPreviewExpanded],
+  );
+  const translation = useMemo(
+    () => getTranslationFromMetadata(item.metadata),
+    [item.metadata],
+  );
+  const isMarkdownText = useMemo(
+    () => Boolean(
+      item.type_ !== 'image'
+      && item.type_ !== 'file'
+      && contentToDisplay
+      && (item.code_language === 'markdown' || isLikelyMarkdown(contentToDisplay)),
+    ),
+    [contentToDisplay, item.code_language, item.type_],
+  );
 
   const renderTruncationNotice = () => {
     if (!isContentTooLong) return null;
@@ -159,6 +178,8 @@ function PreviewContentBody({
               const ok = await onCopyPlainText(translation.text, 'preview');
               if (ok !== false) {
                 showPreviewToast(t('item.translationCopied'), 1500);
+              } else if (getCopyFailureMessage) {
+                showPreviewToast(getCopyFailureMessage());
               }
             }}
           >
@@ -197,13 +218,6 @@ function PreviewContentBody({
       );
     }
 
-    const isMarkdownText = Boolean(
-      item.type_ !== 'image'
-      && item.type_ !== 'file'
-      && contentToDisplay
-      && (item.code_language === 'markdown' || isLikelyMarkdown(contentToDisplay))
-    );
-
     if (isMarkdownText && !showMarkdownRaw) {
       return (
         <div className="preview-text-wrapper">
@@ -223,13 +237,14 @@ function PreviewContentBody({
             ref={contentSelectableRef}
             className="preview-markdown-content"
             tabIndex={0}
+            onKeyDown={onContentKeyDown}
             title={t('item.doubleClickToCopy')}
           >
             <MarkdownView
               content={contentToDisplay}
               onDoubleClick={onContentDoubleClick}
               onKeyDown={onContentKeyDown}
-              tabIndex={0}
+              tabIndex={-1}
               title={t('item.doubleClickToCopy')}
             />
           </div>
@@ -316,6 +331,8 @@ function PreviewContentBody({
                     const ok = await onCopyPlainText(item.ocr_text, 'preview');
                     if (ok !== false) {
                       showPreviewToast(t('item.ocrCopied', '识别文本已复制'));
+                    } else if (getCopyFailureMessage) {
+                      showPreviewToast(getCopyFailureMessage());
                     }
                   }}
                   title={t('item.copyRecognizedText', '复制识别文本')}
@@ -345,7 +362,7 @@ function PreviewContentBody({
           title={t('item.doubleClickToOpen')}
         >
           {files.map((path, idx) => (
-            <FilePreviewItem key={idx} filePath={path.trim()} />
+            <FilePreviewItem key={`${path.trim()}-${idx}`} filePath={path.trim()} />
           ))}
         </div>
       );
@@ -381,7 +398,7 @@ function PreviewContentBody({
           onDoubleClick={onContentDoubleClick}
           onKeyDown={onContentKeyDown}
           tabIndex={0}
-          title={item.type_ === 'file' ? t('item.doubleClickToOpen') : t('item.doubleClickToCopy')}
+          title={t('item.doubleClickToCopy')}
         >
           {safeContentToRender}
         </div>
@@ -510,4 +527,4 @@ function PreviewContentBody({
   );
 }
 
-export default PreviewContentBody;
+export default memo(PreviewContentBody);

@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+/// Sentinel returned to the frontend when an SMTP password is already stored so cleartext
+/// credentials never cross IPC into WebView / Zustand state.
+pub const MASKED_EMAIL_PASSWORD: &str = "••••••••";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailRelayConfig {
     #[serde(default)]
@@ -68,6 +72,20 @@ impl Default for EmailRelayConfig {
 }
 
 impl EmailRelayConfig {
+    pub fn masked_for_client(&self) -> Self {
+        let mut masked = self.clone();
+        if !masked.password.is_empty() {
+            masked.password = MASKED_EMAIL_PASSWORD.to_string();
+        }
+        masked
+    }
+
+    pub fn resolve_password_with_stored(&mut self, stored_password: &str) {
+        if self.password == MASKED_EMAIL_PASSWORD {
+            self.password = stored_password.to_string();
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !self.enabled {
             return Ok(());
@@ -102,5 +120,30 @@ mod tests {
         assert!(!EmailRelayConfig::default().allow_insecure_certs);
         let parsed: EmailRelayConfig = serde_json::from_str("{}").expect("deserialize default");
         assert!(!parsed.allow_insecure_certs);
+    }
+
+    #[test]
+    fn masks_and_resolves_stored_password_without_exposing_cleartext() {
+        let mut stored = EmailRelayConfig::default();
+        assert_eq!(stored.masked_for_client().password, "");
+
+        stored.password = "super-secret-smtp-pass".to_string();
+        let masked = stored.masked_for_client();
+        assert_eq!(masked.password, MASKED_EMAIL_PASSWORD);
+        assert_ne!(masked.password, stored.password);
+
+        let mut unchanged_update = masked.clone();
+        unchanged_update.resolve_password_with_stored(&stored.password);
+        assert_eq!(unchanged_update.password, "super-secret-smtp-pass");
+
+        let mut replaced_update = masked.clone();
+        replaced_update.password = "new-pass".to_string();
+        replaced_update.resolve_password_with_stored(&stored.password);
+        assert_eq!(replaced_update.password, "new-pass");
+
+        let mut cleared_update = masked;
+        cleared_update.password.clear();
+        cleared_update.resolve_password_with_stored(&stored.password);
+        assert_eq!(cleared_update.password, "");
     }
 }

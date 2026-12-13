@@ -410,7 +410,7 @@ impl ClipboardItem {
     }
 
     pub fn calculate_image_hash(image_bytes: &[u8]) -> String {
-        if let Ok(img) = image::load_from_memory(image_bytes) {
+        if let Ok(img) = crate::core::thumbnail::decode_image_bounded_default(image_bytes) {
             let rgba = img.to_rgba8();
             Self::calculate_rgba_hash(img.width(), img.height(), rgba.as_raw())
         } else {
@@ -436,6 +436,24 @@ impl ClipboardItem {
             .and_then(|json| serde_json::from_str(json).ok())
             .unwrap_or_default()
     }
+}
+
+/// Remove secret-bearing or transient metadata keys (such as legacy `share_cache` entries
+/// containing E2EE share URLs and fragment keys) before exporting or returning items via MCP.
+pub fn scrub_sensitive_metadata(raw: Option<&str>) -> Option<String> {
+    let raw_str = raw?;
+    if !raw_str.contains("share_cache") {
+        return Some(raw_str.to_string());
+    }
+    let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(raw_str) else {
+        return Some(raw_str.to_string());
+    };
+    if let Some(obj) = parsed.as_object_mut() {
+        if obj.remove("share_cache").is_some() {
+            return serde_json::to_string(&parsed).ok();
+        }
+    }
+    Some(raw_str.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,6 +640,23 @@ mod tests {
             ClipboardItem::calculate_text_hash(tabbed),
             ClipboardItem::calculate_text_hash(untabbed)
         );
+    }
+
+    #[test]
+    fn scrub_sensitive_metadata_removes_legacy_share_cache_only() {
+        assert_eq!(super::scrub_sensitive_metadata(None), None);
+
+        let clean = r#"{"source_app":"VSCode","window_title":"notes"}"#;
+        assert_eq!(
+            super::scrub_sensitive_metadata(Some(clean)).as_deref(),
+            Some(clean)
+        );
+
+        let with_cache = r#"{"source_app":"VSCode","share_cache":{"url":"https://relay.example.com/s#secret"}}"#;
+        let scrubbed = super::scrub_sensitive_metadata(Some(with_cache)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&scrubbed).unwrap();
+        assert_eq!(parsed["source_app"], "VSCode");
+        assert!(parsed.get("share_cache").is_none());
     }
 }
 

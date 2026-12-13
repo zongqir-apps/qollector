@@ -30,7 +30,7 @@
   position: absolute;
   max-width: min(320px, calc(100vw - 16px));
   max-height: calc(100vh - 24px);
-  overflow-y: auto;
+  overflow: visible;
   background: var(--control-panel-bg);
   color: var(--text-primary);
   border-radius: 12px;
@@ -39,6 +39,11 @@
   z-index: calc(var(--z-tour) + 1);
   animation: tooltipIn var(--motion-pop) var(--ease-standard);
   pointer-events: auto;
+}
+
+.tour-tooltip-body {
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
 }
 
 .tour-tooltip-title {
@@ -156,6 +161,12 @@
     width: 100%;
     justify-content: center;
   }
+}
+
+.tour-nav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .tour-nav-btn {

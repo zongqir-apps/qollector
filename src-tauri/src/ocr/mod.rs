@@ -232,7 +232,7 @@ pub fn preprocess_image_for_vlm(image_data: &[u8]) -> Result<String, OcrError> {
     use image::{DynamicImage, ImageFormat};
     use std::io::Cursor;
 
-    let img = image::load_from_memory(image_data)
+    let img = crate::core::thumbnail::decode_image_bounded_default(image_data)
         .map_err(|e| OcrError::ImageError(format!("Invalid or unsupported image data: {}", e)))?;
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {

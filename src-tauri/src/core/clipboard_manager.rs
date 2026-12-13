@@ -799,7 +799,9 @@ impl ClipboardManager {
                 // and never decode PNG twice.
                 let data_for_decode = data.clone();
                 let (image_hash, decoded_opt) = tokio::task::spawn_blocking(move || {
-                    if let Ok(img) = image::load_from_memory(&data_for_decode) {
+                    if let Ok(img) =
+                        crate::core::thumbnail::decode_image_bounded_default(&data_for_decode)
+                    {
                         let rgba = img.to_rgba8();
                         let hash = ClipboardItem::calculate_rgba_hash(
                             img.width(),
@@ -1850,8 +1852,10 @@ impl ClipboardManager {
                 // Try to parse as JSON first (new format)
                 let image_path =
                     if let Ok(paths) = serde_json::from_str::<serde_json::Value>(image_paths_str) {
-                        paths["original"]
-                            .as_str()
+                        paths
+                            .get("original")
+                            .or_else(|| paths.get("raw"))
+                            .and_then(|v| v.as_str())
                             .unwrap_or(image_paths_str)
                             .to_string()
                     } else {
@@ -2583,10 +2587,15 @@ impl ClipboardManager {
     ) -> Option<(Vec<u8>, image::DynamicImage)> {
         let total = retries.max(1);
         for attempt in 0..total {
-            if let Ok(bytes) = std::fs::read(path) {
-                if !bytes.is_empty() {
-                    if let Ok(image) = image::load_from_memory(&bytes) {
-                        return Some((bytes, image));
+            let within_limit = std::fs::metadata(path)
+                .map(|m| m.is_file() && m.len() <= crate::core::thumbnail::MAX_SAFE_IMAGE_BYTES as u64)
+                .unwrap_or(false);
+            if within_limit {
+                if let Ok(bytes) = std::fs::read(path) {
+                    if !bytes.is_empty() {
+                        if let Ok(image) = crate::core::thumbnail::decode_image_bounded_default(&bytes) {
+                            return Some((bytes, image));
+                        }
                     }
                 }
             }

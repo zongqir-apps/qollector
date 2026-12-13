@@ -70,17 +70,6 @@ export default function useHistoryEmptyDiagnostic({
       };
     }
 
-    if (hasSearchText && Array.isArray(backendSearchResults) && backendSearchResults.length === 0) {
-      return {
-        mode: 'search-empty',
-        title: t('search.empty.noSearchResults'),
-        description: hasStructuredFilters && activeFiltersText
-          ? t('search.empty.activeFilters', { filters: activeFiltersText })
-          : t('search.empty.tryOtherKeywords'),
-        canReset: hasStructuredFilters,
-      };
-    }
-
     if (hasSearchText && hasStructuredFilters) {
       return {
         mode: 'filtered-after-search',
@@ -89,6 +78,15 @@ export default function useHistoryEmptyDiagnostic({
           ? t('search.empty.activeFilters', { filters: activeFiltersText })
           : t('search.empty.tryOtherKeywords'),
         canReset: true,
+      };
+    }
+
+    if (hasSearchText && Array.isArray(backendSearchResults) && backendSearchResults.length === 0) {
+      return {
+        mode: 'search-empty',
+        title: t('search.empty.noSearchResults'),
+        description: t('search.empty.tryOtherKeywords'),
+        canReset: false,
       };
     }
 

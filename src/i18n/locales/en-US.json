@@ -10,7 +10,8 @@
     "copy": "Copy",
     "retry": "Retry",
     "untitled": "(Untitled)",
-    "defaultPortPlaceholder": "{{port}} (Default)"
+    "defaultPortPlaceholder": "{{port}} (Default)",
+    "listSeparator": "; "
   },
   "app": {
     "title": "Qollect",
@@ -79,7 +80,6 @@
       "addFromSearchPending": "Adding...",
       "addToHistoryFromSearch": "Save to History",
       "addToHistoryFromSearchPending": "Saving...",
-      "addedToWorkbench": "Added to Favorites",
       "addedToFavorites": "Added to Favorites",
       "addedToHistory": "Saved to History",
       "undoAddSuccess": "Undid the latest add",
@@ -211,7 +211,9 @@
     "emailNotConfigured": "Sender email not configured. Please enable it in Settings.",
     "contentTooLongCollapsed": "Content is very long ({{size}} KB), collapsed for performance",
     "expandFullContent": "Expand Full Content",
-    "collapseContent": "Collapse Content"
+    "collapseContent": "Collapse Content",
+    "copyFailed": "Copy failed, please try again",
+    "copySkippedQollectSource": "Skipped copy for Qollect-sourced item based on your settings"
   },
   "feedback": {
     "channel": {
@@ -220,7 +222,8 @@
       "hover": "Hover Preview",
       "workbench": "Workbench",
       "collection": "Collection",
-      "global": "Global"
+      "global": "Global",
+      "compare": "Compare"
     },
     "mode": {
       "mini": "Switched to Mini mode",
@@ -487,7 +490,8 @@
       }
     },
     "about": {
-      "website": "Website"
+      "website": "Website",
+      "contact": "Contact"
     },
     "shortcuts": {
       "globalHotkeys": "Global Hotkeys",
@@ -506,7 +510,9 @@
       "platformNotice": "Note: macOS Command maps to Super. Some OS-reserved shortcuts can't be registered.",
       "recordReserved": "{{shortcut}} is reserved by the OS — try a different combination.",
       "occupiedHint": "Your previous shortcut is still active. Try another combination like Ctrl+Alt+X or Ctrl+Shift+V.",
-      "occupiedHintOne": "Previous shortcuts are kept active. Suggested fallback on {{platform}}: {{shortcut}}."
+      "occupiedHintOne": "Previous shortcuts are kept active. Suggested fallback on {{platform}}: {{shortcut}}.",
+      "currentOs": "Current OS",
+      "saveFailed": "Failed to save shortcut"
     },
     "share": {
       "e2eeTitle": "End-to-End Encrypted Fast Share",
@@ -517,7 +523,16 @@
       "viewDocTooltip": "3-minute guide to deploy your own Cloudflare Worker relay",
       "testConnection": "Test Connection",
       "testSuccess": "Relay endpoint reachable",
-      "testFailed": "Connection failed"
+      "testFailed": "Connection failed",
+      "testFailedWithReason": "Connection failed: {{reason}}",
+      "testTimeout": "Connection timed out ({{seconds}}s)",
+      "testNetworkError": "Network error or server unreachable"
+    },
+    "loadFailed": "Failed to load settings: {{error}}",
+    "unsavedChangesHint": "You have unsaved changes",
+    "secret": {
+      "show": "Show secret",
+      "hide": "Hide secret"
     }
   },
   "dragDrop": {
@@ -563,7 +578,6 @@
     "toggleWindowPinFailed": "Toggle window pin failed: {{error}}"
   },
   "editModal": {
-    "newTitle": "Quick Add",
     "editTitle": "Edit Card",
     "editContentTitle": "Edit Original Text",
     "content": "Content",
@@ -578,13 +592,13 @@
     "savePrimary": "Save",
     "saveHint": "Save (Ctrl+Enter)",
     "cancelHint": "Cancel (Esc)",
-    "quickAddTip": "Quick note · Auto saved to workbench",
-    "saveAndContinue": "Save & Continue",
-    "savedToast": "Saved to workbench",
-    "unpin": "Unpin — you can drag to reorder",
-    "pin": "Pin to stay on top",
+    "savedToast": "Saved",
     "imagePreview": "Image Preview",
-    "charCount": "{{count}} chars"
+    "charCount": "{{count}} chars",
+    "tagDuplicate": "Tag already exists",
+    "tagReserved": "Reserved system prefixes (AI:/Source:/Type:) cannot be added manually",
+    "discardChangesHint": "You have unsaved changes. Discard them?",
+    "discardChangesConfirm": "Discard"
   },
   "lock": {
     "title": "App Locked",
@@ -665,7 +679,8 @@
     "runtimeLogTitle": "Runtime Diagnostic Log (runtime.log)",
     "loadingLog": "Loading log...",
     "emptyLog": "No log entries yet",
-    "loadFailed": "Failed to load diagnostics: {{error}}"
+    "loadFailed": "Failed to load diagnostics: {{error}}",
+    "memoryUsageValue": "App {{app}} · WebView2 {{webview}}"
   },
   "errorBoundary": {
     "title": "Interface encountered an unexpected error",
@@ -707,13 +722,8 @@
     "batchActionFailed": "Batch action failed: {{error}}",
     "batchAiFailed": "Batch AI action failed: {{error}}",
     "clearSelection": "Clear Selection",
-    "delete": "Delete"
-  },
-  "workbench": {
-    "backToWorkbench": "Back to Workbench",
-    "copySkippedQollectSource": "Skipped copy for Qollect-sourced item based on your settings",
-    "moreActions": "Actions",
-    "undo": "Undo"
+    "delete": "Delete",
+    "confirmDeletePressAgain": "Press Delete again to confirm deleting {{count}} selected items"
   },
   "collection": {
     "longTermStorageHint": "Collection is for long-term storage, so important items stay easy to revisit and reuse.",
@@ -757,7 +767,9 @@
       "code": "Code",
       "image": "Image",
       "file": "File",
-      "link": "Link"
+      "link": "Link",
+      "html": "Rich Text",
+      "rtf": "RTF Text"
     },
     "back": "Back to source",
     "replaceOriginal": "Replace original",
@@ -770,7 +782,6 @@
     "actionPrompt": "Prompt",
     "actionNamePlaceholder": "e.g., Key Points",
     "actionPromptPlaceholder": "Enter system prompt instruction for AI...",
-    "saveAction": "Save",
     "deleteAction": "Delete action",
     "resetAction": "Reset to default prompt",
     "resetAllActions": "Reset to default presets",
@@ -789,7 +800,10 @@
     "switchToGeneral": "Switch to General Text Presets",
     "switchToCodeLog": "Switch to Code / Error Log Presets",
     "scenarioSwitchedCode": "Switched to Code / Error Log presets",
-    "scenarioSwitchedText": "Switched to General Text presets"
+    "scenarioSwitchedText": "Switched to General Text presets",
+    "discardConfirmHint": "Unsaved changes — press Esc or Cancel again to discard",
+    "resetAllConfirm": "Click again to confirm resetting all presets",
+    "storageSaveFailed": "Failed to save action configuration (local storage may be full)"
   },
   "panel": {
     "preview": "Preview Detail",
@@ -848,7 +862,9 @@
     "privacyDetail": "Content exceeds direct QR capacity or is media. It will be encrypted locally with AES-256-GCM and relayed ephemerally. Purged in 10 minutes; keys exist only in the QR code hash.",
     "confirmUpload": "Encrypt & Generate QR",
     "orSendViaEmail": "Or send directly via email",
-    "sendToMyEmail": "Send to {{email}}"
+    "sendToMyEmail": "Send to {{email}}",
+    "cancelUpload": "Cancel Upload",
+    "failedWithReason": "Share failed: {{error}}"
   },
   "update": {
     "available": "New version {{version}} available",
@@ -985,7 +1001,8 @@
     "time": "Time",
     "size": "Size",
     "error": "Request Error",
-    "requestFailed": "Network request failed"
+    "requestFailed": "Network request failed",
+    "invalidJsonFormat": "Body is not valid JSON"
   },
   "transforms": {
     "unicodeDecode": "Decode Unicode",

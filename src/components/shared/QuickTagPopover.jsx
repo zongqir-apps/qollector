@@ -4,6 +4,8 @@ import { getOverlayPortalTarget } from '../../utils/domHelpers';
 import { useTranslation } from 'react-i18next';
 import { Tag, X, Plus, Sparkles, Check } from 'lucide-react';
 import { getTags, hasReservedTagPrefix } from '../../utils/tagHelpers';
+import useIsMounted from '../hooks/useIsMounted';
+import useAnchoredPopover from './useAnchoredPopover';
 
 const POPOVER_WIDTH = 300;
 const VIEWPORT_PADDING = 10;
@@ -22,70 +24,64 @@ function QuickTagPopover({
   const { t } = useTranslation();
   const popoverRef = useRef(null);
   const inputRef = useRef(null);
+  const mountedRef = useIsMounted();
   const [newTagInput, setNewTagInput] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Focus input automatically
   useEffect(() => {
     const timer = setTimeout(() => {
       inputRef.current?.focus();
     }, 50);
     return () => clearTimeout(timer);
-  }, []);
+  }, [item?.id]);
 
   const rawInitialTags = useMemo(() => getTags(item?.tags), [item?.tags]);
 
   const initialUserTags = useMemo(
-    () => rawInitialTags.filter((t) => typeof t === 'string' && !hasReservedTagPrefix(t)),
+    () => rawInitialTags.filter((tag) => typeof tag === 'string' && !hasReservedTagPrefix(tag)),
     [rawInitialTags],
   );
 
   const tagSyncKey = `${item?.id ?? ''}\u0000${item?.tags ?? ''}`;
   const [prevTagSyncKey, setPrevTagSyncKey] = useState(tagSyncKey);
+  const [prevItemId, setPrevItemId] = useState(item?.id ?? null);
   const [selectedUserTags, setSelectedUserTags] = useState(initialUserTags);
 
   if (tagSyncKey !== prevTagSyncKey) {
     setPrevTagSyncKey(tagSyncKey);
     setSelectedUserTags(initialUserTags);
   }
+  if ((item?.id ?? null) !== prevItemId) {
+    setPrevItemId(item?.id ?? null);
+    setNewTagInput('');
+  }
 
-  const aiCandidateTags = useMemo(() => {
-    return rawInitialTags
-      .filter((t) => typeof t === 'string' && t.startsWith('AI:'))
-      .map((t) => t.slice(3).trim())
-      .filter((t) => Boolean(t) && !selectedUserTags.some((ut) => ut.toLowerCase() === t.toLowerCase()));
-  }, [rawInitialTags, selectedUserTags]);
+  const aiCandidateTags = useMemo(() => (
+    rawInitialTags
+      .filter((tag) => typeof tag === 'string' && tag.toLowerCase().startsWith('ai:'))
+      .map((tag) => tag.slice(3).trim())
+      .filter((tag) => Boolean(tag) && !selectedUserTags.some((ut) => ut.toLowerCase() === tag.toLowerCase()))
+  ), [rawInitialTags, selectedUserTags]);
 
   const normalizedInput = newTagInput.trim().toLowerCase();
 
   const suggestedTags = useMemo(() => {
-    const isSystemOrAiTag = (tag) => {
-      const lower = tag.toLowerCase();
-      return (
-        lower.startsWith('ai:') ||
-        lower.startsWith('类型:') ||
-        lower.startsWith('来源:') ||
-        lower.startsWith('type:') ||
-        lower.startsWith('source:')
-      );
-    };
-
-    const candidates = availableUserTags.filter(
-      (t) => typeof t === 'string' && t.trim() && !isSystemOrAiTag(t.trim()),
+    const candidates = (availableUserTags || []).filter(
+      (tag) => typeof tag === 'string' && tag.trim() && !hasReservedTagPrefix(tag.trim()),
     );
 
     if (!normalizedInput) {
       return candidates.slice(0, 10);
     }
     return candidates
-      .filter((t) => t.toLowerCase().includes(normalizedInput))
+      .filter((tag) => tag.toLowerCase().includes(normalizedInput))
       .slice(0, 10);
   }, [availableUserTags, normalizedInput]);
 
   const handleAddInputTag = useCallback(() => {
     const tag = newTagInput.trim();
     if (!tag || hasReservedTagPrefix(tag)) return;
-    if (!selectedUserTags.some((t) => t.toLowerCase() === tag.toLowerCase())) {
+    if (!selectedUserTags.some((existing) => existing.toLowerCase() === tag.toLowerCase())) {
       setSelectedUserTags((prev) => [...prev, tag]);
     }
     setNewTagInput('');
@@ -96,23 +92,23 @@ function QuickTagPopover({
     const tag = typeof tagName === 'string' ? tagName.trim() : '';
     if (!tag) return;
     setSelectedUserTags((prev) => {
-      const exists = prev.some((t) => t.toLowerCase() === tag.toLowerCase());
+      const exists = prev.some((existing) => existing.toLowerCase() === tag.toLowerCase());
       if (exists) {
-        return prev.filter((t) => t.toLowerCase() !== tag.toLowerCase());
+        return prev.filter((existing) => existing.toLowerCase() !== tag.toLowerCase());
       }
       return [...prev, tag];
     });
   }, []);
 
   const handleRemoveExistingTag = useCallback((tagName) => {
-    setSelectedUserTags((prev) => prev.filter((t) => t !== tagName));
+    setSelectedUserTags((prev) => prev.filter((existing) => existing !== tagName));
   }, []);
 
   const handlePromoteAiCandidate = useCallback((candidateTag) => {
     const tag = typeof candidateTag === 'string' ? candidateTag.trim() : '';
     if (!tag) return;
     setSelectedUserTags((prev) => {
-      if (prev.some((t) => t.toLowerCase() === tag.toLowerCase())) return prev;
+      if (prev.some((existing) => existing.toLowerCase() === tag.toLowerCase())) return prev;
       return [...prev, tag];
     });
   }, []);
@@ -120,28 +116,28 @@ function QuickTagPopover({
   const handleSaveAndClose = useCallback(async () => {
     if (busy || !item) return;
 
-    let finalSelected = selectedUserTags.filter((t) => typeof t === 'string' && !hasReservedTagPrefix(t));
+    const finalSelected = selectedUserTags.filter((tag) => typeof tag === 'string' && !hasReservedTagPrefix(tag));
     const draftText = newTagInput.trim();
     if (
       draftText
       && !hasReservedTagPrefix(draftText)
-      && !finalSelected.some((t) => t.toLowerCase() === draftText.toLowerCase())
+      && !finalSelected.some((existing) => existing.toLowerCase() === draftText.toLowerCase())
     ) {
       finalSelected.push(draftText);
     }
 
     const unpromotedAiTags = rawInitialTags.filter(
-      (t) =>
-        typeof t === 'string' &&
-        t.startsWith('AI:') &&
-        !finalSelected.some((ut) => ut.toLowerCase() === t.slice(3).trim().toLowerCase()),
+      (tag) =>
+        typeof tag === 'string'
+        && tag.toLowerCase().startsWith('ai:')
+        && !finalSelected.some((ut) => ut.toLowerCase() === tag.slice(3).trim().toLowerCase()),
     );
 
     const otherSystemTags = rawInitialTags.filter(
-      (t) =>
-        typeof t === 'string' &&
-        !t.startsWith('AI:') &&
-        hasReservedTagPrefix(t),
+      (tag) =>
+        typeof tag === 'string'
+        && !tag.toLowerCase().startsWith('ai:')
+        && hasReservedTagPrefix(tag),
     );
 
     const finalTags = Array.from(new Set([...otherSystemTags, ...finalSelected, ...unpromotedAiTags]));
@@ -151,29 +147,39 @@ function QuickTagPopover({
       if (onUpdateTags) {
         await onUpdateTags(item, finalTags);
       } else {
-        const added = finalSelected.filter((t) => !initialUserTags.includes(t));
-        const removed = initialUserTags.filter((t) => !finalSelected.includes(t));
-        for (const t of added) {
-          if (rawInitialTags.includes(`AI:${t}`) && onPromoteAiTag) {
-            await onPromoteAiTag(item, t);
+        const initialLower = new Set(initialUserTags.map((tag) => tag.toLowerCase()));
+        const finalLower = new Set(finalSelected.map((tag) => tag.toLowerCase()));
+        const added = finalSelected.filter((tag) => !initialLower.has(tag.toLowerCase()));
+        const removed = initialUserTags.filter((tag) => !finalLower.has(tag.toLowerCase()));
+        for (const tag of added) {
+          const hasMatchingAi = rawInitialTags.some(
+            (existing) => existing.toLowerCase() === `ai:${tag.toLowerCase()}`,
+          );
+          if (hasMatchingAi && onPromoteAiTag) {
+            await onPromoteAiTag(item, tag);
           } else {
-            await onAddTag?.(item, t);
+            await onAddTag?.(item, tag);
           }
         }
-        for (const t of removed) {
-          await onRemoveTag?.(item, t);
+        for (const tag of removed) {
+          await onRemoveTag?.(item, tag);
         }
       }
-      onClose();
+      if (mountedRef.current) {
+        onClose();
+      }
     } catch (err) {
       console.error('Failed to save tags:', err);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   }, [
     busy,
     initialUserTags,
     item,
+    mountedRef,
     newTagInput,
     onAddTag,
     onClose,
@@ -184,111 +190,55 @@ function QuickTagPopover({
     selectedUserTags,
   ]);
 
-  // Keyboard navigation
-  useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key === 'Enter'
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        void handleSaveAndClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [handleSaveAndClose, onClose]);
+  const { positionStyle } = useAnchoredPopover({
+    isOpen: Boolean(item),
+    popoverRef,
+    anchorPosition,
+    isMiniMode,
+    width: POPOVER_WIDTH,
+    estimatedHeight: 320,
+    viewportPadding: VIEWPORT_PADDING,
+    gap: 6,
+    maxWidthExtra: 20,
+    onClose,
+    canDismiss: !busy,
+  });
 
-  // Click outside to close
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target)) {
-        onClose();
-      }
-    };
-    window.addEventListener('pointerdown', handleClickOutside, true);
-    return () => window.removeEventListener('pointerdown', handleClickOutside, true);
-  }, [onClose]);
-
-  const popoverPositionStyle = useMemo(() => {
-    if (typeof window === 'undefined') return {};
-    const winWidth = window.innerWidth || 800;
-    const winHeight = window.innerHeight || 600;
-
-    // Mini mode or narrow viewport
-    if (isMiniMode || winWidth <= 420) {
-      return {
-        position: 'fixed',
-        bottom: `${VIEWPORT_PADDING}px`,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        width: `calc(100vw - ${VIEWPORT_PADDING * 2}px)`,
-        maxWidth: `${POPOVER_WIDTH + 20}px`,
-        zIndex: 9999,
-      };
+  const handlePopoverKeyDown = useCallback((event) => {
+    if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      void handleSaveAndClose();
     }
-
-    if (!anchorPosition) {
-      return {
-        position: 'fixed',
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%)',
-        width: `${POPOVER_WIDTH}px`,
-        zIndex: 9999,
-      };
-    }
-
-    let top = 0;
-    let left = 0;
-
-    if ('bottom' in anchorPosition && typeof anchorPosition.bottom === 'number') {
-      top = anchorPosition.bottom + 6;
-      left = anchorPosition.left;
-      if (top + 320 > winHeight) {
-        top = Math.max(VIEWPORT_PADDING, (anchorPosition.top || 100) - 330);
-      }
-    } else {
-      top = (anchorPosition.y || 100) + 8;
-      left = (anchorPosition.x || 100) - 40;
-      if (top + 320 > winHeight) {
-        top = Math.max(VIEWPORT_PADDING, winHeight - 340);
-      }
-    }
-
-    left = Math.max(VIEWPORT_PADDING, Math.min(left, winWidth - POPOVER_WIDTH - VIEWPORT_PADDING));
-
-    return {
-      position: 'fixed',
-      top: `${top}px`,
-      left: `${left}px`,
-      width: `${POPOVER_WIDTH}px`,
-      zIndex: 'var(--z-popover)',
-    };
-  }, [anchorPosition, isMiniMode]);
+  }, [handleSaveAndClose]);
 
   const portalTarget = getOverlayPortalTarget();
   if (!portalTarget) return null;
 
   return createPortal(
     <div
-      className="quick-tag-popover-portal"
-      onPointerDown={(e) => e.stopPropagation()}
+      className="quick-tag-popover-portal popover-backdrop-catcher"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget && !busy) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
       <div
         ref={popoverRef}
         className="quick-tag-popover"
-        style={/** @type {import('react').CSSProperties} */ (popoverPositionStyle)}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('item.tagManagement')}
+        tabIndex={-1}
+        style={/** @type {import('react').CSSProperties} */ (positionStyle)}
+        onKeyDown={handlePopoverKeyDown}
       >
-        {/* Header */}
         <div className="quick-tag-header">
           <div className="quick-tag-title">
             <Tag size={13} className="quick-tag-icon" />
@@ -298,6 +248,7 @@ function QuickTagPopover({
             type="button"
             className="quick-tag-close-btn"
             onClick={onClose}
+            disabled={busy}
             title={t('common.close')}
             aria-label={t('common.close')}
           >
@@ -305,7 +256,6 @@ function QuickTagPopover({
           </button>
         </div>
 
-        {/* Input */}
         <div className="quick-tag-input-row">
           <input
             ref={inputRef}
@@ -314,8 +264,8 @@ function QuickTagPopover({
             value={newTagInput}
             onChange={(e) => setNewTagInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent?.isComposing) return;
-              if (e.key === 'Enter') {
+              if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
                 e.preventDefault();
                 if (newTagInput.trim()) {
                   handleAddInputTag();
@@ -339,7 +289,6 @@ function QuickTagPopover({
           </button>
         </div>
 
-        {/* Current user tags */}
         <div className="quick-tag-section">
           <div className="quick-tag-section-title">
             {t('item.quickTagCurrentTags')}
@@ -367,7 +316,6 @@ function QuickTagPopover({
           </div>
         </div>
 
-        {/* AI Suggested Tags (Promotion) */}
         {aiCandidateTags.length > 0 && (
           <div className="quick-tag-section ai-section">
             <div className="quick-tag-section-title ai-title">
@@ -392,7 +340,6 @@ function QuickTagPopover({
           </div>
         )}
 
-        {/* Popular / Matching Tags (Multi-select) */}
         {suggestedTags.length > 0 && (
           <div className="quick-tag-section">
             <div className="quick-tag-section-title">
@@ -401,7 +348,7 @@ function QuickTagPopover({
             <div className="quick-tag-chips-wrap">
               {suggestedTags.map((tag) => {
                 const isSelected = selectedUserTags.some(
-                  (t) => t.toLowerCase() === tag.toLowerCase(),
+                  (existing) => existing.toLowerCase() === tag.toLowerCase(),
                 );
                 return (
                   <button
@@ -421,7 +368,6 @@ function QuickTagPopover({
           </div>
         )}
 
-        {/* Footer actions */}
         <div className="quick-tag-footer">
           <button
             type="button"

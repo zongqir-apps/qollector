@@ -1286,11 +1286,16 @@
   .collection-card,
   .collection-sort-toggle,
   .collection-tag-chip,
-  .collection-card-actions > button,
-  .collection-entry-toast {
+  .collection-card-actions > button {
     transition-duration: var(--motion-reduced) !important;
     animation: none !important;
     transform: none !important;
+  }
+
+  /* Keep horizontal centering transform on entry toast under reduced motion */
+  .collection-entry-toast {
+    transition-duration: var(--motion-reduced) !important;
+    animation: none !important;
   }
 
   .collection-card.sort-anchor {

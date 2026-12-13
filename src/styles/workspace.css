@@ -45,8 +45,8 @@
   align-items: center;
   gap: 6px;
   padding: 8px 16px;
-  background: color-mix(in srgb, var(--state-success-fg) 84%, black 16%);
-  color: white;
+  background: var(--toast-success-bg);
+  color: var(--toast-success-fg);
   border-radius: 10px;
   font-size: 13px;
   font-weight: 500;
@@ -770,15 +770,15 @@
 }
 
 .app:not(.mini-mode) .titlebar {
-  animation: shellEnterTop var(--motion-slow) var(--ease-standard) both;
+  animation: shellEnterTop var(--motion-slow) var(--ease-standard) backwards;
 }
 
 .app:not(.mini-mode) .history-stream {
-  animation: shellEnterLeft var(--motion-slow) var(--ease-standard) both;
+  animation: shellEnterLeft var(--motion-slow) var(--ease-standard) backwards;
 }
 
 .app:not(.mini-mode) .polymorphic-panel {
-  animation: shellEnterRight var(--motion-slow) var(--ease-standard) both;
+  animation: shellEnterRight var(--motion-slow) var(--ease-standard) backwards;
 }
 
 @keyframes shellEnterTop {
@@ -862,4 +862,60 @@
   .app-feedback-toast {
     animation: none !important;
   }
+}
+
+/* Shared overlay primitives (ModalErrorBoundary & anchored popover backdrop) */
+.popover-backdrop-catcher {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-popover) - 1);
+  background: transparent;
+}
+
+.modal-error-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--shadow-overlay) 78%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.modal-error-dialog {
+  width: min(360px, 100%);
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--state-error-border);
+  background: var(--surface-strong);
+  box-shadow: 0 18px 40px var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-error-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--state-error-fg);
+  word-break: break-word;
+}
+
+.modal-error-close-btn {
+  align-self: flex-end;
+  padding: 6px 14px;
+  border: 1px solid var(--control-button-border);
+  border-radius: 8px;
+  background: var(--accent-color);
+  color: var(--text-on-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.modal-error-close-btn:hover {
+  background: var(--accent-hover);
 }

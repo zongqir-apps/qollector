@@ -1,10 +1,15 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 function useClickOutsideDismiss({
   isOpen,
   wrapperRef,
   onDismiss,
 }) {
+  const onDismissRef = useRef(onDismiss);
+  useEffect(() => {
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
   useEffect(() => {
     if (!isOpen) return undefined;
 
@@ -12,12 +17,12 @@ function useClickOutsideDismiss({
       const wrapper = wrapperRef?.current;
       if (!wrapper) return;
       if (wrapper.contains(event.target)) return;
-      onDismiss?.(event);
+      onDismissRef.current?.(event);
     };
 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen, wrapperRef, onDismiss]);
+  }, [isOpen, wrapperRef]);
 }
 
 export default useClickOutsideDismiss;

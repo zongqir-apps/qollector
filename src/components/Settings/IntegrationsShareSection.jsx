@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronDown, ChevronRight, ShieldCheck, ExternalLink } from 'lucide-react';
-import { DEFAULT_RELAY_URL } from '../../share/providers';
+import { ShieldCheck, ExternalLink } from 'lucide-react';
+import { DEFAULT_RELAY_URL, validateRelayBaseUrl } from '../../share/providers';
+import useIsMounted from '../hooks/useIsMounted';
+import CollapsibleSection from './primitives/CollapsibleSection';
 
 const RELAY_TEST_TIMEOUT_MS = 10_000;
 
@@ -16,18 +18,14 @@ function IntegrationsShareSection({
   collapsed,
   onToggle,
 }) {
-  const mountedRef = useRef(true);
+  const mountedRef = useIsMounted();
   const testControllerRef = useRef(null);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (testControllerRef.current) {
-        testControllerRef.current.abort();
-        testControllerRef.current = null;
-      }
-    };
+  useEffect(() => () => {
+    if (testControllerRef.current) {
+      testControllerRef.current.abort();
+      testControllerRef.current = null;
+    }
   }, []);
 
   const handleRelayUrlChange = (value) => {
@@ -56,7 +54,7 @@ function IntegrationsShareSection({
     setShareTesting(true);
     setShareTestResult(null);
     const trimmedCustom = String(shareConfig.relay_url || '').trim();
-    const targetUrl = (trimmedCustom || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+    const rawTarget = trimmedCustom || DEFAULT_RELAY_URL;
     let timedOut = false;
     const timeoutId = controller
       ? setTimeout(() => {
@@ -65,10 +63,7 @@ function IntegrationsShareSection({
       }, RELAY_TEST_TIMEOUT_MS)
       : null;
     try {
-      const parsed = new URL(targetUrl);
-      if (parsed.protocol !== 'https:') {
-        throw new Error('Relay URL must use https://');
-      }
+      const targetUrl = validateRelayBaseUrl(rawTarget);
       const resp = await fetch(`${targetUrl}/healthz`, {
         method: 'GET',
         mode: 'cors',
@@ -83,17 +78,17 @@ function IntegrationsShareSection({
       } else {
         setShareTestResult({
           success: false,
-          message: `${t('settings.share.testFailed')}: HTTP ${resp.status}`,
+          message: t('settings.share.testFailedWithReason', { reason: `HTTP ${resp.status}` }),
         });
       }
     } catch (err) {
       if (!mountedRef.current || testControllerRef.current !== controller) return;
       const reason = timedOut
-        ? `Timeout (${Math.round(RELAY_TEST_TIMEOUT_MS / 1000)}s)`
-        : (err?.message || 'Network error');
+        ? t('settings.share.testTimeout', { seconds: Math.round(RELAY_TEST_TIMEOUT_MS / 1000) })
+        : (err?.message || t('settings.share.testNetworkError'));
       setShareTestResult({
         success: false,
-        message: `${t('settings.share.testFailed')}: ${reason}`,
+        message: t('settings.share.testFailedWithReason', { reason }),
       });
     } finally {
       if (timeoutId != null) clearTimeout(timeoutId);
@@ -107,88 +102,70 @@ function IntegrationsShareSection({
   };
 
   return (
-    <div className="settings-content">
-      <div className="setting-group-title section-title collapsible-title" onClick={onToggle}>
-        {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-        {t('settings.tabs.share')}
+    <CollapsibleSection
+      title={t('settings.tabs.share')}
+      collapsed={collapsed}
+      onToggle={onToggle}
+      wrapInContent
+    >
+      <div className="share-info-card">
+        <div className="share-info-card-title">
+          <ShieldCheck size={16} className="share-info-card-icon" aria-hidden="true" />
+          <span>{t('settings.share.e2eeTitle')}</span>
+        </div>
+        <p className="share-info-card-desc">
+          {t('settings.share.e2eeDesc')}
+        </p>
       </div>
-      {!collapsed && (
-        <>
-          <div className="share-info-card" style={{
-            background: 'var(--panel-item-bg, rgba(255, 255, 255, 0.03))',
-            border: '1px solid var(--border-light)',
-            borderRadius: '10px',
-            padding: '12px 14px',
-            marginBottom: '14px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '6px',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-primary)', fontWeight: 500, fontSize: '13px' }}>
-              <ShieldCheck size={16} style={{ color: 'var(--state-success-fg)' }} />
-              <span>{t('settings.share.e2eeTitle')}</span>
-            </div>
-            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              {t('settings.share.e2eeDesc')}
-            </p>
-          </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-            <label className="setting-label share-field-label" style={{ margin: 0 }}>
-              {t('settings.share.relayUrlLabel')}
-            </label>
-            <a
-              href="#"
-              onClick={(e) => {
-                e.preventDefault();
-                invoke('open_url', { url: 'https://qollect-share.zongqir.com/docs' }).catch(console.error);
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                fontSize: '12px',
-                color: 'var(--accent-color)',
-                textDecoration: 'none',
-                cursor: 'pointer',
-              }}
-              title={t('settings.share.viewDocTooltip')}
-            >
-              <ExternalLink size={12} />
-              <span>{t('settings.share.viewDoc')}</span>
-            </a>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <input
-              type="text"
-              value={shareConfig.relay_url || ''}
-              onChange={(e) => handleRelayUrlChange(e.target.value)}
-              onBlur={handleRelayUrlBlur}
-              placeholder={DEFAULT_RELAY_URL}
-              className="setting-input"
-              style={{ flex: 1 }}
-            />
-            <button
-              className="test-btn"
-              onClick={handleTestRelay}
-              disabled={shareTesting}
-              style={{ whiteSpace: 'nowrap' }}
-            >
-              {shareTesting ? t('settings.testing') : t('settings.share.testConnection')}
-            </button>
-          </div>
-          <small className="setting-hint-block">
-            {t('settings.share.relayUrlHint')}
-          </small>
+      <div className="share-url-header">
+        <label className="setting-label share-field-label" htmlFor="settings-share-relay-url">
+          {t('settings.share.relayUrlLabel')}
+        </label>
+        <button
+          type="button"
+          className="share-doc-link"
+          onClick={() => {
+            void invoke('open_url', { url: 'https://qollect-share.zongqir.com/docs' }).catch(console.error);
+          }}
+          title={t('settings.share.viewDocTooltip')}
+        >
+          <ExternalLink size={12} aria-hidden="true" />
+          <span>{t('settings.share.viewDoc')}</span>
+        </button>
+      </div>
+      <div className="share-url-row">
+        <input
+          id="settings-share-relay-url"
+          type="text"
+          value={shareConfig.relay_url || ''}
+          onChange={(e) => handleRelayUrlChange(e.target.value)}
+          onBlur={handleRelayUrlBlur}
+          placeholder={DEFAULT_RELAY_URL}
+          className="setting-input setting-flex-1"
+        />
+        <button
+          type="button"
+          className="test-btn share-test-btn"
+          onClick={handleTestRelay}
+          disabled={shareTesting}
+        >
+          {shareTesting ? t('settings.testing') : t('settings.share.testConnection')}
+        </button>
+      </div>
+      <small className="setting-hint-block">
+        {t('settings.share.relayUrlHint')}
+      </small>
 
-          {shareTestResult && (
-            <small className={`setting-status ${shareTestResult.success ? 'success' : 'error'}`} style={{ display: 'block', marginTop: '6px' }}>
-              {shareTestResult.message}
-            </small>
-          )}
-        </>
+      {shareTestResult && (
+        <small
+          className={`setting-status share-test-status ${shareTestResult.success ? 'success' : 'error'}`}
+          role={shareTestResult.success ? 'status' : 'alert'}
+        >
+          {shareTestResult.message}
+        </small>
       )}
-    </div>
+    </CollapsibleSection>
   );
 }
 

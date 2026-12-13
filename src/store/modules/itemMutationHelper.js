@@ -12,11 +12,13 @@ export const enqueueItemMutation = (itemId, task) => {
   if (!itemId) return Promise.resolve().then(task);
   const prev = itemMutationQueues.get(itemId) || Promise.resolve();
   const next = prev.catch(() => undefined).then(task);
-  const cleanup = next.finally(() => {
-    if (itemMutationQueues.get(itemId) === cleanup) {
-      itemMutationQueues.delete(itemId);
-    }
-  });
+  const cleanup = next
+    .catch(() => undefined)
+    .finally(() => {
+      if (itemMutationQueues.get(itemId) === cleanup) {
+        itemMutationQueues.delete(itemId);
+      }
+    });
   itemMutationQueues.set(itemId, cleanup);
   return next;
 };

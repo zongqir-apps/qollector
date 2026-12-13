@@ -42,11 +42,33 @@ impl WindowsNativeOcr {
             .and_then(|r| r.with_guessed_format().ok())
             .and_then(|r| r.into_dimensions().ok());
         let effective_path = if let Some((w, h)) = guessed_dims {
+            if w > crate::core::thumbnail::MAX_SAFE_IMAGE_DIM
+                || h > crate::core::thumbnail::MAX_SAFE_IMAGE_DIM
+                || u64::from(w).saturating_mul(u64::from(h))
+                    > crate::core::thumbnail::MAX_SAFE_IMAGE_PIXELS
+            {
+                return Err(OcrError::ImageError(format!(
+                    "OCR image dimensions {}x{} exceed safe decode limits",
+                    w, h
+                )));
+            }
             if w > max_dim || h > max_dim {
-                let img = image::ImageReader::open(&clean_path)
+                let mut reader = image::ImageReader::open(&clean_path)
                     .map_err(|e| OcrError::ImageError(format!("Failed to open oversized image for OCR: {}", e)))?
                     .with_guessed_format()
-                    .map_err(|e| OcrError::ImageError(format!("Failed to detect image format for OCR: {}", e)))?
+                    .map_err(|e| OcrError::ImageError(format!("Failed to detect image format for OCR: {}", e)))?;
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(crate::core::thumbnail::MAX_SAFE_IMAGE_DIM);
+                limits.max_image_height = Some(crate::core::thumbnail::MAX_SAFE_IMAGE_DIM);
+                limits.max_alloc = Some(
+                    u64::from(w)
+                        .saturating_mul(u64::from(h))
+                        .saturating_mul(8)
+                        .saturating_add(32 * 1024 * 1024)
+                        .min(512 * 1024 * 1024),
+                );
+                reader.limits(limits);
+                let img = reader
                     .decode()
                     .map_err(|e| OcrError::ImageError(format!("Failed to decode oversized image for OCR: {}", e)))?;
                 let resized = crate::core::thumbnail::generate_thumbnail(&img, max_dim);

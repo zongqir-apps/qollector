@@ -144,12 +144,13 @@
 
 .release-notes-btn.primary {
   color: var(--text-on-accent);
-  border-color: color-mix(in srgb, var(--accent-border-strong) 88%, transparent);
-  background: color-mix(in srgb, var(--accent-bg-soft) 38%, var(--accent-border-strong) 62%);
+  border-color: var(--accent-color);
+  background: var(--accent-color);
 }
 
 .release-notes-btn.primary:hover {
-  background: color-mix(in srgb, var(--accent-bg-soft) 24%, var(--accent-border-strong) 76%);
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
 }
 
 .release-notes-btn.secondary {

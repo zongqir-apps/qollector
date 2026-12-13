@@ -36,12 +36,26 @@
   font-weight: 500;
 }
 
-@keyframes fadeIn {
-  from {
-    opacity: 0;
+@media (max-width: 420px), (max-height: 500px) {
+  .drag-overlay {
+    padding: 16px;
   }
-  to {
-    opacity: 1;
+
+  .drag-overlay-content {
+    padding: 24px 18px;
+    border-width: 2px;
+    border-radius: 14px;
+    width: 100%;
+    max-width: 260px;
+  }
+
+  .drag-icon {
+    font-size: 44px;
+    margin-bottom: 10px;
+  }
+
+  .drag-text {
+    font-size: 15px;
   }
 }
 

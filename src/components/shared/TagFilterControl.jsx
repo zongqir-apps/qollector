@@ -53,7 +53,7 @@ function TagFilterControl({
         <FilterDropdown
           id={controlsId}
           className="tag-dropdown"
-          role="dialog"
+          role="region"
           onClose={onClose}
         >
           <div className="tag-dropdown-search">
@@ -65,6 +65,7 @@ function TagFilterControl({
               onKeyDown={onTagSearchInputKeyDown}
               className="tag-search-input"
               aria-controls={listboxId}
+              autoFocus
               onClick={(event) => event.stopPropagation()}
             />
           </div>
@@ -75,7 +76,7 @@ function TagFilterControl({
               className="tag-dropdown-list"
               options={options}
               selectedKeys={selectedTags}
-              isOptionSelected={(option) => selectedTags.includes(option.tag)}
+              isOptionSelected={(option) => Array.isArray(selectedTags) && selectedTags.includes(option.tag)}
               multiselect
               onSelect={(tag) => onToggleTag?.(tag)}
               renderOption={({ option, isSelected, isActive }) => (
@@ -99,7 +100,7 @@ function TagFilterControl({
           )}
           {selectedCount > 0 && (
             <div className="tag-dropdown-footer">
-              <button onClick={onClearTags} className="clear-selection-btn">
+              <button type="button" onClick={onClearTags} className="clear-selection-btn">
                 {clearAllText}
               </button>
             </div>

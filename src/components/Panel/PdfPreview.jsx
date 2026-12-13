@@ -20,7 +20,7 @@ function PdfPreview({ src }) {
         const pdfjsLib = await import('pdfjs-dist');
         if (cancelled) return;
         pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-          'pdfjs-dist/build/pdf.worker.mjs',
+          'pdfjs-dist/build/pdf.worker.min.mjs',
           import.meta.url,
         ).toString();
 
@@ -35,7 +35,12 @@ function PdfPreview({ src }) {
         if (!canvas) return;
 
         const ctx = canvas.getContext('2d');
-        if (!ctx) return;
+        if (!ctx) {
+          if (!cancelled) {
+            setRenderStatus({ src, error: true });
+          }
+          return;
+        }
 
         const containerWidth = containerRef.current?.clientWidth || 0;
         const desiredCssWidth = containerWidth > 0 ? Math.min(480, Math.max(220, containerWidth - 16)) : 400;
@@ -48,7 +53,7 @@ function PdfPreview({ src }) {
         canvas.width = Math.max(1, Math.floor(renderViewport.width));
         canvas.height = Math.max(1, Math.floor(renderViewport.height));
         canvas.style.width = `${Math.floor(cssViewport.width)}px`;
-        canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+        canvas.style.height = 'auto';
         canvas.style.maxWidth = '100%';
 
         renderTask = page.render({

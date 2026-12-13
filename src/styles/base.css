@@ -326,3 +326,22 @@ body {
   color: var(--state-error-fg);
   font-size: 12px;
 }
+
+/* Shared global keyframes */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -263,8 +263,14 @@
   margin-bottom: 6px;
 }
 
-.curl-runner-section-header.clickable {
+.curl-runner-section-toggle {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
   user-select: none;
 }
 
@@ -476,7 +482,7 @@
   word-break: break-all;
 }
 
-.spin-icon {
+.curl-box .spin-icon {
   animation: curl-spin var(--motion-toast) var(--ease-linear) infinite;
 }
 
@@ -497,11 +503,14 @@
   }
 
   .curl-runner-method-select {
-    width: 32%;
+    flex: 0 0 auto;
+    width: auto;
   }
 
   .curl-runner-url-input {
-    width: 65%;
+    flex: 1 1 160px;
+    min-width: 0;
+    width: auto;
   }
 
   .curl-runner-send-btn {

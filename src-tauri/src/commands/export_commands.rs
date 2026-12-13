@@ -115,7 +115,7 @@ impl From<&ClipboardItem> for ExportItem {
             code_language: item.code_language.clone(),
             tags: item.tags.clone(),
             user_note: item.user_note.clone(),
-            metadata: item.metadata.clone(),
+            metadata: crate::core::models::scrub_sensitive_metadata(item.metadata.as_deref()),
             is_pinned: item.is_pinned,
             is_favorite: item.is_favorite,
             pinned_at: item.pinned_at,
@@ -228,7 +228,11 @@ fn write_export_zip<W: Write + std::io::Seek>(
             let mut packed_image = false;
             if let Some(ref paths_str) = item.image_paths {
                 if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
-                    let original = paths["original"].as_str().unwrap_or("");
+                    let original = paths
+                        .get("original")
+                        .or_else(|| paths.get("raw"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     if !original.is_empty()
                         && crate::core::safe_open::is_path_within_dir(
                             std::path::Path::new(original),
@@ -252,7 +256,11 @@ fn write_export_zip<W: Write + std::io::Seek>(
                                 serde_json::Value::String(zip_path.clone()),
                             );
 
-                            if let Some(thumb) = paths["thumbnail"].as_str() {
+                            if let Some(thumb) = paths
+                                .get("thumbnail")
+                                .or_else(|| paths.get("thumb"))
+                                .and_then(|v| v.as_str())
+                            {
                                 if !thumb.is_empty()
                                     && crate::core::safe_open::is_path_within_dir(
                                         std::path::Path::new(thumb),
@@ -622,7 +630,7 @@ pub async fn import_data(
             embedding: None,
             tags: ei.tags.clone(),
             user_note: ei.user_note.clone(),
-            metadata: ei.metadata.clone(),
+            metadata: crate::core::models::scrub_sensitive_metadata(ei.metadata.as_deref()),
             is_pinned: ei.is_pinned,
             is_favorite: ei.is_favorite,
             is_deleted: false,

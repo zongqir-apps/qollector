@@ -1,52 +1,25 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
   Copy,
-  FileText,
-  Folder,
   GripVertical,
   Languages,
   Palette,
   Star,
 } from 'lucide-react';
-import {
-  formatHistoryCardTime,
-  getContentPreview,
-  getFileList,
-  getFileName,
-  getLinkPreviewTitle,
-  getRenderTruncatedContent,
-  isContentOverRenderThreshold,
-  isDateTimeCandidate,
-  parseUrl,
-} from '../../utils/formatters';
-import { isCurlCommand, parseCurl } from '../../utils/curlParser';
-import { getImageThumbnail } from '../../utils/imageHelpers';
-import { getTranslationFromMetadata } from '../../utils/translationHelpers';
-import { getSourceApp, getTags } from '../../utils/tagHelpers';
-import {
-  CARD_BACKGROUND_DEFAULT_ID,
-  getCardBackgroundIdFromMetadata,
-  getCardBackgroundPreset,
-} from '../../utils/cardBackgrounds';
+import useAppStore from '../../store/useAppStore';
 import { shouldIgnoreCardDoubleClickTarget } from '../../utils/previewInteractionPolicy';
+import useIsMounted from '../hooks/useIsMounted';
+import useCardViewModel from '../shared/useCardViewModel';
+import CardContentBody from '../shared/CardContentBody';
 import {
   CardColorPicker,
-  CardTranslatedBadge,
-  CardTruncationBanner,
   CardTypeIcon,
-  FileIconLazy,
-  getFileExtension,
-  isFolderPath,
   preventActionDrag,
   stopActionClick,
   stopActionPointerDown,
 } from '../shared/cardRenderHelpers';
-
-const CodeBlock = lazy(() => import('../CodeBlock/CodeBlock'));
-
-const getUserTags = (item) => getTags(item?.tags).filter((tag) => !tag.startsWith('AI:'));
 
 function CollectionCard({
   item,
@@ -78,57 +51,57 @@ function CollectionCard({
   onCopyTranslation,
 }) {
   const { t, i18n } = useTranslation();
+  const copyFeedbackKind = useAppStore((s) => (
+    s.copiedItemId === item.id && s.copyFeedbackSource === 'collection'
+      ? (s.lastCopyWasAutoPaste ? 'auto' : 'copied')
+      : null
+  ));
+  const isCopied = copyFeedbackKind !== null;
+
   const [showTranslation, setShowTranslation] = useState(false);
   const [copiedTranslation, setCopiedTranslation] = useState(false);
   const [isContentExpanded, setIsContentExpanded] = useState(false);
   const copiedTimerRef = useRef(null);
-  const mountedRef = useRef(true);
+  const mountedRef = useIsMounted();
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copiedTimerRef.current) {
-        clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = null;
-      }
-    };
+  useEffect(() => () => {
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
   }, []);
 
-  const itemTags = useMemo(() => getUserTags(item), [item]);
-  const sourceApp = useMemo(() => getSourceApp(item.metadata), [item.metadata]);
-  const translation = useMemo(() => getTranslationFromMetadata(item.metadata), [item.metadata]);
-  const cardBackground = useMemo(
-    () => getCardBackgroundPreset(getCardBackgroundIdFromMetadata(item.metadata)),
-    [item.metadata],
-  );
-  const hasCustomCardBackground = cardBackground.id !== CARD_BACKGROUND_DEFAULT_ID;
-  const isCurl = useMemo(
-    () => item.type_ === 'text' && Boolean(item.content) && isCurlCommand(item.content),
-    [item.type_, item.content],
-  );
-  const parsedCurl = useMemo(
-    () => (isCurl ? parseCurl(item.content) : null),
-    [isCurl, item.content],
-  );
-  const isDateTime = useMemo(
-    () => item.type_ === 'text' && Boolean(item.content) && isDateTimeCandidate(item.content),
-    [item.type_, item.content],
-  );
-  const parsedLink = useMemo(
-    () => (item.type_ === 'link' ? parseUrl(item.content || '') : null),
-    [item.type_, item.content],
-  );
-  const linkTitle = useMemo(
-    () => (parsedLink ? (getLinkPreviewTitle(item) || parsedLink.domain) : ''),
-    [parsedLink, item],
-  );
-  const fileEntries = useMemo(
-    () => (item.type_ === 'file' ? getFileList(item.content || '') : []),
-    [item.type_, item.content],
-  );
+  const viewModel = useCardViewModel({
+    item,
+    language: i18n.language,
+    timeTick,
+    justNowLabel: t('item.justNow'),
+    isContentExpanded,
+    showTranslation,
+    includeLegacyExplorerFiles: false,
+    fallbackToOcrText: true,
+  });
 
-  const timeLabel = formatHistoryCardTime(item.updated_at, i18n.language, timeTick, t('item.justNow'));
+  const {
+    timeLabel,
+    translation,
+    sourceApp,
+    userTags: itemTags,
+    cardBackground,
+    hasCustomCardBackground,
+    isCurl,
+    parsedCurl,
+    isDateTime,
+    parsedLink,
+    renderableFiles,
+    rawContent,
+    isTooLong,
+    contentToDisplay,
+    contentPreview,
+    translatedPreview,
+    imageOcrPreview,
+    userNote,
+  } = viewModel;
 
   const handleCardRef = useCallback((node) => {
     registerCardRef?.(item.id, node);
@@ -173,7 +146,7 @@ function CollectionCard({
       }
       copiedTimerRef.current = null;
     }, 1500);
-  }, [onCopyTranslation, translation]);
+  }, [mountedRef, onCopyTranslation, translation]);
 
   const handleSelectColor = useCallback((backgroundId) => {
     onBackgroundSelect?.(item, backgroundId);
@@ -183,177 +156,16 @@ function CollectionCard({
     setIsContentExpanded((prev) => !prev);
   }, []);
 
-  const rawBodyText = item.content || item.ocr_text || '';
-  const isTooLong = isContentOverRenderThreshold(rawBodyText);
-  const contentToDisplay = useMemo(() => (
-    (!isTooLong || isContentExpanded)
-      ? rawBodyText
-      : getRenderTruncatedContent(rawBodyText)
-  ), [rawBodyText, isTooLong, isContentExpanded]);
-  const textPreview = useMemo(() => (
-    isContentExpanded
-      ? getContentPreview(contentToDisplay, 20000)
-      : getContentPreview(contentToDisplay)
-  ), [contentToDisplay, isContentExpanded]);
-  const translatedPreview = useMemo(
-    () => (showTranslation && translation?.text ? getContentPreview(translation.text) : ''),
-    [showTranslation, translation],
-  );
-  const imageOcrPreview = useMemo(
-    () => (item.type_ === 'image' && item.ocr_text ? getContentPreview(item.ocr_text, 140) : ''),
-    [item.type_, item.ocr_text],
-  );
-
-  const userNote = typeof item?.user_note === 'string' ? item.user_note.trim() : '';
   const isPlainTextBody = !(item?.type_ === 'image' && item?.image_paths)
-    && item?.type_ !== 'link'
-    && item?.type_ !== 'file'
+    && !parsedLink
+    && renderableFiles.length === 0
     && !(item?.code_language && item?.content)
-    && !(parsedCurl)
+    && !parsedCurl
     && !(showTranslation && translation?.text);
   const showFooterNote = Boolean(userNote) && !isPlainTextBody;
   const visibleTags = itemTags.slice(0, collectionTagPreviewLimit);
   const hiddenTagsCount = Math.max(itemTags.length - collectionTagPreviewLimit, 0);
   const shouldShowFooter = showFooterNote || (!isMiniMode && itemTags.length > 0);
-
-  const renderTruncationBanner = () => {
-    if (!isTooLong) return null;
-    const sizeKb = (rawBodyText.length / 1024).toFixed(1);
-    return (
-      <CardTruncationBanner
-        sizeKb={sizeKb}
-        isExpanded={isContentExpanded}
-        tipText={t('item.contentTooLongCollapsed', { size: sizeKb })}
-        expandLabel={t('item.expandFullContent')}
-        collapseLabel={t('item.collapseContent')}
-        onToggleExpand={toggleExpand}
-      />
-    );
-  };
-
-  const renderBody = () => {
-    if (item.type_ === 'image' && item.image_paths) {
-      return (
-        <div className="collection-card-image panel-card-content-image">
-          <img className="panel-card-content-image-media" src={getImageThumbnail(item.image_paths)} alt="" loading="lazy" />
-          {imageOcrPreview && (
-            <div className="collection-card-image-ocr panel-card-image-ocr">{imageOcrPreview}</div>
-          )}
-        </div>
-      );
-    }
-
-    if (parsedLink) {
-      return (
-        <div className="collection-card-link panel-card-content-link">
-          <div className="collection-card-link-title panel-card-link-title">{linkTitle}</div>
-          <div className="collection-card-link-meta panel-card-link-meta">{parsedLink.domain}{parsedLink.path || ''}</div>
-        </div>
-      );
-    }
-
-    if (item.type_ === 'file') {
-      const visibleCount = isMiniMode ? 1 : 2;
-      const visibleFiles = fileEntries.slice(0, visibleCount);
-      return (
-        <div className="collection-card-files panel-card-content-files">
-          {visibleFiles.map((filePath, idx) => {
-            const name = getFileName(filePath);
-            const isFolder = isFolderPath(filePath);
-            const ext = getFileExtension(name);
-            return (
-              <div key={`${filePath}-${idx}`} className="collection-card-file-item panel-card-file-item">
-                {isFolder ? (
-                  <Folder size={14} className="file-icon panel-card-file-icon file-icon-folder" />
-                ) : (
-                  <Suspense fallback={<FileText size={14} className="file-icon panel-card-file-icon" />}>
-                    <div className="file-icon panel-card-file-icon">
-                      <FileIconLazy extension={ext} />
-                    </div>
-                  </Suspense>
-                )}
-                <span className="file-name panel-card-file-name" title={name}>{name}</span>
-                {!isFolder && ext && <span className="file-ext panel-card-file-ext">{ext}</span>}
-              </div>
-            );
-          })}
-          {fileEntries.length > visibleFiles.length && (
-            <div className="collection-card-file-more panel-card-file-more">+{fileEntries.length - visibleFiles.length}</div>
-          )}
-        </div>
-      );
-    }
-
-    if (showTranslation && translation?.text) {
-      return (
-        <div className="collection-card-text panel-card-content-text collection-card-translated">
-          <CardTranslatedBadge
-            label={t('item.translatedText')}
-            sourceLang={translation.source_lang}
-            targetLang={translation.target_lang}
-          />
-          {translatedPreview}
-        </div>
-      );
-    }
-
-    if (item.code_language && item.content) {
-      return (
-        <div className="compact-card-text-wrapper">
-          <Suspense fallback={<div className="collection-card-text panel-card-content-text">{textPreview}</div>}>
-            <CodeBlock code={contentToDisplay} language={item.code_language} maxLines={isContentExpanded ? 100 : 3} compact />
-          </Suspense>
-          {renderTruncationBanner()}
-        </div>
-      );
-    }
-
-    if (parsedCurl) {
-      return (
-        <div className="compact-card-curl panel-card-content-curl">
-          <div className="compact-curl-header">
-            <span className={`compact-curl-badge method-${(parsedCurl.method || 'GET').toLowerCase()}`}>
-              {parsedCurl.method || 'GET'}
-            </span>
-            <span className="compact-curl-path" title={parsedCurl.url}>
-              {parsedCurl.pathname || '/'}
-            </span>
-          </div>
-          <div className="compact-curl-preview">{textPreview}</div>
-          {renderTruncationBanner()}
-        </div>
-      );
-    }
-
-    return (
-      <div className="compact-card-text-wrapper">
-        <div className={`collection-card-text panel-card-content-text ${isContentExpanded ? 'is-content-expanded' : ''}`.trim()}>
-          {userNote && (
-            <div
-              className="compact-card-alias-header"
-              title={`${userNote} (${t('item.editNote')} F2)`}
-              draggable={false}
-              data-longpress-ignore="true"
-              onPointerDown={stopActionPointerDown}
-              onMouseDown={stopActionPointerDown}
-              onDragStart={preventActionDrag}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenQuickNote?.(item);
-              }}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-              }}
-            >
-              <span className="compact-card-alias-tag">{userNote}</span>
-            </div>
-          )}
-          {textPreview}
-        </div>
-        {renderTruncationBanner()}
-      </div>
-    );
-  };
 
   return (
     <article
@@ -368,6 +180,7 @@ function CollectionCard({
         isSortMode && 'sort-mode',
         isSortMode && isSortAnchor && 'sort-anchor',
         hasCustomCardBackground && 'custom-bg',
+        isCopied && 'copied',
       ].filter(Boolean).join(' ')}
       style={hasCustomCardBackground ? { '--collection-card-accent': cardBackground.accent } : undefined}
       role="button"
@@ -491,7 +304,32 @@ function CollectionCard({
         </div>
       </div>
       <div className="collection-card-body panel-card-body">
-        {renderBody()}
+        {isCopied && (
+          <div className="copy-success-toast">
+            <Check size={16} /> {copyFeedbackKind === 'auto' ? t('item.autoPasted') : t('item.copied')}
+          </div>
+        )}
+        <CardContentBody
+          variant="collection"
+          item={item}
+          isMiniMode={isMiniMode}
+          renderableFiles={renderableFiles}
+          parsedLink={parsedLink}
+          parsedCurl={parsedCurl}
+          translation={translation}
+          showTranslation={showTranslation}
+          translatedPreview={translatedPreview}
+          imageOcrPreview={imageOcrPreview}
+          rawContent={rawContent}
+          contentToDisplay={contentToDisplay}
+          contentPreview={contentPreview}
+          isTooLong={isTooLong}
+          isContentExpanded={isContentExpanded}
+          onToggleExpand={toggleExpand}
+          inlineUserNote={isPlainTextBody ? userNote : ''}
+          onOpenQuickNote={onOpenQuickNote}
+          t={t}
+        />
       </div>
       {shouldShowFooter && (
         <div className="collection-card-footer panel-card-footer">

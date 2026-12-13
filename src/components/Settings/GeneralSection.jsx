@@ -6,29 +6,30 @@ import {
   SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
   SUPPORTS_COPY_ON_SELECT,
 } from '../../store/modules/platformSupport';
+import useIsMounted from '../hooks/useIsMounted';
+import SettingToggleRow from './primitives/SettingToggleRow';
 
-const ACCENT_PRESETS = [
-  { key: 'blue',     light: '#007aff', dark: '#0a84ff' },
-  { key: 'purple',   light: '#af52de', dark: '#bf5af2' },
-  { key: 'pink',     light: '#ff2d55', dark: '#ff375f' },
-  { key: 'red',      light: '#ff3b30', dark: '#ff453a' },
-  { key: 'orange',   light: '#ff9500', dark: '#ff9f0a' },
-  { key: 'yellow',   light: '#ffcc00', dark: '#ffd60a' },
-  { key: 'green',    light: '#34c759', dark: '#30d158' },
-  { key: 'graphite', light: '#8e8e93', dark: '#98989d' },
-];
+const ACCENT_KEYS = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'graphite'];
+
+const normalizeLanguageSelectValue = (lang) => (
+  String(lang || '').toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN'
+);
 
 function GeneralSection({
   t,
   i18nLanguage,
   changeLanguage,
   generalConfig,
+  generalConfigLoaded = true,
   patchGeneralConfig,
   onThemeModeChange,
+  onSaveError,
+  onCloseSettings,
 }) {
   const [startupViewFeedback, setStartupViewFeedback] = useState(null);
   const [clearRecentDayPending, setClearRecentDayPending] = useState(false);
   const startupViewFeedbackTimerRef = useRef(null);
+  const mountedRef = useIsMounted();
   const supportsAutoPasteOnDoubleClick = SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK;
   const supportsCopyOnSelect = SUPPORTS_COPY_ON_SELECT;
 
@@ -39,14 +40,24 @@ function GeneralSection({
   }, []);
 
   const showStartupViewFeedback = (feedback, durationMs = 1800) => {
+    if (!mountedRef.current) return;
     setStartupViewFeedback(feedback);
     if (startupViewFeedbackTimerRef.current) {
       clearTimeout(startupViewFeedbackTimerRef.current);
     }
     if (durationMs > 0) {
       startupViewFeedbackTimerRef.current = setTimeout(() => {
-        setStartupViewFeedback(null);
+        if (mountedRef.current) setStartupViewFeedback(null);
       }, durationMs);
+    }
+  };
+
+  const persistToggle = async (patch) => {
+    onSaveError?.(null);
+    const result = await patchGeneralConfig(patch);
+    if (!result.ok && !result.skipped) {
+      console.error('Failed to save general toggle:', result.error);
+      onSaveError?.(result.error);
     }
   };
 
@@ -61,9 +72,13 @@ function GeneralSection({
         <div className="sg-row">
           <span>{t('settings.general.language')}</span>
           <select
-            value={i18nLanguage}
-            onChange={(e) => changeLanguage(e.target.value)}
+            value={normalizeLanguageSelectValue(i18nLanguage)}
+            disabled={!generalConfigLoaded}
+            onChange={(e) => {
+              void changeLanguage(e.target.value);
+            }}
             className="setting-select"
+            aria-label={t('settings.general.language')}
           >
             <option value="zh-CN">{t('aiAssistant.language.zh-CN')}</option>
             <option value="en-US">{t('aiAssistant.language.en-US')}</option>
@@ -73,62 +88,62 @@ function GeneralSection({
           <span>{t('settings.general.theme')}</span>
           <select
             value={generalConfig.theme_mode || 'system'}
+            disabled={!generalConfigLoaded}
             onChange={async (e) => {
               const newMode = e.target.value;
               const prevMode = generalConfig.theme_mode || 'system';
+              onSaveError?.(null);
               if (onThemeModeChange) onThemeModeChange(newMode);
               const result = await patchGeneralConfig({ theme_mode: newMode });
               if (!result.ok) {
                 console.error('Failed to save theme config:', result.error);
                 if (onThemeModeChange) onThemeModeChange(prevMode);
+                if (!result.skipped) onSaveError?.(result.error);
               }
             }}
             className="setting-select"
+            aria-label={t('settings.general.theme')}
           >
             <option value="system">{t('settings.general.themeSystem')}</option>
             <option value="light">{t('settings.general.themeLight')}</option>
             <option value="dark">{t('settings.general.themeDark')}</option>
           </select>
         </div>
-        <div className="sg-row" style={{ alignItems: 'center' }}>
+        <div className="sg-row sg-row-center">
           <span>{t('settings.general.accentColor')}</span>
-          <div style={{ display: 'flex', gap: 6 }}>
-            {ACCENT_PRESETS.map((preset) => {
-              const isDark = document.documentElement.classList.contains('dark-mode');
-              const color = isDark ? preset.dark : preset.light;
-              const isActive = (generalConfig.accent_color || 'blue') === preset.key;
+          <div className="accent-swatch-list" role="group" aria-label={t('settings.general.accentColor')}>
+            {ACCENT_KEYS.map((key) => {
+              const isActive = (generalConfig.accent_color || 'blue') === key;
               return (
                 <button
-                  key={preset.key}
-                  title={t(`settings.general.accent.${preset.key}`)}
-                  aria-label={t(`settings.general.accent.${preset.key}`)}
-                  style={{
-                    width: 22,
-                    height: 22,
-                    borderRadius: '50%',
-                    border: isActive ? '2px solid var(--text-primary)' : '2px solid transparent',
-                    background: color,
-                    cursor: 'pointer',
-                    padding: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'border-color 0.15s ease, transform 0.15s ease',
-                    transform: isActive ? 'scale(1.15)' : 'scale(1)',
-                  }}
+                  key={key}
+                  type="button"
+                  disabled={!generalConfigLoaded}
+                  title={t(`settings.general.accent.${key}`)}
+                  aria-label={t(`settings.general.accent.${key}`)}
+                  aria-pressed={isActive}
+                  className={`accent-swatch-btn accent-swatch-${key}${isActive ? ' active' : ''}`}
                   onClick={async () => {
                     const prevAccent = generalConfig.accent_color || 'blue';
-                    applyAccentColor(preset.key);
-                    const result = await patchGeneralConfig({ accent_color: preset.key });
+                    onSaveError?.(null);
+                    applyAccentColor(key);
+                    const result = await patchGeneralConfig({ accent_color: key });
                     if (!result.ok) {
                       console.error('Failed to save accent color:', result.error);
                       applyAccentColor(prevAccent);
+                      if (!result.skipped) onSaveError?.(result.error);
                     }
                   }}
                 >
                   {isActive && (
-                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
-                      <path d="M2 5.5L4 7.5L8 3" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                      <path
+                        d="M2 5.5L4 7.5L8 3"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
                     </svg>
                   )}
                 </button>
@@ -140,6 +155,7 @@ function GeneralSection({
           <span>{t('settings.general.startupDefaultView')}</span>
           <select
             value={generalConfig.startup_favorites_view_enabled ? 'favorites' : 'all'}
+            disabled={!generalConfigLoaded}
             onChange={async (e) => {
               const enableFavorites = e.target.value === 'favorites';
               const result = await patchGeneralConfig({ startup_favorites_view_enabled: enableFavorites });
@@ -152,6 +168,7 @@ function GeneralSection({
               }
             }}
             className="setting-select"
+            aria-label={t('settings.general.startupDefaultView')}
           >
             <option value="all">{t('settings.general.startupDefaultViewAll')}</option>
             <option value="favorites">{t('settings.general.startupDefaultViewFavorites')}</option>
@@ -170,6 +187,7 @@ function GeneralSection({
               <button
                 type="button"
                 className="test-btn"
+                disabled={!generalConfigLoaded}
                 onClick={async () => {
                   const wasActive = isCalmPresetActive;
                   const result = await patchGeneralConfig((current) => (
@@ -230,7 +248,9 @@ function GeneralSection({
                       message: t('settings.general.clearRecentDayFailed'),
                     }, 2600);
                   } finally {
-                    setClearRecentDayPending(false);
+                    if (mountedRef.current) {
+                      setClearRecentDayPending(false);
+                    }
                   }
                 }}
               >
@@ -251,15 +271,18 @@ function GeneralSection({
         </small>
       )}
 
-      <div className="setting-group" style={{ marginTop: 8 }}>
+      <div className="setting-group setting-group-spaced">
         <div className="sg-row">
           <span>{t('settings.general.startTour')}</span>
           <button
             type="button"
             className="save-btn"
             onClick={() => {
-              const { setShowSettings } = useAppStore.getState();
-              setShowSettings(false);
+              if (onCloseSettings) {
+                onCloseSettings();
+              } else {
+                useAppStore.getState().setShowSettings(false);
+              }
               setTimeout(() => {
                 const state = useAppStore.getState();
                 if (!state.lockStatusLoaded || (state.isLocked && state.hasPassword)) return;
@@ -275,174 +298,115 @@ function GeneralSection({
 
       <div className="setting-group-title section-title">{t('settings.general.featureModules')}</div>
       <div className="feature-toggles">
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.autoPaste')}</span>
-            <span className="toggle-desc">{t('settings.general.autoPasteHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={supportsAutoPasteOnDoubleClick && (generalConfig.auto_paste_on_double_click || false)}
-              disabled={!supportsAutoPasteOnDoubleClick}
-              onChange={(e) => {
-                if (!supportsAutoPasteOnDoubleClick) return;
-                void patchGeneralConfig({ auto_paste_on_double_click: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.copyOnSelect')}</span>
-            <span className="toggle-desc">{t('settings.general.copyOnSelectHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={supportsCopyOnSelect && (generalConfig.copy_on_select_enabled || false)}
-              disabled={!supportsCopyOnSelect}
-              onChange={(e) => {
-                if (!supportsCopyOnSelect) return;
-                void patchGeneralConfig({ copy_on_select_enabled: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.autoPaste')}
+          description={t('settings.general.autoPasteHint')}
+          checked={supportsAutoPasteOnDoubleClick && (generalConfig.auto_paste_on_double_click || false)}
+          disabled={!generalConfigLoaded || !supportsAutoPasteOnDoubleClick}
+          onChange={(checked) => {
+            if (!supportsAutoPasteOnDoubleClick) return;
+            void persistToggle({ auto_paste_on_double_click: checked });
+          }}
+        />
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.copyOnSelect')}
+          description={t('settings.general.copyOnSelectHint')}
+          checked={supportsCopyOnSelect && (generalConfig.copy_on_select_enabled || false)}
+          disabled={!generalConfigLoaded || !supportsCopyOnSelect}
+          onChange={(checked) => {
+            if (!supportsCopyOnSelect) return;
+            void persistToggle({ copy_on_select_enabled: checked });
+          }}
+        />
         {supportsCopyOnSelect && generalConfig.copy_on_select_enabled && (
           <>
-            <label className="setting-toggle-row" style={{ paddingLeft: 24, borderLeft: '2px solid var(--accent-color, #3b82f6)' }}>
-              <span className="toggle-label-group">
-                <span className="toggle-label">{t('settings.general.copyOnSelectDoubleClick')}</span>
-                <span className="toggle-desc">{t('settings.general.copyOnSelectDoubleClickHint')}</span>
-              </span>
-              <span className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={generalConfig.copy_on_select_double_click_enabled !== false}
-                  onChange={(e) => {
-                    void patchGeneralConfig({ copy_on_select_double_click_enabled: e.target.checked });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </span>
-            </label>
-            <label className="setting-toggle-row" style={{ paddingLeft: 24, borderLeft: '2px solid var(--accent-color, #3b82f6)' }}>
-              <span className="toggle-label-group">
-                <span className="toggle-label">{t('settings.general.copyOnSelectSmartReplace')}</span>
-                <span className="toggle-desc">{t('settings.general.copyOnSelectSmartReplaceHint')}</span>
-              </span>
-              <span className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={generalConfig.copy_on_select_smart_replace_enabled !== false}
-                  onChange={(e) => {
-                    void patchGeneralConfig({ copy_on_select_smart_replace_enabled: e.target.checked });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </span>
-            </label>
-            <label className="setting-toggle-row" style={{ paddingLeft: 24, borderLeft: '2px solid var(--accent-color, #3b82f6)' }}>
-              <span className="toggle-label-group">
-                <span className="toggle-label">{t('settings.general.copyOnSelectKeyFallback')}</span>
-                <span className="toggle-desc">{t('settings.general.copyOnSelectKeyFallbackHint')}</span>
-              </span>
-              <span className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={Boolean(generalConfig.copy_on_select_key_fallback_enabled)}
-                  onChange={(e) => {
-                    void patchGeneralConfig({ copy_on_select_key_fallback_enabled: e.target.checked });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </span>
-            </label>
+            <SettingToggleRow
+              className="setting-toggle-row"
+              indented
+              label={t('settings.general.copyOnSelectDoubleClick')}
+              description={t('settings.general.copyOnSelectDoubleClickHint')}
+              checked={generalConfig.copy_on_select_double_click_enabled !== false}
+              disabled={!generalConfigLoaded}
+              onChange={(checked) => {
+                void persistToggle({ copy_on_select_double_click_enabled: checked });
+              }}
+            />
+            <SettingToggleRow
+              className="setting-toggle-row"
+              indented
+              label={t('settings.general.copyOnSelectSmartReplace')}
+              description={t('settings.general.copyOnSelectSmartReplaceHint')}
+              checked={generalConfig.copy_on_select_smart_replace_enabled !== false}
+              disabled={!generalConfigLoaded}
+              onChange={(checked) => {
+                void persistToggle({ copy_on_select_smart_replace_enabled: checked });
+              }}
+            />
+            <SettingToggleRow
+              className="setting-toggle-row"
+              indented
+              label={t('settings.general.copyOnSelectKeyFallback')}
+              description={t('settings.general.copyOnSelectKeyFallbackHint')}
+              checked={Boolean(generalConfig.copy_on_select_key_fallback_enabled)}
+              disabled={!generalConfigLoaded}
+              onChange={(checked) => {
+                void persistToggle({ copy_on_select_key_fallback_enabled: checked });
+              }}
+            />
           </>
         )}
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.copyQollectSourceItems')}</span>
-            <span className="toggle-desc">{t('settings.general.copyQollectSourceItemsHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={generalConfig.copy_qollect_source_items || false}
-              onChange={(e) => {
-                void patchGeneralConfig({ copy_qollect_source_items: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.filterNoiseDigits')}</span>
-            <span className="toggle-desc">{t('settings.general.filterNoiseDigitsHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={generalConfig.filter_noise_digits_enabled !== false}
-              onChange={(e) => {
-                void patchGeneralConfig({ filter_noise_digits_enabled: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.ignoreSensitiveClipboard')}</span>
-            <span className="toggle-desc">{t('settings.general.ignoreSensitiveClipboardHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={generalConfig.ignore_sensitive_clipboard_enabled !== false}
-              onChange={(e) => {
-                void patchGeneralConfig({ ignore_sensitive_clipboard_enabled: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.collapseDuplicateItems')}</span>
-            <span className="toggle-desc">{t('settings.general.collapseDuplicateItemsHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={generalConfig.collapse_duplicate_items_enabled !== false}
-              onChange={(e) => {
-                void patchGeneralConfig({ collapse_duplicate_items_enabled: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
-        <label className="setting-toggle-row">
-          <span className="toggle-label-group">
-            <span className="toggle-label">{t('settings.general.autostart')}</span>
-            <span className="toggle-desc">{t('settings.general.autostartHint')}</span>
-          </span>
-          <span className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={generalConfig.autostart_enabled || false}
-              onChange={(e) => {
-                void patchGeneralConfig({ autostart_enabled: e.target.checked });
-              }}
-            />
-            <span className="toggle-slider" />
-          </span>
-        </label>
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.copyQollectSourceItems')}
+          description={t('settings.general.copyQollectSourceItemsHint')}
+          checked={generalConfig.copy_qollect_source_items || false}
+          disabled={!generalConfigLoaded}
+          onChange={(checked) => {
+            void persistToggle({ copy_qollect_source_items: checked });
+          }}
+        />
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.filterNoiseDigits')}
+          description={t('settings.general.filterNoiseDigitsHint')}
+          checked={generalConfig.filter_noise_digits_enabled !== false}
+          disabled={!generalConfigLoaded}
+          onChange={(checked) => {
+            void persistToggle({ filter_noise_digits_enabled: checked });
+          }}
+        />
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.ignoreSensitiveClipboard')}
+          description={t('settings.general.ignoreSensitiveClipboardHint')}
+          checked={generalConfig.ignore_sensitive_clipboard_enabled !== false}
+          disabled={!generalConfigLoaded}
+          onChange={(checked) => {
+            void persistToggle({ ignore_sensitive_clipboard_enabled: checked });
+          }}
+        />
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.collapseDuplicateItems')}
+          description={t('settings.general.collapseDuplicateItemsHint')}
+          checked={generalConfig.collapse_duplicate_items_enabled !== false}
+          disabled={!generalConfigLoaded}
+          onChange={(checked) => {
+            void persistToggle({ collapse_duplicate_items_enabled: checked });
+          }}
+        />
+        <SettingToggleRow
+          className="setting-toggle-row"
+          label={t('settings.general.autostart')}
+          description={t('settings.general.autostartHint')}
+          checked={generalConfig.autostart_enabled || false}
+          disabled={!generalConfigLoaded}
+          onChange={(checked) => {
+            void persistToggle({ autostart_enabled: checked });
+          }}
+        />
       </div>
     </div>
   );

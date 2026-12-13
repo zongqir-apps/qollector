@@ -28,16 +28,21 @@ export default function useCollectionBackendData({
   const selectedCollectionTags = useAppStore((s) => s.collectionSelectedTags);
   const setSelectedCollectionTags = useAppStore((s) => s.setCollectionSelectedTags);
   const inFlightReorderCountRef = useRef(0);
+  const deferredSyncNeededRef = useRef(false);
+  const [collectionRefreshNonce, setCollectionRefreshNonce] = useState(0);
   const markReorderStart = useCallback(() => {
     inFlightReorderCountRef.current += 1;
   }, []);
   const markReorderEnd = useCallback(() => {
     inFlightReorderCountRef.current = Math.max(0, inFlightReorderCountRef.current - 1);
+    if (inFlightReorderCountRef.current === 0 && deferredSyncNeededRef.current) {
+      deferredSyncNeededRef.current = false;
+      setCollectionRefreshNonce((current) => current + 1);
+    }
   }, []);
   const [collectionTagQuery, setCollectionTagQuery] = useState('');
   const [debouncedCollectionTagQuery, setDebouncedCollectionTagQuery] = useState('');
   const [backendCollectionUserTags, setBackendCollectionUserTags] = useState([]);
-  const [collectionRefreshNonce, setCollectionRefreshNonce] = useState(0);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
 
   const [loadState, setLoadState] = useState(() => ({
@@ -101,8 +106,9 @@ export default function useCollectionBackendData({
 
   useEffect(() => {
     // Skip overwriting optimistic drag-and-drop ordering while a reorder IPC is still in flight;
-    // the reorder queue triggers a clean sync after settling.
+    // mark deferred sync so markReorderEnd triggers a clean refresh once settled.
     if (inFlightReorderCountRef?.current > 0) {
+      deferredSyncNeededRef.current = true;
       return undefined;
     }
     let cancelled = false;
@@ -439,6 +445,7 @@ export default function useCollectionBackendData({
     allFavoriteItems,
     collectionItems,
     allCollectionTags,
+    totalCollectionTagsCount: collectionAvailableTags.length,
     visibleCollectionTags,
     collectionTagCounts,
     sessionUnfavoritedMapRef,

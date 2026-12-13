@@ -25,6 +25,12 @@ function parseArgs(argv) {
       result.maxChangedRatio = Number(arg.split('=')[1]);
     }
   });
+  if (!Number.isFinite(result.threshold) || result.threshold < 0) {
+    throw new Error(`Invalid --threshold value: ${result.threshold}`);
+  }
+  if (!Number.isFinite(result.maxChangedRatio) || result.maxChangedRatio < 0 || result.maxChangedRatio > 1) {
+    throw new Error(`Invalid --maxChangedRatio value: ${result.maxChangedRatio}`);
+  }
   return result;
 }
 

@@ -10,7 +10,8 @@
     "copy": "复制",
     "retry": "重试",
     "untitled": "(无标题)",
-    "defaultPortPlaceholder": "{{port}} (默认)"
+    "defaultPortPlaceholder": "{{port}} (默认)",
+    "listSeparator": "；"
   },
   "app": {
     "title": "Qollect",
@@ -86,7 +87,6 @@
       "addFromSearchPending": "正在添加...",
       "addToHistoryFromSearch": "存入历史流",
       "addToHistoryFromSearchPending": "正在存入...",
-      "addedToWorkbench": "已添加到收藏",
       "addedToFavorites": "已添加到收藏",
       "addedToHistory": "已存入历史流",
       "undoAddSuccess": "已撤销刚刚添加的内容",
@@ -211,7 +211,9 @@
     "emailNotConfigured": "未配置发件邮箱，请先前往设置开启",
     "contentTooLongCollapsed": "内容过长 ({{size}} KB)，已折叠查看",
     "expandFullContent": "展开查看全量",
-    "collapseContent": "收起内容"
+    "collapseContent": "收起内容",
+    "copyFailed": "复制失败，请重试",
+    "copySkippedQollectSource": "来源为 Qollect，已按设置跳过复制"
   },
   "edit": {
     "note": "备注:",
@@ -473,7 +475,8 @@
       }
     },
     "about": {
-      "website": "官网"
+      "website": "官网",
+      "contact": "联系作者"
     },
     "shortcuts": {
       "globalHotkeys": "全局快捷键",
@@ -492,7 +495,9 @@
       "platformNotice": "提示：macOS 的 Command 键会映射为 Super；部分系统保留的快捷键无法使用。",
       "recordReserved": "{{shortcut}} 已被系统占用，请换一个组合。",
       "occupiedHint": "已自动保留之前可用的快捷键。你可以试试 Ctrl+Alt+X 或 Ctrl+Shift+V 等其他组合。",
-      "occupiedHintOne": "已自动保留之前可用的快捷键。{{platform}} 建议使用：{{shortcut}}。"
+      "occupiedHintOne": "已自动保留之前可用的快捷键。{{platform}} 建议使用：{{shortcut}}。",
+      "currentOs": "当前系统",
+      "saveFailed": "保存快捷键失败"
     },
     "share": {
       "e2eeTitle": "端到端加密极速分享架构",
@@ -503,7 +508,16 @@
       "viewDocTooltip": "查看如何 3 分钟基于 Cloudflare Worker 免费自建专属中继",
       "testConnection": "测试连接",
       "testSuccess": "中继服务连接正常",
-      "testFailed": "连接失败"
+      "testFailed": "连接失败",
+      "testFailedWithReason": "连接测试失败：{{reason}}",
+      "testTimeout": "连接超时（{{seconds}} 秒）",
+      "testNetworkError": "网络异常或服务不可达"
+    },
+    "loadFailed": "加载设置失败：{{error}}",
+    "unsavedChangesHint": "存在未保存的设置更改",
+    "secret": {
+      "show": "显示密钥",
+      "hide": "隐藏密钥"
     }
   },
   "dragDrop": {
@@ -549,7 +563,6 @@
     "toggleWindowPinFailed": "切换窗口固定失败: {{error}}"
   },
   "editModal": {
-    "newTitle": "快速添加",
     "editTitle": "编辑卡片",
     "editContentTitle": "编辑原文",
     "content": "内容",
@@ -564,13 +577,13 @@
     "savePrimary": "保存",
     "saveHint": "保存 (Ctrl+Enter)",
     "cancelHint": "取消 (Esc)",
-    "quickAddTip": "快速记录 · 内容将自动添加到工作台",
-    "saveAndContinue": "保存并继续",
-    "savedToast": "已保存到工作台",
-    "unpin": "取消固定，可自由拖动位置",
-    "pin": "固定在窗口最前面",
+    "savedToast": "已保存",
     "imagePreview": "图片预览",
-    "charCount": "{{count}} 字"
+    "charCount": "{{count}} 字",
+    "tagDuplicate": "该标签已存在",
+    "tagReserved": "系统保留前缀（AI:/来源:/类型:）不可手动添加",
+    "discardChangesHint": "存在未保存的修改，确定放弃吗？",
+    "discardChangesConfirm": "放弃修改"
   },
   "lock": {
     "title": "应用已锁定",
@@ -651,7 +664,8 @@
     "runtimeLogTitle": "运行诊断日志 (runtime.log)",
     "loadingLog": "正在加载日志...",
     "emptyLog": "暂无日志记录",
-    "loadFailed": "加载诊断信息失败：{{error}}"
+    "loadFailed": "加载诊断信息失败：{{error}}",
+    "memoryUsageValue": "应用 {{app}} · WebView2 {{webview}}"
   },
   "errorBoundary": {
     "title": "界面遇到意外错误",
@@ -693,13 +707,8 @@
     "batchActionFailed": "批量操作失败: {{error}}",
     "batchAiFailed": "批量 AI 处理失败: {{error}}",
     "clearSelection": "取消选中",
-    "delete": "删除"
-  },
-  "workbench": {
-    "backToWorkbench": "返回工作台",
-    "copySkippedQollectSource": "来源为 Qollect，已按设置跳过复制",
-    "moreActions": "操作",
-    "undo": "撤销"
+    "delete": "删除",
+    "confirmDeletePressAgain": "再次按 Delete 确认删除已选的 {{count}} 项"
   },
   "collection": {
     "longTermStorageHint": "收藏区用于长期保存重要内容，便于后续随时回看和复用。",
@@ -743,7 +752,9 @@
       "code": "代码",
       "image": "图片",
       "file": "文件",
-      "link": "链接"
+      "link": "链接",
+      "html": "富文本",
+      "rtf": "RTF 文本"
     },
     "back": "返回原文",
     "replaceOriginal": "替换原卡片",
@@ -756,7 +767,6 @@
     "actionPrompt": "提示词 (Prompt)",
     "actionNamePlaceholder": "例如：核心要点",
     "actionPromptPlaceholder": "输入发送给 AI 的核心系统指令...",
-    "saveAction": "保存",
     "deleteAction": "删除动作",
     "resetAction": "恢复默认提示词",
     "resetAllActions": "恢复默认预设",
@@ -775,7 +785,10 @@
     "switchToGeneral": "切换为通用文本预设",
     "switchToCodeLog": "切换为代码/排错预设",
     "scenarioSwitchedCode": "已切换为代码/排错动作",
-    "scenarioSwitchedText": "已切换为通用文本动作"
+    "scenarioSwitchedText": "已切换为通用文本动作",
+    "discardConfirmHint": "存在未保存的修改，再次点击取消或按 Esc 将放弃",
+    "resetAllConfirm": "再次点击确认恢复全部预设",
+    "storageSaveFailed": "保存动作配置失败，本地存储空间可能已满"
   },
   "panel": {
     "preview": "预览详情",
@@ -834,7 +847,9 @@
     "privacyDetail": "当前内容较长或为多媒体文件，将在本机通过 AES-256-GCM 硬件级加密后通过临时中继流转。10 分钟后物理销毁，解密密钥仅保存在生成的二维码中，服务器无权查看明文。",
     "confirmUpload": "加密并生成分享码",
     "orSendViaEmail": "或者直接发送到邮箱",
-    "sendToMyEmail": "一键发到 {{email}}"
+    "sendToMyEmail": "一键发到 {{email}}",
+    "cancelUpload": "取消上传",
+    "failedWithReason": "分享失败：{{error}}"
   },
   "update": {
     "available": "发现新版本 {{version}}",
@@ -906,7 +921,8 @@
       "hover": "悬浮预览",
       "workbench": "工作区",
       "collection": "收藏区",
-      "global": "全局"
+      "global": "全局",
+      "compare": "对比"
     },
     "mode": {
       "mini": "已切换到迷你模式",
@@ -985,7 +1001,8 @@
     "time": "耗时",
     "size": "大小",
     "error": "请求出错",
-    "requestFailed": "网络请求失败"
+    "requestFailed": "网络请求失败",
+    "invalidJsonFormat": "请求体不是有效的 JSON，无法格式化"
   },
   "transforms": {
     "unicodeDecode": "解码 Unicode",

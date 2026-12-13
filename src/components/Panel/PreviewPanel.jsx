@@ -12,14 +12,16 @@ import {
   isDateTimeCandidate,
   parsePureColorText,
 } from '../../utils/formatters';
-import { hasActiveModalOverlay, isEditableElement } from '../../utils/domHelpers';
-import { getTags } from '../../utils/tagHelpers';
-import { getUserTags as getUserTagsSvc } from '../../services/clipboardService';
+import { getTags, hasReservedTagPrefix, parseSystemTag } from '../../utils/tagHelpers';
 import { getAiRetrievalFromMetadata } from '../../utils/filenameNaming';
 import ImageLightbox from '../ImageLightbox/ImageLightbox';
 import { isCurlCommand } from '../../utils/curlParser';
 import { resolveMatchingTransforms } from '../../utils/transforms/index.js';
 import { sendClipboardItemViaEmail } from '../../services/emailRelayService';
+import useBackendUserTags from '../../hooks/useBackendUserTags';
+import useIsMounted from '../hooks/useIsMounted';
+import usePreviewHydratedItem from './hooks/usePreviewHydratedItem';
+import usePreviewKeyboardShortcuts from './hooks/usePreviewKeyboardShortcuts';
 import PreviewHeaderNav from './PreviewHeaderNav';
 import PreviewContentBody from './PreviewContentBody';
 import PreviewToolbar from './PreviewToolbar';
@@ -28,63 +30,14 @@ const AIAssistantWorkspace = lazy(() => import('../../features/ai-assistant/comp
 
 function PreviewPanel() {
   const { t } = useTranslation();
-  const previewItem = useAppStore((s) => s.previewItem);
   const backFromPreview = useAppStore((s) => s.backFromPreview);
   const setRightPanelEnabled = useAppStore((s) => s.setRightPanelEnabled);
-  const previewItemId = previewItem?.id ?? null;
-  const livePreviewItem = useAppStore(useCallback(
-    (state) => {
-      if (!previewItemId) return null;
-      return state.itemsById?.get(previewItemId) || null;
-    },
-    [previewItemId],
-  ));
+  const item = usePreviewHydratedItem();
 
   const handleEmptyBack = useCallback(() => {
     backFromPreview();
     setRightPanelEnabled(false);
   }, [backFromPreview, setRightPanelEnabled]);
-
-  // Prefer hydrated preview payload while still inheriting fast-changing flags from list state.
-  const item = useMemo(() => {
-    if (!previewItemId) return null;
-    const latest = livePreviewItem;
-    if (!latest) return previewItem;
-
-    const latestUpdatedAt = Number(latest.updated_at || 0);
-    const previewUpdatedAt = Number(previewItem?.updated_at || 0);
-    const latestIsNewer = latestUpdatedAt > previewUpdatedAt;
-    const latestHasFullContent = !latest.content_truncated && latest.content != null;
-    const latestHasFullOcr = !latest.ocr_truncated && latest.ocr_text != null;
-
-    const hasHydratedContent = Boolean(
-      previewItem
-      && !previewItem.content_truncated
-      && previewItem.content != null
-      && !(latestIsNewer && latestHasFullContent)
-    );
-    const hasHydratedOcr = Boolean(
-      previewItem
-      && !previewItem.ocr_truncated
-      && previewItem.ocr_text != null
-      && !(latestIsNewer && latestHasFullOcr)
-    );
-
-    return {
-      ...latest,
-      content: hasHydratedContent ? previewItem.content : (latest.content ?? previewItem?.content),
-      original_content: (latestIsNewer && latest.original_content != null)
-        ? latest.original_content
-        : (previewItem?.original_content ?? latest.original_content),
-      ocr_text: hasHydratedOcr ? previewItem.ocr_text : (latest.ocr_text ?? previewItem?.ocr_text),
-      content_truncated: hasHydratedContent
-        ? false
-        : (latestHasFullContent ? false : Boolean(previewItem?.content_truncated ?? latest.content_truncated)),
-      ocr_truncated: hasHydratedOcr
-        ? false
-        : (latestHasFullOcr ? false : Boolean(previewItem?.ocr_truncated ?? latest.ocr_truncated)),
-    };
-  }, [livePreviewItem, previewItem, previewItemId]);
 
   if (!item) {
     return (
@@ -128,8 +81,6 @@ function PreviewPanelContent({ item }) {
   const [showMarkdownRaw, setShowMarkdownRaw] = useState(false);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
-  const [debouncedTagSuggestionQuery, setDebouncedTagSuggestionQuery] = useState('');
-  const [backendUserTags, setBackendUserTags] = useState([]);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
 
   const toolbarCopyTimerRef = useRef(null);
@@ -141,7 +92,7 @@ function PreviewPanelContent({ item }) {
   const previewBodyRef = useRef(null);
   const noteSectionRef = useRef(null);
   const wasNoteEditingRef = useRef(false);
-  const isMountedRef = useRef(true);
+  const isMountedRef = useIsMounted();
   const editHydrateReqSeqRef = useRef(0);
 
   const backFromPreview = useAppStore((s) => s.backFromPreview);
@@ -158,21 +109,25 @@ function PreviewPanelContent({ item }) {
   const patchPreviewItem = useAppStore((s) => s.patchPreviewItem);
   const patchItemInStore = useAppStore((s) => s.patchItemInStore);
   const deleteItem = useAppStore((s) => s.deleteItem);
-  const copiedItemId = useAppStore((s) => s.copiedItemId);
-  const copyFeedbackSource = useAppStore((s) => s.copyFeedbackSource);
-  const generatingAI = useAppStore((s) => s.generatingAI);
+  const isCopied = useAppStore((s) => s.copiedItemId === item.id && s.copyFeedbackSource === 'preview');
+  const isGeneratingAI = useAppStore((s) => (
+    s.generatingAI === item.id || (Array.isArray(s.generatingAiIds) && s.generatingAiIds.includes(item.id))
+  ));
   const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const ocrProcessing = useAppStore((s) => s.ocrProcessing);
+  const isOcrProcessing = useAppStore((s) => (
+    s.ocrProcessing === item.id || (Array.isArray(s.ocrProcessingIds) && s.ocrProcessingIds.includes(item.id))
+  ));
   const itemsRevision = useAppStore((s) => s.itemsRevision);
   const openShareModal = useAppStore((s) => s.openShareModal);
+  const historyStreamEnabled = useAppStore((s) => s.historyStreamEnabled);
   const historyTagShortcutEnabled = useAppStore((s) => s.historyTagShortcutEnabled);
-  const selectedItemIds = useAppStore((s) => s.selectedItemIds);
+  const selectedItemCount = useAppStore((s) => s.selectedItemIds.length);
   const emailRelayConfig = useAppStore((s) => s.emailRelayConfig);
   const textChunkSplitterEnabled = useAppStore((s) => s.textChunkSplitterEnabled);
   const emailRelayEnabled = useAppStore((s) => s.emailRelayEnabled);
 
   const editingNoteId = useAppStore((s) => s.editingNoteId);
-  const editNote = useAppStore((s) => s.editNote);
+  const editNote = useAppStore((s) => (s.editingNoteId === item.id ? s.editNote : ''));
   const setEditNote = useAppStore((s) => s.setEditNote);
   const startEditNote = useAppStore((s) => s.startEditNote);
   const saveNote = useAppStore((s) => s.saveNote);
@@ -183,7 +138,7 @@ function PreviewPanelContent({ item }) {
   const collectionSelectedTags = useAppStore((s) => s.collectionSelectedTags);
   const toggleCollectionTag = useAppStore((s) => s.toggleCollectionTag);
   const addingTagItemId = useAppStore((s) => s.addingTagItemId);
-  const newTagInput = useAppStore((s) => s.newTagInput);
+  const newTagInput = useAppStore((s) => (s.addingTagItemId === item.id ? s.newTagInput : ''));
   const setNewTagInput = useAppStore((s) => s.setNewTagInput);
   const startAddTag = useAppStore((s) => s.startAddTag);
   const cancelAddTag = useAppStore((s) => s.cancelAddTag);
@@ -196,10 +151,9 @@ function PreviewPanelContent({ item }) {
   const itemMetadata = item?.metadata;
   const itemOcrText = item?.ocr_text;
 
-  const isCopied = copiedItemId === item.id && copyFeedbackSource === 'preview';
-  const tags = getTags(item.tags);
-  const hasAITags = tags.some((tag) => tag.startsWith('AI:'));
-  const shouldShowAIButton = aiEnabled && itemType === 'text' && itemContent && !hasAITags;
+  const tags = useMemo(() => getTags(item.tags), [item.tags]);
+  const hasAITags = useMemo(() => tags.some((tag) => tag.startsWith('AI:')), [tags]);
+  const shouldShowAIButton = Boolean(aiEnabled && itemType === 'text' && itemContent && !hasAITags);
   const shouldShowOCRButton = Boolean(itemType === 'image' && !itemOcrText);
 
   const textOpenableUrls = useMemo(() => (
@@ -245,10 +199,10 @@ function PreviewPanelContent({ item }) {
 
   const contentToDisplay = useMemo(() => {
     if (showDecodedView && previewableRule) {
-      return previewableRule.apply(itemContent, { language: i18n.language });
+      return previewableRule.apply(itemContent, { language: i18n.language, code_language: itemCodeLanguage });
     }
     return itemContent || '';
-  }, [showDecodedView, previewableRule, itemContent, i18n.language]);
+  }, [showDecodedView, previewableRule, itemContent, i18n.language, itemCodeLanguage]);
 
   const openButtonTitle = (itemType === 'file' || textOpenablePaths.length > 0) ? t('item.openFile') : t('item.openLink');
   const previewTypeClass = itemCodeLanguage ? 'type-code' : `type-${itemType || 'text'}`;
@@ -275,49 +229,17 @@ function PreviewPanelContent({ item }) {
   }, []);
 
   useEffect(() => {
-    isMountedRef.current = true;
     const selection = window.getSelection();
     if (selection && selection.rangeCount > 0) {
       selection.removeAllRanges();
     }
     return () => {
-      isMountedRef.current = false;
       if (toolbarCopyTimerRef.current) clearTimeout(toolbarCopyTimerRef.current);
       if (previewToastTimerRef.current) clearTimeout(previewToastTimerRef.current);
       if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
       if (openFeedbackTimerRef.current) clearTimeout(openFeedbackTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    const handleGlobalSelectAll = (e) => {
-      if (isEditingContent) return;
-      if (e.isComposing || e.nativeEvent?.isComposing) return;
-      if (hasActiveModalOverlay()) return;
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'a') return;
-      if (isEditableElement(e.target)) return;
-
-      const panelEl = panelRef.current;
-      if (!panelEl || panelEl.offsetParent === null) return;
-
-      const target = e.target;
-      const activeElement = document.activeElement;
-      const targetInsidePanel = target instanceof Node && panelEl.contains(target);
-      const activeInsidePanel = activeElement instanceof Node && panelEl.contains(activeElement);
-      const bodyTarget = target === document.body || target === document.documentElement;
-      if (!targetInsidePanel && !activeInsidePanel && !bodyTarget) return;
-
-      if (selectPreviewContent()) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    window.addEventListener('keydown', handleGlobalSelectAll, true);
-    return () => {
-      window.removeEventListener('keydown', handleGlobalSelectAll, true);
-    };
-  }, [isEditingContent, selectPreviewContent]);
 
   const showPreviewToast = useCallback((message, duration = 2000) => {
     if (!message || !isMountedRef.current) return;
@@ -331,9 +253,16 @@ function PreviewPanelContent({ item }) {
       }
       previewToastTimerRef.current = null;
     }, duration);
-  }, []);
+  }, [isMountedRef]);
 
-  const handleStartEditContent = async () => {
+  const getCopyFailureMessage = useCallback(() => {
+    const reason = useAppStore.getState().lastCopyFailureReason;
+    return reason === 'skipped-internal'
+      ? t('item.copySkippedQollectSource')
+      : t('item.copyFailed');
+  }, [t]);
+
+  const handleStartEditContent = useCallback(async () => {
     const targetId = item?.id;
     if (!targetId) return;
     const reqSeq = ++editHydrateReqSeqRef.current;
@@ -366,33 +295,45 @@ function PreviewPanelContent({ item }) {
     }
     setEditContent(targetItem?.content || '');
     setIsEditingContent(true);
-  };
+  }, [cancelNoteEdit, isMountedRef, item, patchPreviewItem, showPreviewToast, t]);
 
-  const handleContentKeyDown = (e) => {
+  const handleContentKeyDown = useCallback((e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       if (selectPreviewContent()) {
         e.preventDefault();
         e.stopPropagation();
       }
     }
-  };
+  }, [selectPreviewContent]);
 
-  const handleContentDoubleClick = async () => {
+  const handleContentDoubleClick = useCallback(async () => {
     if (item.type_ === 'file') {
       await handleOpenItem(item);
       return;
     }
     if (contentToDisplay) {
-      await handleCopyPlainText(contentToDisplay, 'preview');
+      const ok = await handleCopyPlainText(contentToDisplay, 'preview');
+      if (ok === false && isMountedRef.current) {
+        showPreviewToast(getCopyFailureMessage());
+      }
     } else if (item.type_ === 'image') {
       const copied = await handleCopy(item, 'preview');
-      if (!copied) {
-        showPreviewToast(t('workbench.copySkippedQollectSource'));
+      if (!copied && isMountedRef.current) {
+        showPreviewToast(getCopyFailureMessage());
       }
     }
-  };
+  }, [
+    contentToDisplay,
+    getCopyFailureMessage,
+    handleCopy,
+    handleCopyPlainText,
+    handleOpenItem,
+    isMountedRef,
+    item,
+    showPreviewToast,
+  ]);
 
-  const handleDeleteClick = () => {
+  const handleDeleteClick = useCallback(() => {
     if (showDeleteConfirm) {
       if (deleteConfirmTimerRef.current) {
         clearTimeout(deleteConfirmTimerRef.current);
@@ -408,15 +349,18 @@ function PreviewPanelContent({ item }) {
       clearTimeout(deleteConfirmTimerRef.current);
     }
     deleteConfirmTimerRef.current = setTimeout(() => {
-      setShowDeleteConfirm(false);
+      if (isMountedRef.current) {
+        setShowDeleteConfirm(false);
+      }
       deleteConfirmTimerRef.current = null;
     }, 3000);
-  };
+  }, [deleteItem, isMountedRef, item, showDeleteConfirm, showPreviewToast, t]);
 
-  const handleQuickSendEmail = async (e) => {
+  const emailFromAddress = emailRelayConfig?.from_address || '';
+  const handleQuickSendEmail = useCallback(async (e) => {
     e?.stopPropagation();
     if (!item || isSendingEmail) return;
-    if (!emailRelayConfig?.from_address) {
+    if (!emailFromAddress) {
       showPreviewToast(t('item.emailNotConfigured'));
       return;
     }
@@ -427,7 +371,7 @@ function PreviewPanelContent({ item }) {
         recipients: [],
       });
       if (!isMountedRef.current) return;
-      showPreviewToast(t('item.sentToEmailToast', { email: recipients || emailRelayConfig.from_address }));
+      showPreviewToast(t('item.sentToEmailToast', { email: recipients || emailFromAddress }));
     } catch (err) {
       console.error('Send clipboard item via email failed:', err);
       if (!isMountedRef.current) return;
@@ -437,10 +381,10 @@ function PreviewPanelContent({ item }) {
         setIsSendingEmail(false);
       }
     }
-  };
+  }, [emailFromAddress, isMountedRef, isSendingEmail, item, showPreviewToast, t]);
 
   const handleTriggerOCR = useCallback(async () => {
-    if (!item || item.type_ !== 'image' || ocrProcessing === item.id) return;
+    if (!item || item.type_ !== 'image' || isOcrProcessing) return;
     try {
       const text = await handleOCR(item);
       if (!isMountedRef.current) return;
@@ -456,30 +400,31 @@ function PreviewPanelContent({ item }) {
       showPreviewToast(
         isNotConfigured
           ? t('settings.ocr.notConfigured')
-          : t('item.ocrFailed', { error: rawMsg })
+          : t('item.ocrFailed', { error: rawMsg }),
       );
     }
-  }, [handleOCR, item, ocrProcessing, showPreviewToast, t]);
+  }, [handleOCR, isMountedRef, isOcrProcessing, item, showPreviewToast, t]);
 
   const handlePreviewCopy = useCallback(async () => {
     const copied = await handleCopy(item, 'preview');
     if (!copied && isMountedRef.current) {
-      showPreviewToast(t('workbench.copySkippedQollectSource'));
+      showPreviewToast(getCopyFailureMessage());
     }
-  }, [handleCopy, item, showPreviewToast, t]);
+  }, [getCopyFailureMessage, handleCopy, isMountedRef, item, showPreviewToast]);
 
-  const handleSaveContent = async () => {
+  const itemId = item?.id;
+  const itemContentTruncated = Boolean(item?.content_truncated);
+  const handleSaveContent = useCallback(async () => {
     if (isSavingContent) return;
-    const targetId = item?.id;
-    if (!targetId) return;
-    if (item?.content_truncated) {
+    if (!itemId) return;
+    if (itemContentTruncated) {
       showPreviewToast(t('editModal.truncatedReadOnlyHint'));
       setIsEditingContent(false);
       return;
     }
     setIsSavingContent(true);
     try {
-      await updateItemContent(targetId, editContent);
+      await updateItemContent(itemId, editContent);
       if (isMountedRef.current) {
         setIsEditingContent(false);
       }
@@ -493,66 +438,45 @@ function PreviewPanelContent({ item }) {
         setIsSavingContent(false);
       }
     }
-  };
+  }, [editContent, isMountedRef, isSavingContent, itemContentTruncated, itemId, showPreviewToast, t, updateItemContent]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedTagSuggestionQuery(newTagInput.trim());
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [newTagInput]);
-
-  useEffect(() => {
-    if (addingTagItemId !== item.id) {
-      return undefined;
-    }
-    let cancelled = false;
-    getUserTagsSvc(debouncedTagSuggestionQuery, 120)
-      .then((userTags) => {
-        if (cancelled) return;
-        if (!Array.isArray(userTags)) {
-          setBackendUserTags([]);
-          return;
-        }
-        const seenTags = new Set();
-        const normalized = [];
-        userTags.forEach((tag) => {
-          if (typeof tag !== 'string') return;
-          const normalizedTag = tag.trim();
-          if (!normalizedTag || normalizedTag.startsWith('AI:') || seenTags.has(normalizedTag)) return;
-          seenTags.add(normalizedTag);
-          normalized.push(normalizedTag);
-        });
-        setBackendUserTags(normalized);
-      })
-      .catch((error) => {
-        console.error('[PreviewPanel] load user tags failed:', error);
-        if (!cancelled) setBackendUserTags([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [addingTagItemId, item.id, debouncedTagSuggestionQuery, itemsRevision]);
+  const rawBackendUserTags = useBackendUserTags({
+    enabled: addingTagItemId === item.id,
+    query: newTagInput.trim(),
+    refreshKey: itemsRevision,
+    limit: 120,
+    debounceMs: 180,
+  });
 
   const filteredUserTags = useMemo(() => {
+    const seen = new Set();
+    const cleaned = [];
+    rawBackendUserTags.forEach((tag) => {
+      if (typeof tag !== 'string') return;
+      const normalized = tag.trim();
+      if (!normalized || hasReservedTagPrefix(normalized) || seen.has(normalized)) return;
+      seen.add(normalized);
+      cleaned.push(normalized);
+    });
+
     const query = newTagInput.trim().toLowerCase();
-    if (!query) return backendUserTags;
+    if (!query) return cleaned;
 
     const prefixMatches = [];
     const partialMatches = [];
-    backendUserTags.forEach((tag) => {
-      const normalizedTag = tag.toLowerCase();
-      if (!normalizedTag.includes(query)) return;
-      if (normalizedTag.startsWith(query)) {
+    cleaned.forEach((tag) => {
+      const lowered = tag.toLowerCase();
+      if (!lowered.includes(query)) return;
+      if (lowered.startsWith(query)) {
         prefixMatches.push(tag);
       } else {
         partialMatches.push(tag);
       }
     });
     return [...prefixMatches, ...partialMatches];
-  }, [backendUserTags, newTagInput]);
+  }, [rawBackendUserTags, newTagInput]);
 
-  const handleTagInputKeyDown = (itemObj, e) => {
+  const handleTagInputKeyDown = useCallback((itemObj, e) => {
     if (e.isComposing || e.nativeEvent?.isComposing) return;
     if (e.key === 'Enter' && newTagInput.trim()) {
       addTagToItem(itemObj, newTagInput.trim());
@@ -561,106 +485,46 @@ function PreviewPanelContent({ item }) {
       e.stopPropagation();
       cancelAddTag();
     }
-  };
+  }, [addTagToItem, cancelAddTag, newTagInput]);
 
-  useEffect(() => {
-    const isWithinPanelScope = (e) => {
-      const panelEl = panelRef.current;
-      if (!panelEl || panelEl.offsetParent === null) return false;
-      const target = e.target;
-      const activeElement = document.activeElement;
-      const targetInsidePanel = target instanceof Node && panelEl.contains(target);
-      const activeInsidePanel = activeElement instanceof Node && panelEl.contains(activeElement);
-      const bodyTarget = target === document.body || target === document.documentElement;
-      return targetInsidePanel || activeInsidePanel || bodyTarget;
-    };
-
-    const handleQuickTagShortcut = (e) => {
-      if (!historyTagShortcutEnabled || isEditingContent) return;
-      if (e.isComposing || e.nativeEvent?.isComposing) return;
-      if (hasActiveModalOverlay()) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 't') return;
-      if (isEditableElement(e.target)) return;
-      if (selectedItemIds.length > 0) return;
-      if (!isWithinPanelScope(e)) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (addingTagItemId !== item.id) {
-        startAddTag(item);
+  // Collection tag rail only filters user tags; ignore reserved AI/Source/Type tags when in collection mode.
+  const handlePreviewTagClick = useCallback((tag, event) => {
+    if (showFavoritesOnly) {
+      if (hasReservedTagPrefix(tag) || parseSystemTag(tag).kind !== 'user') {
         return;
       }
+      toggleCollectionTag(tag);
+      return;
+    }
+    handleTagClick(tag, event);
+  }, [handleTagClick, showFavoritesOnly, toggleCollectionTag]);
 
-      const inputEl = panelRef.current?.querySelector('.preview-tags-section .add-tag-input');
-      if (inputEl instanceof HTMLInputElement) {
-        inputEl.focus();
-        inputEl.select();
-      }
-    };
+  const isNoteEditing = editingNoteId === item.id;
 
-    const handleQuickNoteShortcut = (e) => {
-      if (e.key !== 'F2') return;
-      if (e.isComposing || e.nativeEvent?.isComposing) return;
-      if (hasActiveModalOverlay()) return;
-      if (isEditingContent) return;
-      if (isEditableElement(e.target)) return;
-      if (!item?.id) return;
-      if (!isWithinPanelScope(e)) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (showAIAssistant) setShowAIAssistant(false);
-      startEditNote(item);
-    };
-
-    window.addEventListener('keydown', handleQuickTagShortcut, true);
-    window.addEventListener('keydown', handleQuickNoteShortcut, true);
-    return () => {
-      window.removeEventListener('keydown', handleQuickTagShortcut, true);
-      window.removeEventListener('keydown', handleQuickNoteShortcut, true);
-    };
-  }, [
+  usePreviewKeyboardShortcuts({
+    panelRef,
+    item,
+    historyStreamEnabled,
     historyTagShortcutEnabled,
     isEditingContent,
+    isNoteEditing,
     addingTagItemId,
-    item,
-    startAddTag,
-    selectedItemIds.length,
+    selectedItemCount,
+    lightboxSrc,
     showAIAssistant,
+    setShowAIAssistant,
+    selectPreviewContent,
+    startAddTag,
     startEditNote,
-  ]);
-
-  useEffect(() => {
-    const handleGlobalEscape = (e) => {
-      if (e.defaultPrevented || e.key !== 'Escape') return;
-      if (e.isComposing || e.nativeEvent?.isComposing) return;
-      if (hasActiveModalOverlay()) return;
-      if (lightboxSrc) return;
-      if (isEditingContent) return;
-      if (editingNoteId === item.id) return;
-      if (addingTagItemId === item.id) return;
-      if (showAIAssistant) {
-        e.preventDefault();
-        e.stopPropagation();
-        setShowAIAssistant(false);
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      backFromPreview();
-    };
-    window.addEventListener('keydown', handleGlobalEscape);
-    return () => window.removeEventListener('keydown', handleGlobalEscape);
-  }, [lightboxSrc, isEditingContent, editingNoteId, addingTagItemId, item.id, showAIAssistant, backFromPreview]);
+    backFromPreview,
+  });
 
   const handleOpen = useCallback(() => {
     if (openFeedback === 'open') return;
     setOpenFeedback('open');
     if (openFeedbackTimerRef.current) clearTimeout(openFeedbackTimerRef.current);
     openFeedbackTimerRef.current = setTimeout(() => {
-      setOpenFeedback(null);
+      if (isMountedRef.current) setOpenFeedback(null);
       openFeedbackTimerRef.current = null;
     }, 1500);
     if (item.type_ === 'link' || item.type_ === 'file') {
@@ -676,14 +540,14 @@ function PreviewPanelContent({ item }) {
     if (textOpenableUrls.length > 0) {
       handleOpenUrl(textOpenableUrls[0]);
     }
-  }, [handleOpenItem, handleOpenUrl, item, textOpenablePaths, textOpenableUrls, openFeedback]);
+  }, [handleOpenItem, handleOpenUrl, isMountedRef, item, textOpenablePaths, textOpenableUrls, openFeedback]);
 
   const handleReveal = useCallback(() => {
     if (openFeedback === 'reveal') return;
     setOpenFeedback('reveal');
     if (openFeedbackTimerRef.current) clearTimeout(openFeedbackTimerRef.current);
     openFeedbackTimerRef.current = setTimeout(() => {
-      setOpenFeedback(null);
+      if (isMountedRef.current) setOpenFeedback(null);
       openFeedbackTimerRef.current = null;
     }, 1500);
     if (item.type_ === 'file' || item.type_ === 'image') {
@@ -695,7 +559,7 @@ function PreviewPanelContent({ item }) {
         console.error('reveal file path failed:', error);
       });
     }
-  }, [handleRevealInFolder, item, textOpenablePaths, openFeedback]);
+  }, [handleRevealInFolder, isMountedRef, item, textOpenablePaths, openFeedback]);
 
   const setToolbarCopiedFeedback = useCallback((actionKey) => {
     if (!isMountedRef.current) return;
@@ -707,16 +571,41 @@ function PreviewPanelContent({ item }) {
       }
       toolbarCopyTimerRef.current = null;
     }, 1100);
-  }, []);
+  }, [isMountedRef]);
 
   const runToolbarCopyAction = useCallback(async (actionKey, copyAction) => {
     const ok = await copyAction();
-    if (ok !== false && isMountedRef.current) {
+    if (!isMountedRef.current) return;
+    if (ok !== false) {
       setToolbarCopiedFeedback(actionKey);
+    } else {
+      showPreviewToast(getCopyFailureMessage());
     }
-  }, [setToolbarCopiedFeedback]);
+  }, [getCopyFailureMessage, isMountedRef, setToolbarCopiedFeedback, showPreviewToast]);
 
-  const isNoteEditing = editingNoteId === item.id;
+  const handleCancelEditContent = useCallback(() => {
+    setIsEditingContent(false);
+  }, []);
+
+  const handleToggleAIAssistant = useCallback(() => {
+    setShowAIAssistant((prev) => {
+      if (!prev) setIsEditingContent(false);
+      return !prev;
+    });
+  }, []);
+
+  const handleToggleNoteEdit = useCallback(() => {
+    if (isNoteEditing) {
+      cancelNoteEdit();
+    } else {
+      if (showAIAssistant) setShowAIAssistant(false);
+      startEditNote(item);
+    }
+  }, [cancelNoteEdit, isNoteEditing, item, showAIAssistant, startEditNote]);
+
+  const handleCloseAIAssistant = useCallback(() => {
+    setShowAIAssistant(false);
+  }, []);
 
   useEffect(() => {
     if (isNoteEditing) {
@@ -750,10 +639,8 @@ function PreviewPanelContent({ item }) {
             item={item}
             sourceText={assistantSourceText}
             sourceType={item.type_}
-            onClose={() => setShowAIAssistant(false)}
-            onItemUpdated={(updatedItem) => {
-              patchItemInStore(updatedItem);
-            }}
+            onClose={handleCloseAIAssistant}
+            onItemUpdated={patchItemInStore}
             onFeedback={showPreviewToast}
           />
         </Suspense>
@@ -775,7 +662,7 @@ function PreviewPanelContent({ item }) {
             onOpenLightbox={setLightboxSrc}
             onDeleteClick={handleDeleteClick}
             selectedTags={showFavoritesOnly ? collectionSelectedTags : selectedTags}
-            onTagClick={showFavoritesOnly ? toggleCollectionTag : handleTagClick}
+            onTagClick={handlePreviewTagClick}
             addingTagItemId={addingTagItemId}
             newTagInput={newTagInput}
             onNewTagInputChange={setNewTagInput}
@@ -815,6 +702,7 @@ function PreviewPanelContent({ item }) {
             textChunkSplitterEnabled={textChunkSplitterEnabled}
             onCopyPlainText={handleCopyPlainText}
             showPreviewToast={showPreviewToast}
+            getCopyFailureMessage={getCopyFailureMessage}
             onContentDoubleClick={handleContentDoubleClick}
             onContentKeyDown={handleContentKeyDown}
             onOpenLightbox={setLightboxSrc}
@@ -832,7 +720,8 @@ function PreviewPanelContent({ item }) {
             language={i18n.language}
             item={item}
             isEditingContent={isEditingContent}
-            onCancelEditContent={() => setIsEditingContent(false)}
+            isSavingContent={isSavingContent}
+            onCancelEditContent={handleCancelEditContent}
             onSaveContent={handleSaveContent}
             copiedToolbarAction={copiedToolbarAction}
             runToolbarCopyAction={runToolbarCopyAction}
@@ -840,15 +729,12 @@ function PreviewPanelContent({ item }) {
             activeTransforms={activeTransforms}
             pureColorPreview={pureColorPreview}
             shouldShowAIButton={shouldShowAIButton}
-            generatingAI={generatingAI}
+            isGeneratingAI={isGeneratingAI}
             onGenerateAITags={generateAITags}
             showPreviewToast={showPreviewToast}
             showAIAssistant={showAIAssistant}
             canUseAIAssistant={canUseAIAssistant}
-            onToggleAIAssistant={() => {
-              if (!showAIAssistant) setIsEditingContent(false);
-              setShowAIAssistant((prev) => !prev);
-            }}
+            onToggleAIAssistant={handleToggleAIAssistant}
             shouldShowOpenButton={shouldShowOpenButton}
             openButtonTitle={openButtonTitle}
             openFeedback={openFeedback}
@@ -863,17 +749,10 @@ function PreviewPanelContent({ item }) {
             onQuickSendEmail={handleQuickSendEmail}
             onStartEditContent={handleStartEditContent}
             isNoteEditing={isNoteEditing}
-            onToggleNoteEdit={() => {
-              if (isNoteEditing) {
-                cancelNoteEdit();
-              } else {
-                if (showAIAssistant) setShowAIAssistant(false);
-                startEditNote(item);
-              }
-            }}
+            onToggleNoteEdit={handleToggleNoteEdit}
             onOpenShareModal={openShareModal}
             shouldShowOCRButton={shouldShowOCRButton}
-            ocrProcessing={ocrProcessing}
+            isOcrProcessing={isOcrProcessing}
             onTriggerOCR={handleTriggerOCR}
           />
         </>

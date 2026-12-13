@@ -144,7 +144,7 @@ pub async fn add_clipboard_item_manual(
                         .decode(&content_b64)
                         .map_err(|e| format!("Base64 解码失败: {}", e))?;
 
-                    let img = image::load_from_memory(&image_data)
+                    let img = crate::core::thumbnail::decode_image_bounded_default(&image_data)
                         .map_err(|e| format!("无效的图片数据: {}", e))?;
                     let rgba = img.to_rgba8();
                     let image_hash =
@@ -283,7 +283,7 @@ pub async fn add_image_file(
         }
         let image_data = std::fs::read(&canonical)
             .map_err(|e| format!("读取图片文件失败: {}", e))?;
-        let img = image::load_from_memory(&image_data)
+        let img = crate::core::thumbnail::decode_image_bounded_default(&image_data)
             .map_err(|e| format!("文件不是有效的图片格式: {}", e))?;
 
         let rgba = img.to_rgba8();

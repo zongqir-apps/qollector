@@ -1,6 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
-import { spawn, execSync } from 'node:child_process';
+import { spawn, spawnSync, execSync } from 'node:child_process';
 
 const host = process.env.TAURI_DEV_HOST || 'localhost';
 const port = Number(process.env.TAURI_DEV_PORT || 5173);
@@ -99,8 +99,15 @@ function startDevServer() {
   ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => {
     process.on(signal, () => {
       if (child.killed) return;
-      if (isWindows) {
-        child.kill();
+      if (isWindows && child.pid) {
+        try {
+          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+        } catch {
+          child.kill();
+        }
       } else {
         child.kill(signal);
       }
@@ -119,14 +126,19 @@ function startDevServer() {
 function getConflictingProcessInfo(targetPort) {
   try {
     if (process.platform === 'win32') {
+      const portRe = new RegExp(`[:.]${targetPort}(?:\\s|$)`);
       const output = execSync('netstat -ano -p tcp', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       const lines = output.split('\n');
       const pids = new Set();
       for (const line of lines) {
-        if (line.includes(`:${targetPort}`) && line.includes('LISTENING')) {
-          const parts = line.trim().split(/\s+/);
-          const pid = parts[parts.length - 1];
-          if (pid && !isNaN(Number(pid))) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 5) continue;
+        const localAddr = parts[1] || '';
+        const foreignAddr = parts[2] || '';
+        const pid = parts[parts.length - 1];
+        // Listening sockets have a 0-port remote address across all Windows locales (English/Chinese/etc.)
+        if (portRe.test(localAddr) && (foreignAddr.endsWith(':0') || line.includes('LISTENING'))) {
+          if (pid && /^\d+$/.test(pid) && pid !== '0') {
             pids.add(pid);
           }
         }

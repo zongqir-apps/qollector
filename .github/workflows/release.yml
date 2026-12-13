@@ -6,11 +6,18 @@ on:
       - 'v*'
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     permissions:
       contents: write
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_num: ${{ steps.version.outputs.version_num }}
 
     steps:
       - name: Checkout repository
@@ -41,31 +48,27 @@ jobs:
       - name: Build production frontend bundle (populates dist for Rust tests)
         run: npm run build
 
-      - name: Sanitize signing key
-        shell: bash
-        run: |
-          CLEAN_KEY=$(echo "$TAURI_SIGNING_PRIVATE_KEY_RAW" | tr -d '[:space:]')
-          echo "::add-mask::$CLEAN_KEY"
-          echo "TAURI_SIGNING_PRIVATE_KEY=$CLEAN_KEY" >> "$GITHUB_ENV"
-          echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW" >> "$GITHUB_ENV"
-        env:
-          TAURI_SIGNING_PRIVATE_KEY_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
       - name: Verify signing key
         shell: bash
         run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+          CLEAN_KEY=$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY_RAW" | tr -d '[:space:]')
+          if [ -z "$CLEAN_KEY" ]; then
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set"
             exit 1
           fi
+          echo "::add-mask::$CLEAN_KEY"
           echo "sign-test" > "$RUNNER_TEMP/sign_test.txt"
-          if npx tauri signer sign "$RUNNER_TEMP/sign_test.txt"; then
+          if TAURI_SIGNING_PRIVATE_KEY="$CLEAN_KEY" \
+             TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW" \
+             npx tauri signer sign "$RUNNER_TEMP/sign_test.txt"; then
             echo "Signing key verified OK"
           else
             echo "::error::Signing key invalid. Check TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
             exit 1
           fi
+        env:
+          TAURI_SIGNING_PRIVATE_KEY_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -172,6 +175,17 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version_num }}
 
+      - name: Prepare signing key for packaging only
+        shell: bash
+        run: |
+          CLEAN_KEY=$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY_RAW" | tr -d '[:space:]')
+          echo "::add-mask::$CLEAN_KEY"
+          echo "TAURI_SIGNING_PRIVATE_KEY=$CLEAN_KEY" >> "$GITHUB_ENV"
+          echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW" >> "$GITHUB_ENV"
+        env:
+          TAURI_SIGNING_PRIVATE_KEY_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
       - name: Build and release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -184,7 +198,7 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           updaterJsonKeepUniversal: false
-          args: ""
+          args: '--config "{\"build\":{\"beforeBuildCommand\":\"\"}}"'
 
   upload-r2:
     needs: [release]
@@ -196,12 +210,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Get version
+      - name: Resolve version
         id: version
         run: |
-          VERSION=$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | head -1 | cut -d'"' -f4)
-          echo "version=v$VERSION" >> "$GITHUB_OUTPUT"
-          echo "version_num=$VERSION" >> "$GITHUB_OUTPUT"
+          VERSION="${{ needs.release.outputs.version }}"
+          VERSION_NUM="${{ needs.release.outputs.version_num }}"
+          if [ -z "$VERSION" ] || [ -z "$VERSION_NUM" ]; then
+            echo "::error::Missing version output from release job"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_num=$VERSION_NUM" >> "$GITHUB_OUTPUT"
 
       - name: Download release assets
         env:
@@ -234,13 +253,12 @@ jobs:
             exit 1
           fi
 
-      - name: Generate R2 latest.json
+      - name: Generate and validate R2 latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          R2_BASE="https://dl.zongqir.com/releases/${VERSION}"
-
+          set -euo pipefail
           # Download the tauri-generated latest.json from GitHub Release
           gh release download "$VERSION" \
             --repo "${{ github.repository }}" \
@@ -248,9 +266,40 @@ jobs:
             --dir r2-upload/tmp \
             --clobber
 
-          # Replace GitHub download URLs with R2 URLs
-          sed -E "s|https://github\.com/[^/]+/[^/]+/releases/download/[^/]+/|${R2_BASE}/|g" \
-            r2-upload/tmp/latest.json > r2-upload/latest.json
+          node <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+
+          const version = process.env.VERSION;
+          const r2Base = `https://dl.zongqir.com/releases/${version}/`;
+          const assetsDir = path.join('r2-upload', 'releases', version);
+          const downloadedFiles = new Set(fs.readdirSync(assetsDir));
+          const manifest = JSON.parse(fs.readFileSync(path.join('r2-upload', 'tmp', 'latest.json'), 'utf8'));
+
+          if (!manifest || typeof manifest !== 'object' || !manifest.platforms || typeof manifest.platforms !== 'object') {
+            throw new Error('Invalid latest.json: missing platforms object');
+          }
+          const entries = Object.entries(manifest.platforms);
+          if (entries.length === 0) {
+            throw new Error('Invalid latest.json: platforms is empty');
+          }
+          for (const [platform, entry] of entries) {
+            if (!entry || typeof entry.url !== 'string' || !entry.url.trim()) {
+              throw new Error(`Invalid latest.json: missing url for platform ${platform}`);
+            }
+            if (!entry.signature || typeof entry.signature !== 'string' || !entry.signature.trim()) {
+              throw new Error(`Invalid latest.json: missing signature for platform ${platform}`);
+            }
+            const parsed = new URL(entry.url);
+            const filename = decodeURIComponent(path.posix.basename(parsed.pathname));
+            if (!downloadedFiles.has(filename)) {
+              throw new Error(`Asset ${filename} referenced by platform ${platform} was not downloaded`);
+            }
+            entry.url = `${r2Base}${encodeURIComponent(filename)}`;
+          }
+
+          fs.writeFileSync(path.join('r2-upload', 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
+          EOF
 
           echo "Generated latest.json:"
           cat r2-upload/latest.json
@@ -281,7 +330,7 @@ jobs:
               --remote
 
             # Upload fixed latest alias (e.g. Qollect_0.6.3_x64-setup.exe -> Qollect_x64-setup.exe)
-            latest_filename=$(echo "$filename" | sed -E 's/_[0-9]+\.[0-9]+\.[0-9]+//')
+            latest_filename=$(echo "$filename" | sed -E 's/_[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?//')
             echo "Uploading latest alias: releases/latest/${latest_filename}"
             wrangler r2 object put "${BUCKET}/releases/latest/${latest_filename}" \
               --file "$file" \
@@ -293,11 +342,13 @@ jobs:
           wrangler r2 object put "${BUCKET}/release-notes.json" \
             --file r2-upload/release-notes.json \
             --content-type "application/json" \
+            --cache-control "no-cache, max-age=60, must-revalidate" \
             --remote
 
           wrangler r2 object put "${BUCKET}/latest.json" \
             --file r2-upload/latest.json \
             --content-type "application/json" \
+            --cache-control "no-cache, max-age=60, must-revalidate" \
             --remote
 
           echo "R2 upload complete: https://dl.zongqir.com/latest.json and https://dl.zongqir.com/releases/latest/Qollect_x64-setup.exe"

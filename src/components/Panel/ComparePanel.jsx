@@ -10,124 +10,15 @@ import {
   Star,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useShallow } from 'zustand/react/shallow';
 import useAppStore from '../../store/useAppStore';
 import { hydrateItemsIfNeeded } from '../../store/modules/itemHydration';
 import { getFileList, getFileName, getContentPreview, parseUrl } from '../../utils/formatters';
 import { getImageThumbnail } from '../../utils/imageHelpers';
-import { hasActiveModalOverlay } from '../../utils/domHelpers';
 import useEscapeDismiss from '../hooks/useEscapeDismiss';
-
-const EMPTY_COMPARE_ITEMS = [];
-
-const selectItemsByIds = (state, ids) => {
-  if (!Array.isArray(ids) || ids.length === 0) return EMPTY_COMPARE_ITEMS;
-  const indexedItems = state.itemsById;
-  const sourceItemsMap = new Map();
-  if (Array.isArray(state.compareSourceItems)) {
-    state.compareSourceItems.forEach((it) => {
-      if (it?.id) sourceItemsMap.set(it.id, it);
-    });
-  }
-
-  const targets = new Set(ids);
-  const fallbackItemsById = new Map();
-  if (Array.isArray(state.items)) {
-    state.items.forEach((item) => {
-      if (targets.has(item.id)) {
-        fallbackItemsById.set(item.id, item);
-      }
-    });
-  }
-
-  return ids
-    .map((id) => {
-      const fromIndex = indexedItems instanceof Map ? indexedItems.get(id) : null;
-      if (fromIndex) return fromIndex;
-      const fromFallback = fallbackItemsById.get(id);
-      if (fromFallback) return fromFallback;
-      return sourceItemsMap.get(id) || null;
-    })
-    .filter(Boolean);
-};
-
-const getComparableText = (item) => {
-  if (!item) return '';
-  if (item.type_ === 'image') return item.ocr_text || '';
-  return item.content || '';
-};
-
-const normalizeInlineText = (value) => (
-  String(value || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-);
-
-const truncateText = (value, limit = 64) => {
-  const normalized = normalizeInlineText(value);
-  if (normalized.length <= limit) return normalized;
-  return `${normalized.slice(0, limit)}...`;
-};
-
-const buildCandidatePreview = (item, t) => {
-  if (!item) return t('item.unknown');
-  if (item.type_ === 'file') {
-    const fileNames = getFileList(item.content).map(path => getFileName(path)).filter(Boolean);
-    if (fileNames.length === 0) return t('search.typeFilter.file');
-    return truncateText(fileNames.join(' · '), 80);
-  }
-  if (item.type_ === 'image') {
-    const text = item.ocr_text || '';
-    return text ? truncateText(text, 80) : t('search.typeFilter.image');
-  }
-  if (item.type_ === 'link') {
-    return truncateText(item.content || '', 80);
-  }
-  return truncateText(item.content || '', 80);
-};
-
-const buildDiffSegments = (leftRaw, rightRaw) => {
-  const left = typeof leftRaw === 'string' ? leftRaw : '';
-  const right = typeof rightRaw === 'string' ? rightRaw : '';
-
-  let prefixLen = 0;
-  while (
-    prefixLen < left.length
-    && prefixLen < right.length
-    && left[prefixLen] === right[prefixLen]
-  ) {
-    prefixLen += 1;
-  }
-
-  let suffixLen = 0;
-  while (
-    suffixLen < (left.length - prefixLen)
-    && suffixLen < (right.length - prefixLen)
-    && left[left.length - 1 - suffixLen] === right[right.length - 1 - suffixLen]
-  ) {
-    suffixLen += 1;
-  }
-
-  const leftMiddleEnd = left.length - suffixLen;
-  const rightMiddleEnd = right.length - suffixLen;
-  const leftChanged = left.slice(prefixLen, leftMiddleEnd);
-  const rightChanged = right.slice(prefixLen, rightMiddleEnd);
-
-  return {
-    hasDiff: left !== right,
-    changedChars: Math.max(leftChanged.length, rightChanged.length),
-    left: {
-      prefix: left.slice(0, prefixLen),
-      changed: leftChanged,
-      suffix: left.slice(leftMiddleEnd),
-    },
-    right: {
-      prefix: right.slice(0, prefixLen),
-      changed: rightChanged,
-      suffix: right.slice(rightMiddleEnd),
-    },
-  };
-};
+import useIsMounted from '../hooks/useIsMounted';
+import useCompareItems from './hooks/useCompareItems';
+import { buildDiffSegments, getComparableText } from './utils/compareDiff';
+import CompareCandidateSelector from './CompareCandidateSelector';
 
 const renderDiffSegments = (segments) => (
   <>
@@ -139,119 +30,30 @@ const renderDiffSegments = (segments) => (
 
 function ComparePanel() {
   const { t } = useTranslation();
-  const compareCandidateIds = useAppStore(s => s.compareCandidateIds);
-  const compareItemIds = useAppStore(s => s.compareItemIds);
-  const setCompareItemIds = useAppStore(s => s.setCompareItemIds);
-  const closeRightPanel = useAppStore(s => s.closeRightPanel);
-  const setPanelMode = useAppStore(s => s.setPanelMode);
-  const setHistoryStreamEnabled = useAppStore(s => s.setHistoryStreamEnabled);
-  const historyStreamEnabled = useAppStore(s => s.historyStreamEnabled);
-  const isMiniMode = useAppStore(s => s.isMiniMode);
-  const toggleFavorite = useAppStore(s => s.toggleFavorite);
-  const handleCopy = useAppStore(s => s.handleCopy);
-  const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
+  const setCompareItemIds = useAppStore((s) => s.setCompareItemIds);
+  const closeRightPanel = useAppStore((s) => s.closeRightPanel);
+  const setPanelMode = useAppStore((s) => s.setPanelMode);
+  const setHistoryStreamEnabled = useAppStore((s) => s.setHistoryStreamEnabled);
+  const historyStreamEnabled = useAppStore((s) => s.historyStreamEnabled);
+  const isMiniMode = useAppStore((s) => s.isMiniMode);
+  const toggleFavorite = useAppStore((s) => s.toggleFavorite);
+  const handleCopy = useAppStore((s) => s.handleCopy);
+  const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
+
   const [diffOnlyMode, setDiffOnlyMode] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [openSelectorSide, setOpenSelectorSide] = useState(null);
-  const [selectorActiveIndex, setSelectorActiveIndex] = useState({ left: 0, right: 0 });
-  const [hydratedItemsById, setHydratedItemsById] = useState({});
   const feedbackTimerRef = useRef(null);
-  const mountedRef = useRef(true);
+  const mountedRef = useIsMounted();
   const focusManagedRef = useRef(false);
   const historyVisibleBeforeFocusRef = useRef(true);
-  const selectorAreaRef = useRef(null);
-  const selectorTriggerRefs = useRef({ left: null, right: null });
-  const selectorOptionRefs = useRef({ left: [], right: [] });
 
-  const candidateIds = useMemo(() => {
-    const sourceIds = Array.isArray(compareCandidateIds) && compareCandidateIds.length >= 2
-      ? compareCandidateIds
-      : compareItemIds;
-    const normalized = [];
-    sourceIds.forEach((id) => {
-      if (!id || normalized.includes(id)) return;
-      normalized.push(id);
-    });
-    return normalized;
-  }, [compareCandidateIds, compareItemIds]);
-  const activeCompareIds = useMemo(
-    () => compareItemIds.filter(Boolean).slice(0, 2),
-    [compareItemIds],
-  );
-
-  const candidateItems = useAppStore(
-    useShallow((state) => selectItemsByIds(state, candidateIds)),
-  );
-  const activeCompareItems = useAppStore(
-    useShallow((state) => selectItemsByIds(state, activeCompareIds)),
-  );
-
-  const compareItems = useMemo(() => {
-    if (activeCompareItems.length === 2 && activeCompareItems[0].id !== activeCompareItems[1].id) {
-      return activeCompareItems;
-    }
-    return candidateItems.slice(0, 2);
-  }, [activeCompareItems, candidateItems]);
-
-  const [rawLeftItem, rawRightItem] = compareItems;
-
-  useEffect(() => {
-    const targets = [rawLeftItem, rawRightItem].filter(
-      (candidate) => candidate?.id && (candidate.content_truncated || candidate.ocr_truncated),
-    );
-    if (targets.length === 0) return undefined;
-
-    let cancelled = false;
-    hydrateItemsIfNeeded(targets)
-      .then((hydratedList) => {
-        if (cancelled || !Array.isArray(hydratedList) || hydratedList.length === 0) return;
-        setHydratedItemsById((prev) => {
-          const next = { ...prev };
-          let changed = false;
-          hydratedList.forEach((fullItem) => {
-            if (!fullItem?.id) return;
-            const existing = next[fullItem.id];
-            if (
-              !existing
-              || existing.updated_at !== fullItem.updated_at
-              || existing.content !== fullItem.content
-              || existing.ocr_text !== fullItem.ocr_text
-            ) {
-              next[fullItem.id] = fullItem;
-              changed = true;
-            }
-          });
-          return changed ? next : prev;
-        });
-      })
-      .catch((error) => {
-        console.warn('[ComparePanel] hydrate compare items failed:', error);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [rawLeftItem, rawRightItem]);
-
-  const mergeHydratedItem = useCallback((baseItem) => {
-    if (!baseItem?.id) return baseItem;
-    const hydrated = hydratedItemsById[baseItem.id];
-    if (!hydrated) return baseItem;
-    if (Number(hydrated.updated_at || 0) < Number(baseItem.updated_at || 0)) {
-      return baseItem;
-    }
-    return {
-      ...baseItem,
-      content: baseItem.content_truncated && hydrated.content != null ? hydrated.content : baseItem.content,
-      ocr_text: baseItem.ocr_truncated && hydrated.ocr_text != null ? hydrated.ocr_text : baseItem.ocr_text,
-      content_truncated: baseItem.content_truncated && hydrated.content != null ? false : baseItem.content_truncated,
-      ocr_truncated: baseItem.ocr_truncated && hydrated.ocr_text != null ? false : baseItem.ocr_truncated,
-    };
-  }, [hydratedItemsById]);
-
-  const leftItem = useMemo(() => mergeHydratedItem(rawLeftItem), [mergeHydratedItem, rawLeftItem]);
-  const rightItem = useMemo(() => mergeHydratedItem(rawRightItem), [mergeHydratedItem, rawRightItem]);
-  const canSwitchCandidate = candidateItems.length > 2 && leftItem && rightItem;
+  const {
+    candidateItems,
+    leftItem,
+    rightItem,
+    canSwitchCandidate,
+  } = useCompareItems();
 
   const leftComparableText = useMemo(() => getComparableText(leftItem), [leftItem]);
   const rightComparableText = useMemo(() => getComparableText(rightItem), [rightItem]);
@@ -259,10 +61,12 @@ function ComparePanel() {
   const leftPreviewText = useMemo(() => getContentPreview(leftComparableText, 1600), [leftComparableText]);
   const rightPreviewText = useMemo(() => getContentPreview(rightComparableText, 1600), [rightComparableText]);
   const contentDiff = useMemo(() => buildDiffSegments(leftPreviewText, rightPreviewText), [leftPreviewText, rightPreviewText]);
-  const canHighlightTextDiff = leftItem
+  const canHighlightTextDiff = Boolean(
+    leftItem
     && rightItem
     && leftItem.type_ === rightItem.type_
-    && (leftItem.type_ === 'text' || leftItem.type_ === 'link');
+    && (leftItem.type_ === 'text' || leftItem.type_ === 'link'),
+  );
   const isFocusCompareMode = !historyStreamEnabled;
 
   const showFeedback = useCallback((type, text) => {
@@ -277,59 +81,32 @@ function ComparePanel() {
       }
       feedbackTimerRef.current = null;
     }, 1600);
-  }, []);
+  }, [mountedRef]);
+
+  const restoreHistoryFocusIfManaged = useCallback(() => {
+    if (!focusManagedRef.current) return;
+    setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
+    focusManagedRef.current = false;
+  }, [setHistoryStreamEnabled]);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
       if (feedbackTimerRef.current) {
         clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
       }
-      if (focusManagedRef.current) {
-        setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
-        focusManagedRef.current = false;
-      }
+      restoreHistoryFocusIfManaged();
     };
-  }, [setHistoryStreamEnabled]);
+  }, [restoreHistoryFocusIfManaged]);
+
+  // If items drop below 2 while in focus compare mode, restore the hidden left stream immediately.
+  useEffect(() => {
+    if ((!leftItem || !rightItem) && focusManagedRef.current) {
+      restoreHistoryFocusIfManaged();
+    }
+  }, [leftItem, rightItem, restoreHistoryFocusIfManaged]);
 
   useEscapeDismiss(!openSelectorSide, closeRightPanel);
-
-  useEffect(() => {
-    if (!openSelectorSide) return undefined;
-
-    const handlePointerDown = (event) => {
-      const root = selectorAreaRef.current;
-      if (!root || root.contains(event.target)) return;
-      setOpenSelectorSide(null);
-    };
-
-    const handleKeyDown = (event) => {
-      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
-      if (event.key !== 'Escape') return;
-      if (hasActiveModalOverlay()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpenSelectorSide(null);
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [openSelectorSide]);
-
-  useEffect(() => {
-    if (!openSelectorSide) return;
-    const side = openSelectorSide;
-    const optionEl = selectorOptionRefs.current[side]?.[selectorActiveIndex[side]];
-    if (optionEl?.scrollIntoView) {
-      optionEl.scrollIntoView({ block: 'nearest' });
-    }
-  }, [openSelectorSide, selectorActiveIndex]);
 
   const toggleFocusCompareMode = useCallback(() => {
     if (isMiniMode) return;
@@ -379,8 +156,8 @@ function ComparePanel() {
       const files = getFileList(item.content);
       return (
         <div className="compare-item-files compare-content-fade">
-          {files.slice(0, 8).map((filePath) => (
-            <div key={filePath} className="compare-item-file">
+          {files.slice(0, 8).map((filePath, idx) => (
+            <div key={`${filePath}-${idx}`} className="compare-item-file">
               {getFileName(filePath)}
             </div>
           ))}
@@ -423,7 +200,10 @@ function ComparePanel() {
         setOpenSelectorSide(null);
         return;
       }
-      if (nextId === leftId) return;
+      if (nextId === leftId) {
+        setOpenSelectorSide(null);
+        return;
+      }
       setCompareItemIds([nextId, rightId]);
       setOpenSelectorSide(null);
       return;
@@ -433,110 +213,13 @@ function ComparePanel() {
       setOpenSelectorSide(null);
       return;
     }
-    if (nextId === rightId) return;
+    if (nextId === rightId) {
+      setOpenSelectorSide(null);
+      return;
+    }
     setCompareItemIds([leftId, nextId]);
     setOpenSelectorSide(null);
   }, [leftItem, rightItem, setCompareItemIds]);
-
-  const getSelectedIndexBySide = useCallback((side) => {
-    if (!leftItem || !rightItem) return 0;
-    const selectedId = side === 'left' ? leftItem.id : rightItem.id;
-    const idx = candidateItems.findIndex(item => item.id === selectedId);
-    return idx >= 0 ? idx : 0;
-  }, [leftItem, rightItem, candidateItems]);
-
-  const openSelector = useCallback((side) => {
-    const selectedIndex = getSelectedIndexBySide(side);
-    setSelectorActiveIndex(prev => ({ ...prev, [side]: selectedIndex }));
-    setOpenSelectorSide(side);
-  }, [getSelectedIndexBySide]);
-
-  const closeSelector = useCallback((restoreFocus = false) => {
-    const closingSide = openSelectorSide;
-    setOpenSelectorSide(null);
-    if (restoreFocus && closingSide) {
-      requestAnimationFrame(() => {
-        selectorTriggerRefs.current[closingSide]?.focus();
-      });
-    }
-  }, [openSelectorSide]);
-
-  const stepSelectorHighlight = useCallback((side, direction) => {
-    if (!candidateItems.length) return;
-    setSelectorActiveIndex((prev) => {
-      const current = typeof prev[side] === 'number' ? prev[side] : 0;
-      const total = candidateItems.length;
-      const next = (current + direction + total) % total;
-      return { ...prev, [side]: next };
-    });
-  }, [candidateItems]);
-
-  const pickActiveSelectorOption = useCallback((side) => {
-    const activeIdx = selectorActiveIndex[side];
-    const target = candidateItems[activeIdx];
-    if (!target) return;
-    handleSelectComparedItem(side, target.id);
-  }, [selectorActiveIndex, candidateItems, handleSelectComparedItem]);
-
-  const handleSelectorTriggerKeyDown = useCallback((side, event) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      if (openSelectorSide !== side) {
-        openSelector(side);
-        return;
-      }
-      stepSelectorHighlight(side, 1);
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (openSelectorSide !== side) {
-        openSelector(side);
-        return;
-      }
-      stepSelectorHighlight(side, -1);
-      return;
-    }
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (openSelectorSide !== side) {
-        openSelector(side);
-        return;
-      }
-      pickActiveSelectorOption(side);
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeSelector(true);
-    }
-  }, [openSelectorSide, openSelector, stepSelectorHighlight, pickActiveSelectorOption, closeSelector]);
-
-  const handleSelectorMenuKeyDown = useCallback((side, event) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      stepSelectorHighlight(side, 1);
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      stepSelectorHighlight(side, -1);
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      pickActiveSelectorOption(side);
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeSelector(true);
-      return;
-    }
-    if (event.key === 'Tab') {
-      closeSelector();
-    }
-  }, [stepSelectorHighlight, pickActiveSelectorOption, closeSelector]);
 
   const handleFavoriteItem = useCallback(async (item, sideLabel) => {
     if (!item) return;
@@ -548,34 +231,45 @@ function ComparePanel() {
     if (mountedRef.current && isNowFavorite) {
       showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
     }
-  }, [toggleFavorite, showFeedback, t]);
+  }, [mountedRef, toggleFavorite, showFeedback, t]);
 
   const handleCopyItem = useCallback(async (item, sideLabel) => {
     if (!item) return;
-    const copied = await handleCopy(item, 'preview');
+    const copied = await handleCopy(item, 'compare');
     if (!mountedRef.current) return;
     if (copied) {
       showFeedback('success', t('panel.compareCopiedFeedback', { side: sideLabel }));
     } else {
-      showFeedback('warning', t('workbench.copySkippedQollectSource'));
+      const reason = useAppStore.getState().lastCopyFailureReason;
+      showFeedback(
+        'warning',
+        reason === 'skipped-internal'
+          ? t('item.copySkippedQollectSource')
+          : t('item.copyFailed'),
+      );
     }
-  }, [handleCopy, showFeedback, t]);
+  }, [handleCopy, mountedRef, showFeedback, t]);
 
   const handleCopyBoth = useCallback(async () => {
     const hydrated = await hydrateItemsIfNeeded([leftItem, rightItem].filter(Boolean));
     if (!mountedRef.current) return;
     const merged = hydrated.map((item) => getComparableText(item)).filter(Boolean).join('\n\n');
     if (!merged) return;
-    const ok = await handleCopyPlainText(merged, 'preview');
-    if (!mountedRef.current || ok === false) return;
+    const ok = await handleCopyPlainText(merged, 'compare');
+    if (!mountedRef.current) return;
+    if (ok === false) {
+      showFeedback('warning', t('item.copyFailed'));
+      return;
+    }
     showFeedback('success', t('panel.compareMergedCopiedFeedback'));
-  }, [leftItem, rightItem, handleCopyPlainText, showFeedback, t]);
+  }, [leftItem, rightItem, handleCopyPlainText, mountedRef, showFeedback, t]);
 
   if (!leftItem || !rightItem) {
     return (
       <div className="compare-panel">
         <div className="compare-panel-header">
           <button
+            type="button"
             className="compare-back-btn"
             onClick={closeRightPanel}
             title={t('preview.backToList')}
@@ -597,6 +291,7 @@ function ComparePanel() {
     <div className="compare-panel">
       <div className="compare-panel-header">
         <button
+          type="button"
           className="compare-back-btn"
           onClick={closeRightPanel}
           title={t('preview.backToList')}
@@ -615,25 +310,33 @@ function ComparePanel() {
         <div className="compare-head-actions">
           {!isMiniMode && (
             <button
+              type="button"
               className={`compare-head-btn ${isFocusCompareMode ? 'active' : ''}`}
               onClick={toggleFocusCompareMode}
               title={isFocusCompareMode ? t('panel.compareFocusOff') : t('panel.compareFocusOn')}
+              aria-label={isFocusCompareMode ? t('panel.compareFocusOff') : t('panel.compareFocusOn')}
+              aria-pressed={isFocusCompareMode}
             >
               {isFocusCompareMode ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
             </button>
           )}
           <button
+            type="button"
             className={`compare-head-btn ${diffOnlyMode ? 'active' : ''}`}
-            onClick={() => setDiffOnlyMode(prev => !prev)}
+            onClick={() => setDiffOnlyMode((prev) => !prev)}
             disabled={!canHighlightTextDiff}
             title={!canHighlightTextDiff ? t('panel.compareDiffOnlyUnavailable') : (diffOnlyMode ? t('panel.compareShowFull') : t('panel.compareShowDiffOnly'))}
+            aria-label={!canHighlightTextDiff ? t('panel.compareDiffOnlyUnavailable') : (diffOnlyMode ? t('panel.compareShowFull') : t('panel.compareShowDiffOnly'))}
+            aria-pressed={diffOnlyMode}
           >
             <Sparkles size={14} />
           </button>
           <button
+            type="button"
             className="compare-head-btn"
             onClick={() => setCompareItemIds([rightItem.id, leftItem.id])}
             title={t('panel.compareSwap')}
+            aria-label={t('panel.compareSwap')}
           >
             <ArrowRightLeft size={14} />
           </button>
@@ -641,96 +344,15 @@ function ComparePanel() {
       </div>
 
       {canSwitchCandidate && (
-        <div className="compare-panel-selection" ref={selectorAreaRef}>
-          <div className="compare-selector-row">
-            <section className="compare-selector-group" aria-label={t('panel.compareChooseLeft')}>
-              <div className="compare-selector-title">{t('panel.compareChooseLeft')}</div>
-              <div className="compare-selector-controls">
-                <div className="compare-selector-selectwrap">
-                  <button
-                    type="button"
-                    className={`compare-selector-pill compare-selector-trigger ${openSelectorSide === 'left' ? 'active' : ''}`}
-                    onClick={() => (openSelectorSide === 'left' ? closeSelector() : openSelector('left'))}
-                    onKeyDown={(event) => handleSelectorTriggerKeyDown('left', event)}
-                    title={buildCandidatePreview(leftItem, t)}
-                    aria-haspopup="listbox"
-                    aria-expanded={openSelectorSide === 'left'}
-                    aria-controls="compare-selector-left-menu"
-                    ref={(node) => { selectorTriggerRefs.current.left = node; }}
-                  >
-                    <span className="compare-selector-value">{buildCandidatePreview(leftItem, t)}</span>
-                  </button>
-                  {openSelectorSide === 'left' && (
-                    <div
-                      className="compare-selector-menu"
-                      role="listbox"
-                      id="compare-selector-left-menu"
-                      aria-label={t('panel.compareChooseLeft')}
-                      onKeyDown={(event) => handleSelectorMenuKeyDown('left', event)}
-                    >
-                      {candidateItems.map((item, index) => (
-                        <button
-                          type="button"
-                          key={`left-option-${item.id}`}
-                          className={`compare-selector-option ${item.id === leftItem.id ? 'active' : ''} ${selectorActiveIndex.left === index ? 'hovered' : ''}`}
-                          onClick={() => handleSelectComparedItem('left', item.id)}
-                          onMouseEnter={() => setSelectorActiveIndex(prev => ({ ...prev, left: index }))}
-                          title={buildCandidatePreview(item, t)}
-                          ref={(node) => { selectorOptionRefs.current.left[index] = node; }}
-                        >
-                          <span className="compare-selector-option-value">{buildCandidatePreview(item, t)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-            <section className="compare-selector-group" aria-label={t('panel.compareChooseRight')}>
-              <div className="compare-selector-title">{t('panel.compareChooseRight')}</div>
-              <div className="compare-selector-controls">
-                <div className="compare-selector-selectwrap">
-                  <button
-                    type="button"
-                    className={`compare-selector-pill compare-selector-trigger ${openSelectorSide === 'right' ? 'active' : ''}`}
-                    onClick={() => (openSelectorSide === 'right' ? closeSelector() : openSelector('right'))}
-                    onKeyDown={(event) => handleSelectorTriggerKeyDown('right', event)}
-                    title={buildCandidatePreview(rightItem, t)}
-                    aria-haspopup="listbox"
-                    aria-expanded={openSelectorSide === 'right'}
-                    aria-controls="compare-selector-right-menu"
-                    ref={(node) => { selectorTriggerRefs.current.right = node; }}
-                  >
-                    <span className="compare-selector-value">{buildCandidatePreview(rightItem, t)}</span>
-                  </button>
-                  {openSelectorSide === 'right' && (
-                    <div
-                      className="compare-selector-menu"
-                      role="listbox"
-                      id="compare-selector-right-menu"
-                      aria-label={t('panel.compareChooseRight')}
-                      onKeyDown={(event) => handleSelectorMenuKeyDown('right', event)}
-                    >
-                      {candidateItems.map((item, index) => (
-                        <button
-                          type="button"
-                          key={`right-option-${item.id}`}
-                          className={`compare-selector-option ${item.id === rightItem.id ? 'active' : ''} ${selectorActiveIndex.right === index ? 'hovered' : ''}`}
-                          onClick={() => handleSelectComparedItem('right', item.id)}
-                          onMouseEnter={() => setSelectorActiveIndex(prev => ({ ...prev, right: index }))}
-                          title={buildCandidatePreview(item, t)}
-                          ref={(node) => { selectorOptionRefs.current.right[index] = node; }}
-                        >
-                          <span className="compare-selector-option-value">{buildCandidatePreview(item, t)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-          </div>
-        </div>
+        <CompareCandidateSelector
+          t={t}
+          candidateItems={candidateItems}
+          leftItem={leftItem}
+          rightItem={rightItem}
+          openSelectorSide={openSelectorSide}
+          onOpenSelectorSideChange={setOpenSelectorSide}
+          onSelectComparedItem={handleSelectComparedItem}
+        />
       )}
 
       {isDiffTruncated && (
@@ -744,6 +366,7 @@ function ComparePanel() {
           <div className="compare-item-header">
             <div className="compare-item-label">A</div>
             <button
+              type="button"
               className="preview-tool-btn secondary"
               onClick={() => setPanelMode('preview', leftItem)}
               title={t('panel.preview')}
@@ -759,6 +382,7 @@ function ComparePanel() {
           <div className="compare-item-header">
             <div className="compare-item-label">B</div>
             <button
+              type="button"
               className="preview-tool-btn secondary"
               onClick={() => setPanelMode('preview', rightItem)}
               title={t('panel.preview')}
@@ -773,6 +397,7 @@ function ComparePanel() {
 
       <div className="compare-action-bar">
         <button
+          type="button"
           className="compare-action-btn"
           onClick={() => handleFavoriteItem(leftItem, 'A')}
           title={t('panel.compareActionKeepA')}
@@ -781,6 +406,7 @@ function ComparePanel() {
           <span>{t('panel.compareActionKeepA')}</span>
         </button>
         <button
+          type="button"
           className="compare-action-btn"
           onClick={() => handleFavoriteItem(rightItem, 'B')}
           title={t('panel.compareActionKeepB')}
@@ -789,6 +415,7 @@ function ComparePanel() {
           <span>{t('panel.compareActionKeepB')}</span>
         </button>
         <button
+          type="button"
           className="compare-action-btn secondary"
           onClick={() => handleCopyItem(leftItem, 'A')}
           title={t('panel.compareActionCopyA')}
@@ -797,6 +424,7 @@ function ComparePanel() {
           <span>{t('panel.compareActionCopyA')}</span>
         </button>
         <button
+          type="button"
           className="compare-action-btn secondary"
           onClick={() => handleCopyItem(rightItem, 'B')}
           title={t('panel.compareActionCopyB')}
@@ -805,6 +433,7 @@ function ComparePanel() {
           <span>{t('panel.compareActionCopyB')}</span>
         </button>
         <button
+          type="button"
           className="compare-action-btn secondary"
           onClick={handleCopyBoth}
           title={t('panel.compareActionCopyBoth')}

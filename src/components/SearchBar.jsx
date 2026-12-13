@@ -1,7 +1,8 @@
-import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import { memo, useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock3, X, Star, Settings, Type, Image, File, Link, Braces, Layers, Loader2 } from 'lucide-react';
-import { parseSystemTag } from '../utils/tagHelpers';
+import { hasReservedTagPrefix, parseSystemTag } from '../utils/tagHelpers';
+import { hasActiveModalOverlay } from '../utils/domHelpers';
 import useEscapeDismiss from './hooks/useEscapeDismiss';
 import useClickOutsideDismiss from './hooks/useClickOutsideDismiss';
 import useFilterDropdownCoordinator from './hooks/useFilterDropdownCoordinator';
@@ -88,7 +89,7 @@ function SearchBar({
   const typeFilterOptions = typeOptions.map(({ key, icon }) => ({ key, icon }));
   const parsedTagOptions = useMemo(() => (
     filteredTagsList
-      .filter((tag) => typeof tag === 'string' && !tag.startsWith('AI:'))
+      .filter((tag) => typeof tag === 'string' && !tag.toLowerCase().startsWith('ai:'))
       .map((tag) => {
         const parsed = parseSystemTag(tag, {
           sourcePrefix: t('tag.source'),
@@ -100,7 +101,7 @@ function SearchBar({
           kind: parsed.kind,
           displayTag: parsed.displayText,
           isSourceTag: parsed.kind === 'source',
-          isUserTag: parsed.kind !== 'source',
+          isUserTag: parsed.kind !== 'source' && !hasReservedTagPrefix(tag),
         };
       })
       .filter((option) => option.kind !== 'type' && option.kind !== 'ai')
@@ -251,8 +252,9 @@ function SearchBar({
   useEffect(() => {
     const handleWindowFocus = () => {
       dismissOpenDropdownsRef.current?.();
+      if (hasActiveModalOverlay()) return;
       const input = searchInputRef.current;
-      if (!input) return;
+      if (!input || input.offsetParent === null) return;
       const active = document.activeElement;
       if (active && active !== document.body && active !== document.documentElement) {
         return;
@@ -365,8 +367,10 @@ function SearchBar({
       closeRecentSearches();
       return;
     }
-    openRecentSearches();
-  }, [closeRecentSearches, isComposing, onSearchChange, openRecentSearches]);
+    if (normalizedRecentSearches.length > 0) {
+      setShowRecentSearches(true);
+    }
+  }, [closeRecentSearches, isComposing, normalizedRecentSearches.length, onSearchChange]);
 
   const handleCompositionStart = useCallback((event) => {
     setComposingDraft(event.currentTarget.value);
@@ -378,10 +382,10 @@ function SearchBar({
     onSearchChange?.(nextValue);
     if (nextValue.trim()) {
       closeRecentSearches();
-    } else {
-      openRecentSearches();
+    } else if (normalizedRecentSearches.length > 0) {
+      setShowRecentSearches(true);
     }
-  }, [closeRecentSearches, onSearchChange, openRecentSearches]);
+  }, [closeRecentSearches, normalizedRecentSearches.length, onSearchChange]);
 
   const handleSearchInputBlur = useCallback((event) => {
     if (!isComposing) return;
@@ -572,6 +576,7 @@ function SearchBar({
         </div>
 
         <button
+          type="button"
           onClick={onToggleFavorites}
           className={`header-icon-btn ${showFavoritesOnly ? 'active fav-active' : ''}`}
           title={showFavoritesOnly ? t('toolbar.showAll') : t('toolbar.showFavorites')}
@@ -611,6 +616,7 @@ function SearchBar({
             {typeOptions.map(({ key, icon }) => (
               <button
                 key={key}
+                type="button"
                 onClick={() => onTypeChange(key)}
                 className={`type-filter-btn ${selectedType === key ? 'active' : ''}`}
                 title={t(`search.typeFilter.${key}`)}
@@ -641,7 +647,7 @@ function SearchBar({
           getOptionLabel={(key) => t(`search.typeFilter.${key}`)}
         />
 
-        <button onClick={onOpenSettings} className="header-icon-btn settings-btn" title={t('settings.title')} aria-label={t('settings.title')}>
+        <button type="button" onClick={onOpenSettings} className="header-icon-btn settings-btn" title={t('settings.title')} aria-label={t('settings.title')}>
           <Settings size={15} />
         </button>
       </div>
@@ -675,4 +681,4 @@ function SearchBar({
   );
 }
 
-export default SearchBar;
+export default memo(SearchBar);

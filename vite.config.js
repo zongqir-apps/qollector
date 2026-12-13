@@ -23,7 +23,7 @@ export default defineConfig({
       clientFiles: ['./src/main.jsx', './src/App.jsx'],
     },
   },
-  envPrefix: ['VITE_', 'TAURI_'],
+  envPrefix: ['VITE_', 'TAURI_ENV_'],
   // Optimize dependency pre-bundling
   optimizeDeps: {
     include: [
@@ -45,8 +45,8 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
-    minify: !process.env.TAURI_DEBUG ? 'esbuild' : false,
-    sourcemap: !!process.env.TAURI_DEBUG,
+    minify: process.env.TAURI_ENV_DEBUG !== 'true' ? 'esbuild' : false,
+    sourcemap: process.env.TAURI_ENV_DEBUG === 'true',
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),

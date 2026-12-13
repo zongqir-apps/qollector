@@ -54,6 +54,7 @@ function MultiSelectBar({
         </span>
       </div>
       <button
+        type="button"
         className="multi-select-clear-btn"
         onClick={(e) => {
           e.stopPropagation();
@@ -66,6 +67,7 @@ function MultiSelectBar({
       </button>
       <div className="multi-select-actions">
         <button
+          type="button"
           className={`multi-select-btn btn-tag ${showBatchTagEditor ? 'active' : ''}`}
           onClick={(e) => {
             e.stopPropagation();
@@ -77,6 +79,7 @@ function MultiSelectBar({
           <span>{t('multiSelect.addTag')}</span>
         </button>
         <button
+          type="button"
           className="multi-select-btn favorite"
           onClick={(e) => {
             e.stopPropagation();
@@ -89,6 +92,7 @@ function MultiSelectBar({
           <span>{allSelectedAreFavorite ? t('multiSelect.batchUnfavorite') : t('multiSelect.batchFavorite')}</span>
         </button>
         <button
+          type="button"
           className="multi-select-btn copy"
           onClick={(e) => {
             e.stopPropagation();
@@ -102,6 +106,7 @@ function MultiSelectBar({
         </button>
         {onMergeToNote && (
           <button
+            type="button"
             className="multi-select-btn"
             onClick={(e) => {
               e.stopPropagation();
@@ -116,6 +121,7 @@ function MultiSelectBar({
           </button>
         )}
         <button
+          type="button"
           className="multi-select-btn"
           onClick={(e) => {
             e.stopPropagation();
@@ -130,6 +136,7 @@ function MultiSelectBar({
         {canRunBatchAi && (
           <>
             <button
+              type="button"
               className="multi-select-btn ai"
               onClick={(e) => {
                 e.stopPropagation();
@@ -142,6 +149,7 @@ function MultiSelectBar({
               <span>{t('multiSelect.batchSummarize')}</span>
             </button>
             <button
+              type="button"
               className="multi-select-btn ai"
               onClick={(e) => {
                 e.stopPropagation();
@@ -156,6 +164,7 @@ function MultiSelectBar({
           </>
         )}
         <button
+          type="button"
           className="multi-select-btn delete"
           onClick={(e) => {
             e.stopPropagation();
@@ -168,7 +177,18 @@ function MultiSelectBar({
         </button>
       </div>
       {showBatchTagEditor && (
-        <div className="multi-select-tag-editor" ref={batchTagEditorRef}>
+        <div
+          className="multi-select-tag-editor"
+          ref={batchTagEditorRef}
+          onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              closeBatchTagEditor();
+            }
+          }}
+        >
           <div className="multi-select-tag-input-row">
             <input
               type="text"
@@ -180,6 +200,7 @@ function MultiSelectBar({
               autoFocus
             />
             <button
+              type="button"
               className="multi-select-tag-action confirm"
               onClick={() => applyBatchTag(activeBatchTagSuggestion || batchTagInput)}
               disabled={!canApplyBatchTag || batchTagPending}
@@ -188,6 +209,7 @@ function MultiSelectBar({
               <Check size={12} />
             </button>
             <button
+              type="button"
               className="multi-select-tag-action cancel"
               onClick={closeBatchTagEditor}
               disabled={batchTagPending}
@@ -201,6 +223,7 @@ function MultiSelectBar({
               {filteredBatchTagSuggestions.map((tag, index) => (
                 <button
                   key={tag}
+                  type="button"
                   data-suggestion-index={index}
                   className={`multi-select-tag-suggestion-item ${batchTagActiveSuggestionIndex === index ? 'active' : ''}`}
                   onClick={() => applyBatchTag(tag)}

@@ -8,6 +8,7 @@ const BASELINE_PATH = path.join(ROOT_DIR, 'scripts', 'style-guard-baseline.json'
 const ALLOW_MARKER = 'style-guard-allow';
 
 const COLOR_PATTERN = /(#[0-9a-fA-F]{3,8}\b)|\brgba?\([^)]*\)|\bhsla?\([^)]*\)/g;
+const NAMED_COLOR_DECL_PATTERN = /^\s*(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?-color|outline-color|fill|stroke)\s*:\s*(white|black)\s*(?:!important)?\s*;?\s*$/i;
 const DURATION_PATTERN = /\b\d*\.?\d+(?:ms|s)\b/g;
 const EASING_PATTERN = /(?<!-)\bease(?:-in|-out|-in-out)?\b(?!-)|(?<!-)\blinear\b(?!-)|\bcubic-bezier\([^)]*\)|\bsteps\([^)]*\)/g;
 const TIMING_SCOPE_PATTERN = /\b(?:transition|animation)(?:-[a-z-]+)?\b/;
@@ -119,6 +120,18 @@ function collectLineIssues(filePath, rawLine, prevLine, lineNumber) {
         line: lineNumber,
         column: colorMatch.index + 1,
         match: matchValue,
+        snippet: rawLine,
+      }));
+    }
+
+    const namedColorMatch = NAMED_COLOR_DECL_PATTERN.exec(line);
+    if (namedColorMatch) {
+      issues.push(makeIssue({
+        rule: 'hardcoded-named-color',
+        file: relativePath,
+        line: lineNumber,
+        column: line.toLowerCase().indexOf(namedColorMatch[1].toLowerCase()) + 1,
+        match: namedColorMatch[1],
         snippet: rawLine,
       }));
     }

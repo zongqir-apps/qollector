@@ -78,7 +78,7 @@ export const sanitizeFilenameStem = (value) => {
 
   const baseStem = normalized.toLowerCase().split('.')[0];
   if (WINDOWS_RESERVED_NAMES.has(baseStem)) {
-    normalized = `${normalized}_file`;
+    normalized = `file_${normalized}`;
   }
 
   return normalized;

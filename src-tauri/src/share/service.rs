@@ -127,7 +127,7 @@ pub fn prepare_share_data(
             let mut ext = image_ext.unwrap_or("png").to_string();
             if bytes.len() as u64 > MAX_SHARE_FILE_BYTES {
                 // Downscale / JPEG-compress oversized screenshots so they fit within the 2MB relay cap.
-                if let Ok(img) = image::load_from_memory(&bytes) {
+                if let Ok(img) = crate::core::thumbnail::decode_image_bounded_default(&bytes) {
                     let resized = if img.width() > 1920 || img.height() > 1920 {
                         img.thumbnail(1920, 1920)
                     } else {

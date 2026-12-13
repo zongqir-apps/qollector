@@ -292,7 +292,14 @@ async fn send_context_snapshot_to_collector(
         );
     }
     let url = format!("{}/v1/context-snapshots", endpoint.trim_end_matches('/'));
-    let response = crate::http_client::client()
+    let client = crate::http_client::build_pinned_client_for_url(
+        &url,
+        Duration::from_secs(30),
+        Duration::from_secs(10),
+        true,
+    )
+    .await?;
+    let response = client
         .post(url)
         .header("Authorization", format!("Bearer {}", token))
         .json(payload)

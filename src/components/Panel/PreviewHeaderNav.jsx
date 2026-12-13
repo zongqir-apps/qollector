@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ArrowLeft, Copy, Star, Maximize2, Trash2 } from 'lucide-react';
 import { formatDate } from '../../utils/formatters';
 import { getSourceApp } from '../../utils/tagHelpers';
@@ -30,6 +31,9 @@ function PreviewHeaderNav({
   onAddTagToItem,
   filteredUserTags,
 }) {
+  const favoriteLabel = item.is_favorite ? t('item.unfavorite') : t('item.favorite');
+  const deleteLabel = showDeleteConfirm ? t('item.confirmDelete') : t('item.delete');
+
   return (
     <>
       <div className="preview-nav">
@@ -62,6 +66,7 @@ function PreviewHeaderNav({
             className={`preview-action-btn copy-btn ${isCopied ? 'copied' : ''}`}
             onClick={onCopy}
             title={t('item.copy')}
+            aria-label={t('item.copy')}
           >
             <Copy size={16} />
           </button>
@@ -69,7 +74,9 @@ function PreviewHeaderNav({
             type="button"
             className={`preview-action-btn favorite-btn ${item.is_favorite ? 'active' : ''}`}
             onClick={() => onToggleFavorite(item)}
-            title={item.is_favorite ? t('item.unfavorite') : t('item.favorite')}
+            title={favoriteLabel}
+            aria-label={favoriteLabel}
+            aria-pressed={Boolean(item.is_favorite)}
           >
             <Star size={16} fill={item.is_favorite ? 'currentColor' : 'none'} />
           </button>
@@ -89,7 +96,8 @@ function PreviewHeaderNav({
             type="button"
             className={`preview-action-btn delete-btn ${showDeleteConfirm ? 'confirm' : ''}`}
             onClick={onDeleteClick}
-            title={showDeleteConfirm ? t('item.confirmDelete') : t('item.delete')}
+            title={deleteLabel}
+            aria-label={deleteLabel}
           >
             <Trash2 size={16} />
           </button>
@@ -117,4 +125,4 @@ function PreviewHeaderNav({
   );
 }
 
-export default PreviewHeaderNav;
+export default memo(PreviewHeaderNav);

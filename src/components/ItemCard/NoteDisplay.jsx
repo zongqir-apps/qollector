@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, X } from 'lucide-react';
+import { detectClientPlatform } from '../../store/modules/platformSupport';
 
 function NoteDisplay({
   item, editingNoteId, editNote, onEditNoteChange,
@@ -11,18 +12,19 @@ function NoteDisplay({
 }) {
   const { t } = useTranslation();
   const noteTextRef = useRef(null);
-  const [expandedItemId, setExpandedItemId] = useState(null);
+  const currentItemId = item?.id ?? null;
+  const noteIdentityKey = currentItemId ? `${currentItemId}\u0000${item?.user_note ?? ''}` : '';
+  const [expandedNoteKey, setExpandedNoteKey] = useState(null);
   const [overflowMeasure, setOverflowMeasure] = useState({
     key: '',
     canExpand: false,
     hasExpandedOverflow: false,
   });
 
-  const currentItemId = item?.id ?? null;
-  const isExpanded = Boolean(currentItemId && expandedItemId === currentItemId);
+  const isExpanded = Boolean(noteIdentityKey && expandedNoteKey === noteIdentityKey);
   const canMeasureOverflow = variant === 'preview' && editingNoteId !== currentItemId && Boolean(item?.user_note);
   const overflowMeasureKey = canMeasureOverflow
-    ? `${currentItemId}:${item?.user_note ?? ''}:${isExpanded ? '1' : '0'}`
+    ? `${noteIdentityKey}:${isExpanded ? '1' : '0'}`
     : '';
   const canExpand = canMeasureOverflow && overflowMeasure.key === overflowMeasureKey
     ? overflowMeasure.canExpand
@@ -49,23 +51,42 @@ function NoteDisplay({
 
     let rafId = 0;
     const checkOverflow = () => {
+      rafId = 0;
       const hasOverflow = element.scrollHeight - element.clientHeight > 2;
-      setOverflowMeasure({
-        key: overflowMeasureKey,
-        canExpand: isExpanded ? true : hasOverflow,
-        hasExpandedOverflow: isExpanded ? hasOverflow : false,
+      setOverflowMeasure((prev) => {
+        const nextCanExpand = isExpanded ? true : hasOverflow;
+        const nextHasExpandedOverflow = isExpanded ? hasOverflow : false;
+        if (
+          prev.key === overflowMeasureKey
+          && prev.canExpand === nextCanExpand
+          && prev.hasExpandedOverflow === nextHasExpandedOverflow
+        ) {
+          return prev;
+        }
+        return {
+          key: overflowMeasureKey,
+          canExpand: nextCanExpand,
+          hasExpandedOverflow: nextHasExpandedOverflow,
+        };
       });
     };
 
-    rafId = requestAnimationFrame(checkOverflow);
+    const scheduleCheck = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(checkOverflow);
+    };
+
+    scheduleCheck();
 
     if (typeof ResizeObserver === 'undefined') {
-      return () => cancelAnimationFrame(rafId);
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+      };
     }
-    const observer = new ResizeObserver(checkOverflow);
+    const observer = new ResizeObserver(scheduleCheck);
     observer.observe(element);
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
   }, [canMeasureOverflow, overflowMeasureKey, isExpanded]);
@@ -81,7 +102,7 @@ function NoteDisplay({
   }, [editingNoteId, item?.id]);
 
   if (editingNoteId === item.id) {
-    const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.platform);
+    const isMac = detectClientPlatform() === 'macos';
     return (
       <div className={`note-edit-bar ${variant === 'preview' ? 'note-edit-bar--preview' : ''}`} onClick={(e) => e.stopPropagation()}>
         <textarea
@@ -94,6 +115,7 @@ function NoteDisplay({
           onKeyDown={(e) => {
             if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
               e.stopPropagation();
               onSaveNote(item);
             } else if (e.key === 'Escape') {
@@ -118,6 +140,7 @@ function NoteDisplay({
               }}
               className={`note-btn-cancel ${variant === 'preview' ? 'note-btn-cancel--preview' : ''}`}
               title={t('item.cancelNote')}
+              aria-label={t('item.cancelNote')}
             >
               {variant === 'preview' ? (
                 <span>{t('common.cancel')}</span>
@@ -133,6 +156,7 @@ function NoteDisplay({
               }}
               className={`note-btn-save ${variant === 'preview' ? 'note-btn-save--preview' : ''}`}
               title={t('item.saveNote')}
+              aria-label={t('item.saveNote')}
             >
               <Check size={variant === 'preview' ? 14 : 12} />
               {variant === 'preview' && <span>{t('common.save')}</span>}
@@ -162,7 +186,7 @@ function NoteDisplay({
                 className="note-toggle-btn"
                 onClick={(event) => {
                   event.stopPropagation();
-                  setExpandedItemId((current) => (current === currentItemId ? null : currentItemId));
+                  setExpandedNoteKey((current) => (current === noteIdentityKey ? null : noteIdentityKey));
                 }}
               >
                 {isExpanded ? t('item.collapse') : t('item.expand')}

@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../../store/useAppStore';
 import { resolveFilenameStemForItem } from '../../../utils/filenameNaming';
@@ -38,10 +38,7 @@ function canDragTextAsFile(item) {
 
 export default function useHistoryRowInteractions({
   filteredItems,
-  selectedItemIds,
-  panelMode,
-  previewItemId,
-  focusedIndex,
+  selectedCount = 0,
   selectionAnchorIndexRef,
   supportsNativeExternalDrag,
   setSelectedItemIds,
@@ -52,6 +49,11 @@ export default function useHistoryRowInteractions({
   handleCopyAndAutoPaste,
   closeRightPanel,
 }) {
+  const filteredItemsRef = useRef(filteredItems);
+  useEffect(() => {
+    filteredItemsRef.current = filteredItems;
+  }, [filteredItems]);
+
   const onHistoryDoubleClickAction = useCallback((item) => {
     handleCopyAndAutoPaste(item, 'history', { bypassInternalSourceProtection: true });
   }, [handleCopyAndAutoPaste]);
@@ -61,22 +63,34 @@ export default function useHistoryRowInteractions({
     handleCardDoubleClickSequence,
   } = useCardClickDoubleClick({
     onDoubleClickAction: onHistoryDoubleClickAction,
+    disabled: selectedCount > 0,
   });
 
+  // Read transient store state via getState() and filteredItems via ref so handleCardClick
+  // remains referentially stable across focus/preview/selection updates, preserving memo(HistoryVirtualRow).
   const handleCardClick = useCallback((item, index, e) => {
     e.stopPropagation();
     if (shouldIgnoreCardDoubleClickTarget(e.target, e.currentTarget)) return;
-    if (typeof index !== 'number' || index < 0 || index >= filteredItems.length) return;
+    const currentItems = filteredItemsRef.current;
+    if (typeof index !== 'number' || index < 0 || index >= currentItems.length) return;
+
+    const {
+      selectedItemIds,
+      panelMode,
+      previewItem,
+      focusedIndex,
+    } = useAppStore.getState();
+    const previewItemId = previewItem?.id ?? null;
 
     if (e.shiftKey) {
       e.preventDefault();
       const anchorCandidate = selectionAnchorIndexRef.current >= 0
         ? selectionAnchorIndexRef.current
         : (focusedIndex >= 0 ? focusedIndex : index);
-      const anchorIndex = Math.max(0, Math.min(filteredItems.length - 1, anchorCandidate));
+      const anchorIndex = Math.max(0, Math.min(currentItems.length - 1, anchorCandidate));
       const start = Math.min(anchorIndex, index);
       const end = Math.max(anchorIndex, index);
-      const rangeIds = filteredItems.slice(start, end + 1).map((candidate) => candidate.id);
+      const rangeIds = currentItems.slice(start, end + 1).map((candidate) => candidate.id);
       if (rangeIds.length > 0) {
         setSelectedItemIds(rangeIds);
         setFocusedIndex(index);
@@ -92,7 +106,7 @@ export default function useHistoryRowInteractions({
         && panelMode === 'preview'
         && previewItemId
         && previewItemId !== item.id
-        && filteredItems.some((candidate) => candidate.id === previewItemId);
+        && currentItems.some((candidate) => candidate.id === previewItemId);
 
       if (shouldIncludePreviewSelection) {
         toggleSelectItem(previewItemId);
@@ -119,14 +133,9 @@ export default function useHistoryRowInteractions({
       onSingleClick: (targetItem) => openItemPreview(setPanelMode, targetItem),
     });
   }, [
-    filteredItems,
     selectionAnchorIndexRef,
-    focusedIndex,
     setSelectedItemIds,
     setFocusedIndex,
-    selectedItemIds.length,
-    panelMode,
-    previewItemId,
     toggleSelectItem,
     setPanelMode,
     handleCardClickSequence,
@@ -139,7 +148,6 @@ export default function useHistoryRowInteractions({
   const handleStartExternalDrag = useCallback(async (item) => {
     if (!supportsNativeExternalDrag) return;
 
-    // Suppress Qollect's own Tauri drop overlay while an OS-level drag-out session is active.
     document.documentElement.setAttribute('data-internal-drag', 'true');
     try {
       if (canDragTextAsFile(item)) {
@@ -169,6 +177,7 @@ export default function useHistoryRowInteractions({
   }, [supportsNativeExternalDrag]);
 
   const handleStreamClick = useCallback(() => {
+    const { selectedItemIds, panelMode, backFromPreview } = useAppStore.getState();
     if (selectedItemIds.length > 0) {
       clearSelection();
       if (panelMode === 'compare') {
@@ -177,9 +186,9 @@ export default function useHistoryRowInteractions({
       return;
     }
     if (panelMode === 'preview') {
-      useAppStore.getState().backFromPreview();
+      backFromPreview();
     }
-  }, [selectedItemIds.length, clearSelection, panelMode, closeRightPanel]);
+  }, [clearSelection, closeRightPanel]);
 
   return {
     handleCardClick,

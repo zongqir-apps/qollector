@@ -165,7 +165,7 @@
 }
 
 .titlebar-mode-pill.mini {
-  color: color-mix(in srgb, var(--accent-color) 78%, white 22%);
+  color: var(--accent-color);
   border-color: color-mix(in srgb, var(--accent-color) 35%, transparent);
   background: color-mix(in srgb, var(--accent-light) 72%, transparent);
 }
@@ -515,11 +515,11 @@
 .titlebar-btn.quick-add-btn:hover {
   color: var(--accent-color);
   background: var(--accent-light);
-  transform: rotate(90deg) scale(1.06);
+  transform: scale(1.04);
 }
 
 .titlebar-btn.quick-add-btn:active {
-  transform: rotate(90deg) scale(0.9);
+  transform: scale(0.95);
 }
 
 .titlebar-btn.layout-menu-btn:hover {
@@ -541,7 +541,7 @@
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--border-light) 78%, transparent);
   background: color-mix(in srgb, var(--bg-card) 92%, transparent);
-  box-shadow: 0 10px 24px color-mix(in srgb, black 26%, transparent);
+  box-shadow: 0 10px 24px var(--shadow-lg);
   z-index: 40;
   -webkit-app-region: no-drag;
   pointer-events: auto;
@@ -588,7 +588,7 @@
 
 @media (max-width: 920px) {
   .titlebar {
-    grid-template-columns: minmax(180px, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .titlebar-status-group {

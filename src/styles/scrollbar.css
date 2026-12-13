@@ -1,6 +1,7 @@
 /* macOS-style scrollbars */
 ::-webkit-scrollbar {
   width: var(--app-scrollbar-width, 6px);
+  height: var(--app-scrollbar-width, 6px);
 }
 
 ::-webkit-scrollbar-track {

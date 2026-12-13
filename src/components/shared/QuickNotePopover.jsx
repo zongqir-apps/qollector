@@ -1,8 +1,10 @@
-import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { memo, useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { getOverlayPortalTarget } from '../../utils/domHelpers';
 import { useTranslation } from 'react-i18next';
 import { Pencil, X, Check } from 'lucide-react';
+import useIsMounted from '../hooks/useIsMounted';
+import useAnchoredPopover from './useAnchoredPopover';
 import '../../styles/quick-note-popover.css';
 
 const POPOVER_WIDTH = 320;
@@ -20,6 +22,7 @@ function QuickNotePopover({
   const { t } = useTranslation();
   const popoverRef = useRef(null);
   const inputRef = useRef(null);
+  const mountedRef = useIsMounted();
   const itemNoteKey = `${item?.id ?? ''}\u0000${typeof item?.user_note === 'string' ? item.user_note : ''}`;
   const [prevItemNoteKey, setPrevItemNoteKey] = useState(itemNoteKey);
   const [noteInput, setNoteInput] = useState(() => (typeof item?.user_note === 'string' ? item.user_note : ''));
@@ -38,7 +41,7 @@ function QuickNotePopover({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [item?.id]);
 
   const handleSaveAndClose = useCallback(async () => {
     if (busy || !item) return;
@@ -46,141 +49,53 @@ function QuickNotePopover({
     setBusy(true);
     try {
       await onSaveNote?.(item, trimmed);
-      onClose();
+      if (mountedRef.current) {
+        onClose();
+      }
     } catch (err) {
       console.error('[QuickNotePopover] Failed to save note:', err);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
-  }, [busy, item, noteInput, onClose, onSaveNote]);
+  }, [busy, item, mountedRef, noteInput, onClose, onSaveNote]);
 
   const handleKeyDown = useCallback((event) => {
-    if (event.isComposing || event.nativeEvent?.isComposing) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    } else if (event.key === 'Enter') {
+    if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
       void handleSaveAndClose();
     }
-  }, [handleSaveAndClose, onClose]);
+  }, [handleSaveAndClose]);
 
-  useEffect(() => {
-    const handleWindowKeyDown = (event) => {
-      if (event.isComposing || event.nativeEvent?.isComposing) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleWindowKeyDown, true);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
-  }, [onClose]);
-
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target)) {
-        onClose();
-      }
-    };
-    window.addEventListener('pointerdown', handleClickOutside, true);
-    return () => window.removeEventListener('pointerdown', handleClickOutside, true);
-  }, [onClose]);
-
-  const { positionStyle, placement } = useMemo(() => {
-    if (typeof window === 'undefined') {
-      return { positionStyle: {}, placement: 'bottom' };
-    }
-    const winWidth = window.innerWidth || 800;
-    const winHeight = window.innerHeight || 600;
-
-    if (isMiniMode || winWidth <= 420) {
-      return {
-        positionStyle: {
-          position: 'fixed',
-          bottom: `${VIEWPORT_PADDING}px`,
-          left: '50%',
-          transform: 'translateX(-50%)',
-          width: `calc(100vw - ${VIEWPORT_PADDING * 2}px)`,
-          maxWidth: `${POPOVER_WIDTH}px`,
-          zIndex: 9999,
-        },
-        placement: 'bottom',
-      };
-    }
-
-    if (!anchorPosition) {
-      return {
-        positionStyle: {
-          position: 'fixed',
-          top: `${Math.round((winHeight - POPOVER_HEIGHT) / 2)}px`,
-          left: `${Math.round((winWidth - POPOVER_WIDTH) / 2)}px`,
-          width: `${POPOVER_WIDTH}px`,
-          zIndex: 9999,
-        },
-        placement: 'bottom',
-      };
-    }
-
-    let top = 0;
-    let left = 0;
-    let currentPlacement = 'bottom';
-
-    if ('bottom' in anchorPosition && typeof anchorPosition.bottom === 'number') {
-      const spaceBelow = winHeight - (anchorPosition.bottom + GAP);
-      const spaceAbove = (anchorPosition.top || 0) - GAP;
-
-      if (spaceBelow >= POPOVER_HEIGHT + VIEWPORT_PADDING || spaceBelow >= spaceAbove) {
-        top = anchorPosition.bottom + GAP;
-        currentPlacement = 'bottom';
-      } else {
-        top = Math.max(VIEWPORT_PADDING, (anchorPosition.top || 0) - POPOVER_HEIGHT - GAP);
-        currentPlacement = 'top';
-      }
-
-      const cardLeft = typeof anchorPosition.left === 'number' ? anchorPosition.left : 0;
-      left = cardLeft;
-    } else {
-      const anchorY = typeof anchorPosition.y === 'number' ? anchorPosition.y : 100;
-      const spaceBelow = winHeight - (anchorY + GAP);
-      const spaceAbove = anchorY - GAP;
-
-      if (spaceBelow >= POPOVER_HEIGHT + VIEWPORT_PADDING || spaceBelow >= spaceAbove) {
-        top = anchorY + GAP;
-        currentPlacement = 'bottom';
-      } else {
-        top = Math.max(VIEWPORT_PADDING, anchorY - POPOVER_HEIGHT - GAP);
-        currentPlacement = 'top';
-      }
-
-      const anchorX = typeof anchorPosition.x === 'number' ? anchorPosition.x : 100;
-      left = anchorX - 24;
-    }
-
-    left = Math.max(VIEWPORT_PADDING, Math.min(left, winWidth - POPOVER_WIDTH - VIEWPORT_PADDING));
-
-    return {
-      positionStyle: {
-        position: 'fixed',
-        top: `${top}px`,
-        left: `${left}px`,
-        width: `${POPOVER_WIDTH}px`,
-        zIndex: 'var(--z-popover)',
-      },
-      placement: currentPlacement,
-    };
-  }, [anchorPosition, isMiniMode]);
+  const { positionStyle, placement } = useAnchoredPopover({
+    isOpen: Boolean(item),
+    popoverRef,
+    anchorPosition,
+    isMiniMode,
+    width: POPOVER_WIDTH,
+    estimatedHeight: POPOVER_HEIGHT,
+    viewportPadding: VIEWPORT_PADDING,
+    gap: GAP,
+    onClose,
+    canDismiss: !busy,
+  });
 
   const portalTarget = getOverlayPortalTarget();
   if (!portalTarget) return null;
 
   return createPortal(
     <div
-      className="quick-note-popover-portal"
-      onPointerDown={(e) => e.stopPropagation()}
+      className="quick-note-popover-portal popover-backdrop-catcher"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget && !busy) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
@@ -192,7 +107,9 @@ function QuickNotePopover({
         <div
           className="quick-note-popover-card"
           role="dialog"
+          aria-modal="true"
           aria-label={t('item.editNote')}
+          tabIndex={-1}
         >
           <div className="quick-note-popover-header">
             <div className="quick-note-popover-title">
@@ -203,6 +120,7 @@ function QuickNotePopover({
               type="button"
               className="quick-note-popover-close-btn"
               onClick={onClose}
+              disabled={busy}
               aria-label={t('common.cancel')}
               title={t('common.cancel')}
             >
@@ -229,6 +147,7 @@ function QuickNotePopover({
                 type="button"
                 className="quick-note-popover-clear-btn"
                 onClick={() => setNoteInput('')}
+                disabled={busy}
                 title={t('common.clear')}
                 aria-label={t('common.clear')}
               >
@@ -260,4 +179,3 @@ function QuickNotePopover({
 }
 
 export default memo(QuickNotePopover);
-
