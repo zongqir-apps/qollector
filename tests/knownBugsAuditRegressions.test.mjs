@@ -258,12 +258,24 @@ test('share-worker parses cleanly, enforces optional Bearer token, handles HEAD,
     },
   };
 
+  const validIv = 'AAAAAAAAAAAAAAAA'; // 12-byte base64 AES-GCM IV
   const r401 = await worker.fetch(new Request('https://share.test/api/share', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Qollect-Client': 'qollect-desktop' },
-    body: JSON.stringify({ ciphertext: 'abc', iv: 'def', type: 'text' }),
+    body: JSON.stringify({ ciphertext: 'YWJj', iv: validIv, type: 'text' }),
   }), env);
   assert.equal(r401.status, 401);
+
+  const r400 = await worker.fetch(new Request('https://share.test/api/share', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Qollect-Client': 'qollect-desktop',
+      Authorization: 'Bearer secret-tok',
+    },
+    body: JSON.stringify({ ciphertext: 'YWJj', iv: 'def', type: 'file', filename: 'demo.txt' }),
+  }), env);
+  assert.equal(r400.status, 400);
 
   const r200 = await worker.fetch(new Request('https://share.test/api/share', {
     method: 'POST',
@@ -272,7 +284,7 @@ test('share-worker parses cleanly, enforces optional Bearer token, handles HEAD,
       'X-Qollect-Client': 'qollect-desktop',
       Authorization: 'Bearer secret-tok',
     },
-    body: JSON.stringify({ ciphertext: 'abc', iv: 'def', type: 'file', filename: 'demo.txt' }),
+    body: JSON.stringify({ ciphertext: 'YWJj', iv: validIv, type: 'file', filename: 'demo.txt' }),
   }), env);
   assert.equal(r200.status, 200);
   const { id } = await r200.json();

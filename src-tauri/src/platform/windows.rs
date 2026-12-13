@@ -92,6 +92,13 @@ pub mod windows {
     unsafe impl Send for SendHwnd {}
     unsafe impl Sync for SendHwnd {}
 
+    impl SendHwnd {
+        #[inline]
+        fn as_hwnd(self) -> HWND {
+            self.0
+        }
+    }
+
     /// RAII guard guaranteeing every successful `OpenClipboard` is paired with `CloseClipboard`,
     /// eliminating system-wide clipboard deadlocks on any early error return.
     struct ClipboardGuard;
@@ -614,7 +621,7 @@ pub mod windows {
                 };
 
                 unsafe {
-                    let _clip_guard = ClipboardGuard::open_with_retry(Some(hwnd.0), 5)?;
+                    let _clip_guard = ClipboardGuard::open_with_retry(Some(hwnd.as_hwnd()), 5)?;
                     EmptyClipboard().map_err(|e| {
                         ClipboardError::AccessError(format!("Failed to empty clipboard: {}", e))
                     })?;
@@ -1491,7 +1498,6 @@ pub mod windows {
         fn get_file_paths() -> Result<Vec<String>, ClipboardError> {
             use std::ffi::OsString;
             use std::os::windows::ffi::OsStringExt;
-            use windows::Win32::System::Memory::*;
 
             unsafe {
                 let _clip_guard = ClipboardGuard::open(None)?;
