@@ -1,6 +1,6 @@
 # Qollect 端到端加密分享中继 (Share Relay)
 
-这是专为 [Qollect](https://github.com/zongqir/qollector) 设计的极简、端到端加密（E2EE）、10 分钟阅后即焚分享中继服务，基于 Cloudflare Workers + KV 构建。
+这是专为 [Qollect](https://github.com/zongqir-apps/qollector) 设计的极简、端到端加密（E2EE）、10 分钟阅后即焚分享中继服务，基于 Cloudflare Workers + KV 构建。
 
 ---
 
