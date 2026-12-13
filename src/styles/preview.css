@@ -382,12 +382,33 @@
 }
 
 .file-preview-markdown-wrapper {
-  padding: 12px;
-  background: var(--bg-card);
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  max-height: 480px;
+  padding: 2px 4px;
+  background: transparent;
+  border-radius: 0;
+  border: none;
+  max-height: 420px;
   overflow-y: auto;
+}
+
+.file-preview-markdown-wrapper .markdown-rendered-view {
+  font-size: 13px;
+  line-height: 1.62;
+}
+
+.file-preview-markdown-wrapper .markdown-rendered-view h1,
+.file-preview-markdown-wrapper .markdown-rendered-view h2 {
+  border-bottom: none;
+  padding-bottom: 0;
+  margin-top: 10px;
+  margin-bottom: 6px;
+}
+
+.file-preview-markdown-wrapper .markdown-rendered-view h1 {
+  font-size: 15.5px;
+}
+
+.file-preview-markdown-wrapper .markdown-rendered-view h2 {
+  font-size: 14px;
 }
 
 .preview-image-content {
@@ -432,10 +453,11 @@
 
 .preview-action-toast {
   position: absolute;
-  top: 12px;
+  top: 52px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 25;
+  pointer-events: none;
   max-width: min(86%, 560px);
   padding: 6px 10px;
   border-radius: 9px;
@@ -669,8 +691,8 @@
 
 /* 预览页标签区 - 自适应宽度 */
 .preview-tags-section {
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--control-panel-border);
+  padding: 6px 14px 2px;
+  border-bottom: none;
 }
 
 .preview-tags-section .item-tags {
@@ -780,15 +802,19 @@
   box-shadow: 0 4px 12px color-mix(in srgb, var(--shadow-sm) 50%, transparent);
 }
 
-/* 标签区：融入正文流顶部，取消独立浮动卡片与描边 */
+/* 标签区：融入正文流顶部，取消独立浮动卡片与分割线 */
 .preview-tags-section,
 .density-compact .preview-tags-section {
   flex-shrink: 0;
-  padding: 6px 14px;
+  padding: 7px 14px 2px;
   border: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-light) 65%, transparent);
   border-radius: 0;
   background: transparent;
+}
+
+.preview-tags-section.is-empty,
+.density-compact .preview-tags-section.is-empty {
+  padding: 4px 14px 0;
 }
 
 /* 正文流与滚动区：无界自然排版 */
@@ -799,7 +825,7 @@
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   padding: 0;
   position: relative;
   scroll-behavior: smooth;
@@ -811,7 +837,7 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  padding: 16px 20px 8px;
+  padding: 10px 18px 8px;
 }
 
 .preview-content-area:not(.editing):focus-within {
@@ -1080,16 +1106,15 @@
   }
 }
 
-/* 元信息：作为文档底部的自然注脚 */
+/* 元信息：作为文档底部的自然注脚（无顶线，避免与底部工具栏形成双横线） */
 .preview-meta,
 .density-compact .preview-meta {
-  margin: auto 20px 8px;
-  padding: 8px 0 4px;
+  margin: auto 18px 6px;
+  padding: 4px 0 2px;
   border: none;
-  border-top: 1px solid color-mix(in srgb, var(--border-light) 50%, transparent);
   border-radius: 0;
   background: transparent;
-  gap: 12px;
+  gap: 10px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
@@ -1201,11 +1226,15 @@
   }
 
   .preview-tags-section {
-    padding: 4px 10px;
+    padding: 5px 10px 0;
+  }
+
+  .preview-tags-section.is-empty {
+    padding: 3px 10px 0;
   }
 
   .preview-content-area {
-    padding: 12px 14px 6px;
+    padding: 8px 12px 6px;
   }
 
   .preview-note-section {
@@ -1213,8 +1242,8 @@
   }
 
   .preview-meta {
-    margin: auto 12px 6px;
-    padding: 6px 0 2px;
+    margin: auto 12px 4px;
+    padding: 2px 0;
     font-size: 10px;
   }
 
@@ -1675,19 +1704,6 @@
   overflow: hidden;
 }
 
-.preview-nav::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 12px;
-  right: 12px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--item-accent) 34%, white 66%), transparent);
-  opacity: 0.58;
-  pointer-events: none;
-}
-
-.app.mini-mode .preview-nav::after,
 .preview-panel .copy-success-toast {
   display: none;
 }
@@ -1824,13 +1840,13 @@
 }
 
 .density-compact .preview-panel {
-  padding: 5px;
-  gap: 5px;
+  padding: 0;
+  gap: 0;
 }
 
 .density-compact .preview-nav {
-  min-height: 39px;
-  padding: 5px 7px;
+  min-height: 38px;
+  padding: 5px 10px;
 }
 
 .density-compact .preview-nav-context {
@@ -1838,7 +1854,7 @@
 }
 
 .density-compact .preview-content-area {
-  padding: 11px 12px;
+  padding: 8px 12px 6px;
 }
 
 .density-compact .preview-text-content,
@@ -1847,15 +1863,12 @@
   line-height: 1.62;
 }
 
-.density-compact .preview-tags-section,
-.density-compact .preview-note-section,
-.density-compact .preview-meta,
-.density-compact .preview-toolbar {
-  border-radius: 9px;
+.density-compact .preview-note-section {
+  border-radius: 8px;
 }
 
 .density-compact .preview-toolbar {
-  padding: 5px 7px;
+  padding: 5px 10px;
   gap: 4px;
 }
 
@@ -1870,18 +1883,18 @@
 }
 
 .dark-mode .preview-nav,
-.dark-mode .preview-tags-section,
-.dark-mode .preview-content-area,
-.dark-mode .preview-note-section,
-.dark-mode .preview-meta,
 .dark-mode .preview-toolbar {
-  border-color: color-mix(in srgb, var(--surface-border-strong) 74%, transparent);
+  border-color: color-mix(in srgb, var(--border-light) 82%, transparent);
 }
 
-.dark-mode .preview-tool-btn.secondary {
+.dark-mode .preview-note-section {
+  border-color: color-mix(in srgb, var(--surface-border-strong) 62%, transparent);
+}
+
+.dark-mode .preview-tool-btn.secondary:not(.copied):not(.active) {
   background: color-mix(in srgb, var(--surface-muted) 62%, black 38%);
 }
 
-html:not(.dark-mode) .preview-tool-btn.secondary {
+html:not(.dark-mode) .preview-tool-btn.secondary:not(.copied):not(.active) {
   background: color-mix(in srgb, var(--surface-muted) 72%, white 28%);
 }

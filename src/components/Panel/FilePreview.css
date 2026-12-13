@@ -1,19 +1,24 @@
 .file-preview-item {
-  margin-bottom: 12px;
-  border-radius: 8px;
+  margin-bottom: 10px;
+  border-radius: 10px;
   overflow: hidden;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
+  background: var(--bg-card);
+  border: 1px solid color-mix(in srgb, var(--border-light) 72%, transparent);
+}
+
+.file-preview-item:last-child {
+  margin-bottom: 0;
 }
 
 .file-preview-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   font-size: 12px;
   color: var(--text-secondary);
-  border-bottom: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--surface-muted) 68%, transparent);
+  border-bottom: none;
 }
 
 .file-preview-header .file-name {
@@ -25,11 +30,12 @@
 
 .file-preview-header .file-size {
   flex-shrink: 0;
-  opacity: 0.6;
+  font-size: 11px;
+  color: var(--text-tertiary);
 }
 
 .file-preview-body {
-  padding: 8px;
+  padding: 8px 10px;
 }
 
 /* Loading / Error states */
@@ -117,54 +123,35 @@
 }
 
 /* Directory items */
-.directory-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.directory-header-title {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.directory-header-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  opacity: 0.78;
-  white-space: nowrap;
-}
-
 .directory-nav {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 
 .directory-nav-back {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border: 1px solid var(--border-light);
-  background: var(--bg-secondary);
+  gap: 3px;
+  border: none;
+  background: color-mix(in srgb, var(--surface-muted) 78%, transparent);
   color: var(--text-secondary);
   border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 12px;
+  padding: 3px 7px;
+  font-size: 11px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background var(--motion-snappy) var(--ease-standard);
+  transition: background var(--motion-snappy) var(--ease-standard), color var(--motion-snappy) var(--ease-standard);
 }
 
 .directory-nav-back:hover:not(:disabled) {
   background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .directory-nav-back:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -173,14 +160,7 @@
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
   font-size: 11px;
-}
-
-.directory-nav-path-label {
-  flex-shrink: 0;
-  color: var(--text-tertiary);
-  opacity: 0.8;
 }
 
 .directory-nav-path-value {
@@ -188,7 +168,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-primary);
+  color: var(--text-tertiary);
 }
 
 .directory-items {

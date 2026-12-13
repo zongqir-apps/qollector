@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { ClipboardList } from 'lucide-react';
 import useIsMounted from '../hooks/useIsMounted';
 import './AboutSection.css';
 
@@ -50,7 +51,9 @@ function AboutSection({
   return (
     <div className="settings-section">
       <div className="about-section-body">
-        <div className="about-section-icon" aria-hidden="true">📋</div>
+        <div className="about-section-icon" aria-hidden="true">
+          <ClipboardList size={28} strokeWidth={1.8} />
+        </div>
         <div className="about-section-name">Qollect</div>
         <div className="about-section-slogan">{t('app.slogan')}</div>
         {appVersion && <div className="about-section-version">v{appVersion}</div>}

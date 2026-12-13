@@ -122,8 +122,7 @@ function FilePreviewItem({ filePath }) {
         <ArrowLeft size={14} />
         <span>{t('filePreview.back')}</span>
       </button>
-      <div className="directory-nav-path" title={currentPath}>
-        <span className="directory-nav-path-label">{t('filePreview.pathLabel')}</span>
+      <div className="directory-nav-path" title={currentPath} aria-label={`${t('filePreview.pathLabel')}: ${currentPath}`}>
         <span className="directory-nav-path-value">{currentPath}</span>
       </div>
     </div>
@@ -174,11 +173,6 @@ function FilePreviewItem({ filePath }) {
     if (data.preview_type === 'directory' && data.directory_items) {
       return (
         <>
-          <div className="directory-header">
-            <span className="directory-header-title">{t('filePreview.directoryItems')}</span>
-            <span className="directory-header-hint">{t('filePreview.folderNavigationHint')}</span>
-          </div>
-
           {renderDirectoryNav()}
 
           {data.directory_items.length === 0 ? (
@@ -187,7 +181,7 @@ function FilePreviewItem({ filePath }) {
               <span>{t('filePreview.emptyDirectory')}</span>
             </div>
           ) : (
-            <div className="directory-items">
+            <div className="directory-items" aria-label={t('filePreview.directoryItems')}>
               {data.directory_items.map((entry, idx) => (
                 <div
                   key={`${entry.path}-${idx}`}
@@ -202,7 +196,7 @@ function FilePreviewItem({ filePath }) {
                     }
                   }}
                   onDoubleClick={(event) => event.stopPropagation()}
-                  title={entry.path}
+                  title={entry.is_directory ? `${entry.path} · ${t('filePreview.folderNavigationHint')}` : entry.path}
                 >
                   <div className="directory-item-icon">
                     {entry.is_directory ? <Folder size={14} /> : <File size={14} />}
@@ -271,12 +265,16 @@ function FilePreviewItem({ filePath }) {
     }
   };
 
+  const headerMetaLabel = data.preview_type === 'directory'
+    ? t('filePreview.itemCount', { count: data.directory_items?.length ?? 0 })
+    : formatFileSize(renderFileSize);
+
   return (
     <div className="file-preview-item">
       <div className="file-preview-header">
         {typeIcon}
         <span className="file-name">{data.file_name}</span>
-        <span className="file-size">{formatFileSize(renderFileSize)}</span>
+        <span className="file-size">{headerMetaLabel}</span>
       </div>
       <div
         className="file-preview-body"

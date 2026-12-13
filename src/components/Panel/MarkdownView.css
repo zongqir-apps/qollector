@@ -26,8 +26,8 @@
   margin-top: 0;
 }
 
-.markdown-rendered-view h1 { font-size: 18px; border-bottom: 1px solid var(--border-color); padding-bottom: 6px; }
-.markdown-rendered-view h2 { font-size: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 4px; }
+.markdown-rendered-view h1 { font-size: 18px; border-bottom: 1px solid color-mix(in srgb, var(--border-light) 72%, transparent); padding-bottom: 6px; }
+.markdown-rendered-view h2 { font-size: 16px; border-bottom: 1px solid color-mix(in srgb, var(--border-light) 72%, transparent); padding-bottom: 4px; }
 .markdown-rendered-view h3 { font-size: 14.5px; }
 .markdown-rendered-view h4 { font-size: 13.5px; }
 

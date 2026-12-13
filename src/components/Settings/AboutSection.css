@@ -7,8 +7,14 @@
 }
 
 .about-section-icon {
-  font-size: 40px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent-color) 12%, var(--surface-muted) 88%);
+  color: var(--accent-color);
 }
 
 .about-section-name {

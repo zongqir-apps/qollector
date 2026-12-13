@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { ArrowLeft, Copy, Star, Maximize2, Trash2 } from 'lucide-react';
 import { formatDate } from '../../utils/formatters';
-import { getSourceApp } from '../../utils/tagHelpers';
+import { getTags, hasReservedTagPrefix, getSourceApp, buildSourceTag } from '../../utils/tagHelpers';
 import { getImageOriginal } from '../../utils/imageHelpers';
 import ItemTags from '../ItemCard/ItemTags';
 
@@ -33,6 +33,11 @@ function PreviewHeaderNav({
 }) {
   const favoriteLabel = item.is_favorite ? t('item.unfavorite') : t('item.favorite');
   const deleteLabel = showDeleteConfirm ? t('item.confirmDelete') : t('item.delete');
+  const isAddingTag = addingTagItemId === item.id;
+  const hasVisibleTags = getTags(item.tags).some((tag) => (
+    !hasReservedTagPrefix(tag) || tag.toLowerCase().startsWith('ai:')
+  )) || Boolean(buildSourceTag(getSourceApp(item.metadata), t));
+  const isTagsEmpty = !isAddingTag && !hasVisibleTags;
 
   return (
     <>
@@ -104,7 +109,7 @@ function PreviewHeaderNav({
         </div>
       </div>
 
-      <div className="preview-tags-section">
+      <div className={`preview-tags-section ${isTagsEmpty ? 'is-empty' : ''}`}>
         <ItemTags
           item={item}
           selectedTags={selectedTags}

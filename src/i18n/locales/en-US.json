@@ -844,7 +844,8 @@
     "back": "Back",
     "pathLabel": "Path",
     "folderNavigationHint": "Click folder to enter, double-click folder to open",
-    "emptyDirectory": "Empty directory"
+    "emptyDirectory": "Empty directory",
+    "itemCount": "{{count}} items"
   },
   "share": {
     "title": "Share",

@@ -265,8 +265,7 @@ function HistoryStream({ style }) {
 
   const handleCloseQuickNote = useCallback(() => {
     setQuickNotePopoverState(null);
-    focusSearchInput();
-  }, [focusSearchInput]);
+  }, []);
 
   const handleSaveQuickNote = useCallback(async (item, note) => {
     if (!item?.id) return;
