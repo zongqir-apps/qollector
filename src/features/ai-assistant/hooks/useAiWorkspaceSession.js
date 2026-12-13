@@ -190,14 +190,15 @@ export function useAiWorkspaceSession({
     onFeedback?.(t('aiAssistant.copied'));
   }, [handleCopyPlainText, mountedRef, onFeedback, resultText, t]);
 
+  const currentItemId = item?.id ?? null;
   const effectiveItemType = item?.type_ || sourceType;
-  const canReplaceOriginal = Boolean(item?.id) && effectiveItemType !== 'image' && effectiveItemType !== 'file';
+  const canReplaceOriginal = Boolean(currentItemId) && effectiveItemType !== 'image' && effectiveItemType !== 'file';
 
   const handleReplaceOriginal = useCallback(async () => {
-    if (!resultText.trim() || !canReplaceOriginal || savingResult || running) return;
+    if (!resultText.trim() || !canReplaceOriginal || !currentItemId || savingResult || running) return;
     const startSeq = actionRunSeqRef.current;
     const startLockEpoch = useAppStore.getState().lockEpoch;
-    const targetItemId = item.id;
+    const targetItemId = currentItemId;
     setSavingResult(true);
     setErrorText('');
     try {
@@ -233,7 +234,7 @@ export function useAiWorkspaceSession({
         setSavingResult(false);
       }
     }
-  }, [canReplaceOriginal, item?.id, mountedRef, onFeedback, onItemUpdated, resultText, running, savingResult, sourceText, t, updateItemContent]);
+  }, [canReplaceOriginal, currentItemId, mountedRef, onFeedback, onItemUpdated, resultText, running, savingResult, sourceText, t, updateItemContent]);
 
   const handleSaveAsNew = useCallback(async () => {
     if (!resultText.trim() || savingResult || running) return;

@@ -12,7 +12,7 @@ function AIAssistantWorkspace({
   sourceText = '',
   sourceType = 'text',
   onClose,
-  onItemUpdated,
+  onItemUpdated = undefined,
   onFeedback,
 }) {
   const { t, i18n } = useTranslation();

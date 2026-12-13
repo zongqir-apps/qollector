@@ -184,15 +184,18 @@ export default function useHistoryBackendSearch({
   // during pagination expansion (limit 200 -> 400) and background itemsRevision refreshes.
   const isBackendSearchPending = isBackendQueryActive && backendSearchResults === null;
 
+  // Reset stale search state during render when leaving backend query mode so a future search
+  // never flashes stale results without triggering synchronous setState inside an effect.
+  if (
+    !isBackendQueryActive
+    && (backendSearchState.items !== null || backendSearchState.queryKey !== '' || backendSearchState.error !== '')
+  ) {
+    setBackendSearchState({ queryKey: '', request: null, items: null, error: '' });
+  }
+
   useEffect(() => {
     // CollectionBoard owns its own decoupled backend filter query; skip duplicate query in collection mode.
-    // Reset stale search state when leaving backend query mode so a future search never flashes stale results.
     if (!isBackendQueryActive) {
-      setBackendSearchState((prev) => (
-        prev.items === null && prev.queryKey === '' && prev.error === ''
-          ? prev
-          : { queryKey: '', request: null, items: null, error: '' }
-      ));
       return undefined;
     }
     let cancelled = false;

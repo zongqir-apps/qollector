@@ -288,13 +288,17 @@ export default function useCollectionBackendData({
       : ''
   ), [collectionBackendFilterRequest]);
 
+  // Clear stale filter cache during render when leaving backend query mode so a future search
+  // never flashes previous query results without triggering synchronous setState inside an effect.
+  if (
+    !collectionBackendFilterRequest.shouldQueryBackend
+    && (filterState.criteriaKey !== '' || filterState.ids !== null || filterState.error !== '')
+  ) {
+    setFilterState({ criteriaKey: '', retryNonce: -1, ids: null, error: '' });
+  }
+
   useEffect(() => {
     if (!collectionBackendFilterRequest.shouldQueryBackend) {
-      setFilterState((prev) => (
-        prev.criteriaKey === '' && prev.ids === null && prev.error === ''
-          ? prev
-          : { criteriaKey: '', retryNonce: -1, ids: null, error: '' }
-      ));
       return undefined;
     }
 
