@@ -118,9 +118,7 @@ npm run build
       1. 安装包 + 签名
       2. `latest.json`
       3. `release-notes.json`
-   5. 自动触发官网重建（`trigger-site-deploy` job，依赖 `SITE_DEPLOY_TOKEN`）：调用 `zongqir-apps/qollect-site` 的 `deploy.yml` (`workflow_dispatch`, 携带 `version`)，等待 R2 缓存就绪后自动重建并发布 GitHub Pages，使 `https://qollect.zongqir.com/changelog` 同步生效（非阻塞：`continue-on-error: true`，未配置或触发失败不会影响桌面端发版结果）。
-
-> 跨仓触发凭据要求：在 `zongqir-apps/qollector` 仓库 Secrets 中配置 `SITE_DEPLOY_TOKEN`（GitHub Fine-Grained PAT，仅授权 `zongqir-apps/qollect-site` 单仓库、最小权限 `Actions: Read and write`，无需代码写权限）。
+   5. 官网零 Token 自动同步：`qollect-site` 浏览器端会自动实时拉取最新版本与 `release-notes.json`（优先 R2，CORS 兜底 GitHub），同时 `qollect-site` 的 GitHub Actions 每 6 小时巡检一次 `dl.zongqir.com/latest.json`，仅当线上静态页面落后于最新版本时才自动重建并发布 GitHub Pages（无需配置任何跨仓 PAT）。
 
 若需手动触发，应在 GitHub Actions 页面执行对应 workflow，而不是运行本地发布脚本。
 
