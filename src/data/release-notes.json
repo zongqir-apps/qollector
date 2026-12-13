@@ -2,6 +2,29 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.8.1",
+      "publishedAt": "2026-12-13",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-1",
+      "summary": {
+        "zh-CN": "0.8.1 界面精修与全链路视觉回归加固：全面清理预览画卷与文件/文件夹卡片的嵌套边框与冗余线条，修复 8 项常规与迷你模式高发交互瑕疵，并建成 41 项 Playwright 端到端视觉与交互冒烟防线。",
+        "en-US": "Qollect 0.8.1 UI polish & visual regression hardening: decluttered nested borders across the unified preview canvas and file/folder cards, fixed 8 Normal & Mini mode interaction bugs, and established a 41-check Playwright visual & interaction smoke suite."
+      },
+      "highlights": {
+        "zh-CN": [
+          "预览画卷与文件/文件夹预览去线减负：移除紧凑态遗留圆角覆写消除漂浮弧线，拆除嵌入 Markdown 文件的框中套框与重复分割线；文件夹预览隐藏无意义的 0 B 改为真实项数统计并合并冗余头部提示，释放 Mini 与常规模式阅读空间。",
+          "修复 8 项常规（800×600）与迷你（320×450）高发界面交互缺陷：修复预览层顶栏被搜索栏遮挡、历史卡片别名透明整行劫持单击、设置开关标题与说明挤成一行、底部 Toast 拦截点击、浅色模式复制态工具按钮白底白字、预览 Toast 遮挡顶栏按钮以及 F2 备注关闭后抢占焦点导致 T 快捷键失效。",
+          "关于页矢量图标升级与分享空值防护：将关于页剪贴板符号升级为矢量 Lucide 图标以消除跨平台字体差异，补齐分享数据空值防护并新增结构防回归单元测试。",
+          "建成 41 项 Playwright 视觉与交互冒烟防线：自动覆盖 800×600、320×450 Mini、深色主题与英文界面，实测实时复制入库、双击与顶栏复制、图片 OCR 与灯箱、纯色 HEX/RGB/HSL、cURL、Markdown、PDF 首页渲染、文件夹钻取与 7 类多文件预览全链路。"
+        ],
+        "en-US": [
+          "Unified Preview & File/Folder Decluttering: Removed conflicting compact-density border-radius rules that caused floating curved dividers, eliminated nested box-in-box borders on embedded Markdown file previews, replaced meaningless 0 B directory sizes with real item counts, and streamlined folder headers across Mini, Normal, and Dark modes.",
+          "Fixed 8 Normal (800×600) & Mini (320×450) UI Interaction Bugs: Raised preview overlay above the search header, tightened card alias hit areas to fit-content, fixed SettingToggleRow label/description stacking, made feedback toasts click-through, fixed light-mode copied secondary toolbar contrast, offset preview action toasts below header buttons, and preserved keyboard focus after dismissing F2 QuickNote.",
+          "About Vector Icon & Share Null-Guard: Replaced the About tab emoji with a crisp vector Lucide icon for consistent cross-platform rendering, added a null-guard on share metadata resolution, and locked all fixes with regression tests.",
+          "41-Check Playwright Visual & Interaction Smoke Suite: Automated coverage across 800×600, 320×450 Mini, Dark mode, and en-US covering live clipboard capture, double-click & header copy IPC, Image+OCR+Lightbox, Color HEX/RGB/HSL, cURL, Markdown, PDF canvas rendering, folder drill-down, multi-file bundles, and keyboard-first flows."
+        ]
+      }
+    },
+    {
       "version": "0.8.0",
       "publishedAt": "2026-12-13",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-0",

@@ -1,6 +1,6 @@
 {
   "name": "qollect",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Qollect - cross-platform clipboard manager",
   "scripts": {
     "dev": "vite",
