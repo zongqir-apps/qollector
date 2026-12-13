@@ -3,6 +3,27 @@ use std::sync::LazyLock;
 
 static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
 
+/// Cap per-field text length sent to Jieba for FTS5 indexing so multi-megabyte
+/// minified logs/base64 blobs cannot bloat `clipboard_fts` or stall inserts.
+const MAX_FTS_INDEX_BYTES: usize = 65_536;
+
+/// Pre-warm the global Jieba dictionary on a background thread during app startup
+/// so the very first user search never pays the ~150-500ms cold-init latency.
+pub fn prewarm() {
+    let _ = &*JIEBA;
+}
+
+fn truncate_for_fts(text: &str) -> &str {
+    if text.len() <= MAX_FTS_INDEX_BYTES {
+        return text;
+    }
+    let mut end = MAX_FTS_INDEX_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// Tokenize text for FTS5 indexing: segment with jieba, join with spaces.
 /// For CJK tokens longer than 1 char, also emit individual characters
 /// so that single-character searches can match.
@@ -10,7 +31,8 @@ pub fn tokenize(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let words = JIEBA.cut(text, true);
+    let bounded = truncate_for_fts(text);
+    let words = JIEBA.cut(bounded, true);
     let mut tokens = Vec::new();
     for w in words {
         let w = w.trim();
@@ -85,5 +107,15 @@ mod tests {
         assert!(plus.contains("\"gamma\"*"));
 
         assert_eq!(tokenize_for_query("--->"), "");
+    }
+
+    #[test]
+    fn truncates_oversized_multibyte_text_safely_on_utf8_boundary() {
+        let huge = "剪贴板测试内容".repeat(5000); // > 100 KB of 3-byte UTF-8 chars
+        assert!(huge.len() > MAX_FTS_INDEX_BYTES);
+        let sliced = truncate_for_fts(&huge);
+        assert!(sliced.len() <= MAX_FTS_INDEX_BYTES);
+        assert!(sliced.is_char_boundary(sliced.len()));
+        assert!(!tokenize(&huge).is_empty());
     }
 }

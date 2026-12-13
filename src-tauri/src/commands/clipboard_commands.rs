@@ -224,10 +224,27 @@ pub async fn search_items(
     filters: Option<SearchFilters>,
 ) -> Result<Vec<ClipboardItem>, String> {
     manager
-        .search_items_with_filters(
+        .search_items_with_filters_ui(
             &query,
             filters.unwrap_or_default(),
             limit.unwrap_or(200) as usize,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_item_ids(
+    manager: State<'_, Arc<ClipboardManager>>,
+    query: String,
+    limit: Option<i32>,
+    filters: Option<SearchFilters>,
+) -> Result<Vec<String>, String> {
+    manager
+        .search_item_ids_ui(
+            &query,
+            filters.unwrap_or_default(),
+            limit.unwrap_or(1000) as usize,
         )
         .await
         .map_err(|e| e.to_string())

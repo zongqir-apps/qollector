@@ -17,7 +17,7 @@ use crate::repository::config_repo::ConfigRepository;
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::AppHandle;
 use tauri::Emitter;
@@ -52,6 +52,8 @@ pub struct ClipboardManager {
     app_handle: AppHandle,
     pub paused: Arc<AtomicBool>,
     last_cleanup_at: Arc<AtomicI64>,
+    ui_search_generation: Arc<AtomicU64>,
+    collection_search_generation: Arc<AtomicU64>,
     chunk_buffer: Arc<Mutex<std::collections::HashMap<String, ChunkSession>>>,
 }
 
@@ -89,6 +91,8 @@ impl ClipboardManager {
             app_handle,
             paused: Arc::new(AtomicBool::new(false)),
             last_cleanup_at: Arc::new(AtomicI64::new(0)),
+            ui_search_generation: Arc::new(AtomicU64::new(0)),
+            collection_search_generation: Arc::new(AtomicU64::new(0)),
             chunk_buffer: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -2022,7 +2026,7 @@ impl ClipboardManager {
             .await
     }
 
-    /// Search clipboard items with explicit filters.
+    /// Search clipboard items with explicit filters (uncancelled, used by MCP / internal callers).
     pub async fn search_items_with_filters(
         &self,
         query: &str,
@@ -2031,6 +2035,47 @@ impl ClipboardManager {
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
         let repo = &self.repository;
         repo.search(query, &filters, limit as i32).await
+    }
+
+    /// UI search with generation-based stale-request cancellation so rapid typing
+    /// never saturates the SQLite pool with obsolete full-scan queries.
+    pub async fn search_items_with_filters_ui(
+        &self,
+        query: &str,
+        filters: crate::core::models::SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+        let gen_id = self.ui_search_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let repo = &self.repository;
+        repo.search_with_generation(
+            query,
+            &filters,
+            limit as i32,
+            Some((&self.ui_search_generation, gen_id)),
+        )
+        .await
+    }
+
+    /// Lightweight ID-only UI search (used by CollectionBoard to avoid serializing
+    /// thousands of full item payloads over IPC).
+    pub async fn search_item_ids_ui(
+        &self,
+        query: &str,
+        filters: crate::core::models::SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let gen_id = self
+            .collection_search_generation
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        let repo = &self.repository;
+        repo.search_ids(
+            query,
+            &filters,
+            limit as i32,
+            Some((&self.collection_search_generation, gen_id)),
+        )
+        .await
     }
 
     /// Get recent items.

@@ -754,6 +754,12 @@ pub fn run() {
                 }
             });
 
+            // Pre-warm Jieba Chinese tokenizer dictionary off the UI/async threads so the
+            // very first search query never stalls waiting for dictionary initialization.
+            tauri::async_runtime::spawn(async {
+                let _ = tokio::task::spawn_blocking(crate::core::tokenizer::prewarm).await;
+            });
+
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
                 if let Ok(snapshot_early) =
@@ -836,6 +842,7 @@ pub fn run() {
             reveal_in_folder,
             save_image_as,
             search_items,
+            search_item_ids,
             get_user_tags,
             get_items_by_date_range,
             get_history_group_counts,

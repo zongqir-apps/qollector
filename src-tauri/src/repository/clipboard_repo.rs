@@ -7,6 +7,7 @@ use sqlx::{
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Lightweight struct returned by cleanup queries.
@@ -36,7 +37,46 @@ pub struct ClipboardRepository {
 
 const LIGHT_CONTENT_PREVIEW_CHARS: i32 = 4000;
 const LIGHT_OCR_PREVIEW_CHARS: i32 = 3000;
+const SEARCH_CONTENT_PREVIEW_CHARS: i32 = 2000;
+const SEARCH_OCR_PREVIEW_CHARS: i32 = 1200;
 const DEFAULT_WORKBENCH_NAME: &str = "default";
+
+fn is_search_cancelled(cancel_token: Option<(&AtomicU64, u64)>) -> bool {
+    cancel_token.is_some_and(|(counter, expected)| counter.load(Ordering::Relaxed) != expected)
+}
+
+fn search_projection_columns(alias: &str) -> String {
+    format!(
+        "{a}.id, {a}.type,
+         CASE
+             WHEN {a}.content IS NOT NULL AND LENGTH({a}.content) > {content_limit}
+                 THEN SUBSTR({a}.content, 1, {content_limit})
+             ELSE {a}.content
+         END as content,
+         '' as original_content, {a}.content_hash,
+         {a}.image_paths,
+         CASE
+             WHEN {a}.ocr_text IS NOT NULL AND LENGTH({a}.ocr_text) > {ocr_limit}
+                 THEN SUBSTR({a}.ocr_text, 1, {ocr_limit})
+             ELSE {a}.ocr_text
+         END as ocr_text,
+         {a}.code_language, NULL as embedding, {a}.tags, {a}.user_note,
+         {a}.metadata, {a}.is_pinned, {a}.is_favorite, {a}.is_deleted,
+         {a}.pinned_at, {a}.workbench_id, {a}.created_at, {a}.updated_at,
+         EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = {a}.id) as has_raw_formats,
+         CASE
+             WHEN {a}.content IS NOT NULL AND LENGTH({a}.content) > {content_limit}
+                 THEN 1 ELSE 0
+         END as content_truncated,
+         CASE
+             WHEN {a}.ocr_text IS NOT NULL AND LENGTH({a}.ocr_text) > {ocr_limit}
+                 THEN 1 ELSE 0
+         END as ocr_truncated",
+        a = alias,
+        content_limit = SEARCH_CONTENT_PREVIEW_CHARS,
+        ocr_limit = SEARCH_OCR_PREVIEW_CHARS,
+    )
+}
 
 fn normalize_user_tag(raw: &str) -> Option<String> {
     let normalized = raw.trim();
@@ -121,7 +161,9 @@ impl ClipboardRepository {
             .busy_timeout(Duration::from_secs(5))
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
-            .pragma("cache_size", "-8000");
+            .pragma("cache_size", "-32000")
+            .pragma("temp_store", "MEMORY")
+            .pragma("mmap_size", "134217728");
 
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -242,7 +284,7 @@ impl ClipboardRepository {
     }
 
     /// Current schema version. Bump this when adding new migrations.
-    const CURRENT_SCHEMA_VERSION: i64 = 11;
+    const CURRENT_SCHEMA_VERSION: i64 = 12;
 
     async fn init_database(&self) -> Result<(), sqlx::Error> {
         // Schema version table (always created first)
@@ -359,9 +401,32 @@ impl ClipboardRepository {
             self.set_schema_version(11).await?;
             println!("[Schema] migrated to version 11: added cleanup and type/updated composite indexes");
         }
+        if db_version < 12 {
+            self.migrate_v11_to_v12().await?;
+            self.set_schema_version(12).await?;
+            println!("[Schema] migrated to version 12: added covering search rank and partial user_note indexes");
+        }
 
         // Always check FTS version and build/upgrade index when needed
         self.migrate_fts_data().await?;
+
+        Ok(())
+    }
+
+    /// V11 -> V12: Add covering index for FTS5 two-phase sorting (avoids main-table overflow page reads)
+    /// and partial covering index for non-empty user_note recall (eliminates full-table LIKE scans).
+    async fn migrate_v11_to_v12(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_items_search_rank ON clipboard_items(id, is_deleted, is_favorite DESC, updated_at DESC)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_items_user_note_partial ON clipboard_items(is_deleted, is_favorite DESC, updated_at DESC, id, user_note) WHERE is_deleted = 0 AND user_note IS NOT NULL AND user_note != ''",
+        )
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }
@@ -602,7 +667,9 @@ impl ClipboardRepository {
                 ocr_tokens,
                 note_tokens,
                 title_tokens,
-                ai_query_tokens
+                ai_query_tokens,
+                tag_tokens,
+                prefix='1 2 3'
             )
             "#,
         )
@@ -1192,17 +1259,29 @@ impl ClipboardRepository {
         filters: &SearchFilters,
         limit: i32,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        if limit <= 0 {
+        self.search_with_generation(query, filters, limit, None)
+            .await
+    }
+
+    pub async fn search_with_generation(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: i32,
+        cancel_token: Option<(&AtomicU64, u64)>,
+    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+        if limit <= 0 || is_search_cancelled(cancel_token) {
             return Ok(vec![]);
         }
         let limit = limit.clamp(1, 5000);
 
-        // When there's a query, merge note/alias matches, FTS and tag LIKE results.
+        // When there's a query, combine fast partial-index note recall + unified FTS5
+        // (which now indexes content, ocr, note, title, AI queries, AND tags).
         if !query.is_empty() {
             let mut merged_items: Vec<ClipboardItem> = Vec::new();
             let mut seen_ids: HashSet<String> = HashSet::new();
 
-            // 1. Note / alias recall (highest precision)
+            // 1. Note / alias recall via partial covering index (scans only non-empty user_note rows)
             if let Ok(note_results) = self.search_notes_like(query, filters, limit).await {
                 for item in note_results {
                     if seen_ids.insert(item.id.clone()) {
@@ -1211,7 +1290,11 @@ impl ClipboardRepository {
                 }
             }
 
-            // 2. Full-text search
+            if is_search_cancelled(cancel_token) {
+                return Ok(vec![]);
+            }
+
+            // 2. Unified two-phase FTS5 search (covers content, OCR, notes, titles, AI intents, and tags)
             match self.search_fts(query, filters, limit).await {
                 Ok(results) => {
                     for item in results {
@@ -1221,16 +1304,7 @@ impl ClipboardRepository {
                     }
                 }
                 Err(e) => {
-                    eprintln!("[FTS] search failed, continue with tags/fallback: {}", e);
-                }
-            }
-
-            // 3. Tag LIKE recall
-            if let Ok(tag_results) = self.search_tags_like(query, filters, limit).await {
-                for item in tag_results {
-                    if seen_ids.insert(item.id.clone()) {
-                        merged_items.push(item);
-                    }
+                    eprintln!("[FTS] search failed, falling back to LIKE: {}", e);
                 }
             }
 
@@ -1239,51 +1313,37 @@ impl ClipboardRepository {
                 merged_items.truncate(limit as usize);
                 return Ok(merged_items);
             }
+
+            // Single-character queries are already answered by FTS5 prefix='1 2 3' + CJK char tokens;
+            // avoid triggering a full-table LIKE scan for 1-char misses.
+            if query.chars().count() < 2 || is_search_cancelled(cancel_token) {
+                return Ok(vec![]);
+            }
         }
 
-        // Fallback: parameterized LIKE-based search over the lightweight projection.
-        let mut qb = QueryBuilder::<Sqlite>::new(format!(
-            "SELECT id, type,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN SUBSTR(content, 1, {content_limit})
-                        ELSE content
-                    END as content,
-                    '' as original_content, content_hash,
-                    image_paths,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN SUBSTR(ocr_text, 1, {ocr_limit})
-                        ELSE ocr_text
-                    END as ocr_text,
-                    code_language, NULL as embedding, tags, user_note,
-                    metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, workbench_id, created_at, updated_at,
-                    EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN 1 ELSE 0
-                    END as content_truncated,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN 1 ELSE 0
-                    END as ocr_truncated
-             FROM clipboard_items WHERE is_deleted = 0",
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        ));
+        if is_search_cancelled(cancel_token) {
+            return Ok(vec![]);
+        }
+
+        // Fallback (structured-only filter OR >=2-char mid-word substring miss): two-phase CTE.
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "WITH top_ids AS (SELECT id, is_favorite, updated_at FROM clipboard_items WHERE is_deleted = 0",
+        );
 
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
 
         if !query.is_empty() {
             let pattern = filter_sql::like_contains_pattern(query);
+            let lower_pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
             qb.push(" AND (content LIKE ");
             qb.push_bind(pattern.clone());
             qb.push(" ESCAPE '\\' OR ocr_text LIKE ");
             qb.push_bind(pattern.clone());
             qb.push(" ESCAPE '\\' OR user_note LIKE ");
             qb.push_bind(pattern);
-            qb.push(" ESCAPE '\\')");
+            qb.push(" ESCAPE '\\' OR (tags IS NOT NULL AND tags != '[]' AND LOWER(tags) LIKE ");
+            qb.push_bind(lower_pattern);
+            qb.push(" ESCAPE '\\'))");
         }
 
         if !query.is_empty() {
@@ -1292,6 +1352,14 @@ impl ClipboardRepository {
             qb.push(" ORDER BY updated_at DESC LIMIT ");
         }
         qb.push_bind(limit);
+        qb.push(") SELECT ");
+        qb.push(search_projection_columns("ci"));
+        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY ");
+        if !query.is_empty() {
+            qb.push("t.is_favorite DESC, t.updated_at DESC");
+        } else {
+            qb.push("t.updated_at DESC");
+        }
 
         let mut items = qb
             .build_query_as::<ClipboardItem>()
@@ -1305,62 +1373,111 @@ impl ClipboardRepository {
         Ok(items)
     }
 
-    async fn search_tags_like(
+    /// Lightweight ID-only search used by CollectionBoard to avoid serializing megabytes
+    /// of clipboard bodies/OCR over IPC when the caller already holds the favorite items.
+    pub async fn search_ids(
         &self,
         query: &str,
         filters: &SearchFilters,
         limit: i32,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+        cancel_token: Option<(&AtomicU64, u64)>,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        if limit <= 0 || is_search_cancelled(cancel_token) {
+            return Ok(vec![]);
+        }
+        let limit = limit.clamp(1, 6000);
+
+        if !query.is_empty() {
+            let mut merged_ids: Vec<String> = Vec::new();
+            let mut seen_ids: HashSet<String> = HashSet::new();
+
+            if let Ok(note_ids) = self.search_note_ids_like(query, filters, limit).await {
+                for id in note_ids {
+                    if seen_ids.insert(id.clone()) {
+                        merged_ids.push(id);
+                    }
+                }
+            }
+
+            if is_search_cancelled(cancel_token) {
+                return Ok(vec![]);
+            }
+
+            match self.search_fts_ids(query, filters, limit).await {
+                Ok(fts_ids) => {
+                    for id in fts_ids {
+                        if seen_ids.insert(id.clone()) {
+                            merged_ids.push(id);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[FTS] search_ids failed, falling back to LIKE: {}", e);
+                }
+            }
+
+            if !merged_ids.is_empty() {
+                merged_ids.truncate(limit as usize);
+                return Ok(merged_ids);
+            }
+
+            if query.chars().count() < 2 || is_search_cancelled(cancel_token) {
+                return Ok(vec![]);
+            }
+        }
+
+        if is_search_cancelled(cancel_token) {
+            return Ok(vec![]);
+        }
+
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT id FROM clipboard_items WHERE is_deleted = 0",
+        );
+        filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
+
+        if !query.is_empty() {
+            let pattern = filter_sql::like_contains_pattern(query);
+            let lower_pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+            qb.push(" AND (content LIKE ");
+            qb.push_bind(pattern.clone());
+            qb.push(" ESCAPE '\\' OR ocr_text LIKE ");
+            qb.push_bind(pattern.clone());
+            qb.push(" ESCAPE '\\' OR user_note LIKE ");
+            qb.push_bind(pattern);
+            qb.push(" ESCAPE '\\' OR (tags IS NOT NULL AND tags != '[]' AND LOWER(tags) LIKE ");
+            qb.push_bind(lower_pattern);
+            qb.push(" ESCAPE '\\')) ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+        } else {
+            qb.push(" ORDER BY updated_at DESC LIMIT ");
+        }
+        qb.push_bind(limit);
+
+        let rows: Vec<(String,)> = qb.build_query_as().fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    async fn search_note_ids_like(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: i32,
+    ) -> Result<Vec<String>, sqlx::Error> {
         if query.is_empty() || limit <= 0 {
             return Ok(vec![]);
         }
 
-        // Tag search should be case-insensitive for mixed upper/lower tag text.
         let pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
-        let mut qb = QueryBuilder::<Sqlite>::new(format!(
-            "SELECT id, type,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN SUBSTR(content, 1, {content_limit})
-                        ELSE content
-                    END as content,
-                    '' as original_content, content_hash,
-                    image_paths,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN SUBSTR(ocr_text, 1, {ocr_limit})
-                        ELSE ocr_text
-                    END as ocr_text,
-                    code_language, NULL as embedding, tags, user_note,
-                    metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, workbench_id, created_at, updated_at,
-                    EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN 1 ELSE 0
-                    END as content_truncated,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN 1 ELSE 0
-                    END as ocr_truncated
-             FROM clipboard_items WHERE is_deleted = 0 AND tags IS NOT NULL",
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        ));
-
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT id FROM clipboard_items WHERE is_deleted = 0 AND user_note IS NOT NULL AND user_note != ''",
+        );
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
-
-        qb.push(" AND LOWER(tags) LIKE ");
+        qb.push(" AND LOWER(user_note) LIKE ");
         qb.push_bind(pattern);
         qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
         qb.push_bind(limit);
 
-        let items = qb
-            .build_query_as::<ClipboardItem>()
-            .fetch_all(&self.pool)
-            .await?;
-
-        Ok(items)
+        let rows: Vec<(String,)> = qb.build_query_as().fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     async fn search_notes_like(
@@ -1374,43 +1491,19 @@ impl ClipboardRepository {
         }
 
         let pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
-        let mut qb = QueryBuilder::<Sqlite>::new(format!(
-            "SELECT id, type,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN SUBSTR(content, 1, {content_limit})
-                        ELSE content
-                    END as content,
-                    '' as original_content, content_hash,
-                    image_paths,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN SUBSTR(ocr_text, 1, {ocr_limit})
-                        ELSE ocr_text
-                    END as ocr_text,
-                    code_language, NULL as embedding, tags, user_note,
-                    metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, workbench_id, created_at, updated_at,
-                    EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN 1 ELSE 0
-                    END as content_truncated,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN 1 ELSE 0
-                    END as ocr_truncated
-             FROM clipboard_items WHERE is_deleted = 0 AND user_note IS NOT NULL AND TRIM(user_note) != ''",
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        ));
-
+        // Phase 1 uses the partial covering index idx_items_user_note_partial without touching
+        // main-table overflow pages; Phase 2 projects preview columns only for matched rows.
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "WITH top_ids AS (SELECT id, is_favorite, updated_at FROM clipboard_items WHERE is_deleted = 0 AND user_note IS NOT NULL AND user_note != ''",
+        );
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
-
         qb.push(" AND LOWER(user_note) LIKE ");
         qb.push_bind(pattern);
         qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
         qb.push_bind(limit);
+        qb.push(") SELECT ");
+        qb.push(search_projection_columns("ci"));
+        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY t.is_favorite DESC, t.updated_at DESC");
 
         let items = qb
             .build_query_as::<ClipboardItem>()
@@ -2400,8 +2493,8 @@ impl ClipboardRepository {
 
     // ========== FTS5 Full-Text Search ==========
 
-    /// FTS index version — bump this when tokenizer logic changes to trigger rebuild.
-    const FTS_VERSION: i64 = 3;
+    /// FTS index version — bump this when tokenizer logic or FTS schema changes to trigger rebuild.
+    const FTS_VERSION: i64 = 4;
 
     async fn migrate_fts_data(&self) -> Result<(), sqlx::Error> {
         // Track FTS index version in app_config-style pragma
@@ -2425,7 +2518,7 @@ impl ClipboardRepository {
             return Ok(());
         }
 
-        // Drop and recreate table with latest column definition
+        // Drop and recreate table with latest column definition (includes tag_tokens + prefix index)
         let _ = sqlx::query("DROP TABLE IF EXISTS clipboard_fts")
             .execute(&self.pool)
             .await;
@@ -2438,7 +2531,9 @@ impl ClipboardRepository {
                 ocr_tokens,
                 note_tokens,
                 title_tokens,
-                ai_query_tokens
+                ai_query_tokens,
+                tag_tokens,
+                prefix='1 2 3'
             )
             "#,
         )
@@ -2457,42 +2552,100 @@ impl ClipboardRepository {
                 item_count.0
             );
 
-            let rows: Vec<(
-                String,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            )> = sqlx::query_as(
-                "SELECT id, content, ocr_text, user_note, metadata FROM clipboard_items WHERE is_deleted = 0",
-            )
-            .fetch_all(&self.pool)
-            .await?;
+            const BATCH_SIZE: i64 = 500;
+            let mut last_rowid: i64 = 0;
+            let mut total_indexed: usize = 0;
 
-            let mut tx = self.pool.begin().await?;
-            for (id, content, ocr_text, user_note, metadata) in &rows {
-                let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens) =
-                    Self::build_fts_tokens(
-                        content.as_deref(),
-                        ocr_text.as_deref(),
-                        user_note.as_deref(),
-                        metadata.as_deref(),
-                    );
-                sqlx::query(
-                    "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+            loop {
+                let batch: Vec<(
+                    i64,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                )> = sqlx::query_as(
+                    "SELECT rowid, id, content, ocr_text, user_note, metadata, tags
+                     FROM clipboard_items
+                     WHERE rowid > ? AND is_deleted = 0
+                     ORDER BY rowid ASC
+                     LIMIT ?",
                 )
-                .bind(id)
-                .bind(&content_tokens)
-                .bind(&ocr_tokens)
-                .bind(&note_tokens)
-                .bind(&title_tokens)
-                .bind(&query_tokens)
-                .execute(&mut *tx)
+                .bind(last_rowid)
+                .bind(BATCH_SIZE)
+                .fetch_all(&self.pool)
                 .await?;
-            }
-            tx.commit().await?;
 
-            println!("[FTS] Index build complete: {} items", rows.len());
+                if batch.is_empty() {
+                    break;
+                }
+
+                last_rowid = batch.last().map(|row| row.0).unwrap_or(last_rowid);
+                let batch_len = batch.len();
+
+                let tokenized_rows = tokio::task::spawn_blocking(move || {
+                    batch
+                        .into_iter()
+                        .map(|(_, id, content, ocr_text, user_note, metadata, tags)| {
+                            let (
+                                content_tokens,
+                                ocr_tokens,
+                                note_tokens,
+                                title_tokens,
+                                query_tokens,
+                                tag_tokens,
+                            ) = Self::build_fts_tokens(
+                                content.as_deref(),
+                                ocr_text.as_deref(),
+                                user_note.as_deref(),
+                                metadata.as_deref(),
+                                tags.as_deref(),
+                            );
+                            (
+                                id,
+                                content_tokens,
+                                ocr_tokens,
+                                note_tokens,
+                                title_tokens,
+                                query_tokens,
+                                tag_tokens,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+
+                let mut tx = self.pool.begin().await?;
+                for (
+                    id,
+                    content_tokens,
+                    ocr_tokens,
+                    note_tokens,
+                    title_tokens,
+                    query_tokens,
+                    tag_tokens,
+                ) in &tokenized_rows
+                {
+                    sqlx::query(
+                        "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens, tag_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(id)
+                    .bind(content_tokens)
+                    .bind(ocr_tokens)
+                    .bind(note_tokens)
+                    .bind(title_tokens)
+                    .bind(query_tokens)
+                    .bind(tag_tokens)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
+                total_indexed += batch_len;
+            }
+
+            println!("[FTS] Index build complete: {} items", total_indexed);
         }
 
         // Store version
@@ -2509,7 +2662,8 @@ impl ClipboardRepository {
         ocr_text: Option<&str>,
         user_note: Option<&str>,
         metadata: Option<&str>,
-    ) -> (String, String, String, String, String) {
+        tags: Option<&str>,
+    ) -> (String, String, String, String, String, String) {
         let content_tokens = tokenizer::tokenize(content.unwrap_or(""));
         let ocr_tokens = tokenizer::tokenize(ocr_text.unwrap_or(""));
         let note_tokens = tokenizer::tokenize(user_note.unwrap_or(""));
@@ -2554,22 +2708,57 @@ impl ClipboardRepository {
             }
         }
 
+        let mut tag_parts: Vec<String> = Vec::new();
+        if let Some(tags_json) = tags {
+            if let Ok(parsed_tags) = serde_json::from_str::<Vec<String>>(tags_json) {
+                for raw_tag in parsed_tags {
+                    let trimmed = raw_tag.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    tag_parts.push(trimmed.to_string());
+                    if let Some(stripped) = trimmed
+                        .strip_prefix("AI:")
+                        .or_else(|| trimmed.strip_prefix("ai:"))
+                    {
+                        let clean = stripped.trim();
+                        if !clean.is_empty() {
+                            tag_parts.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
         let combined_titles = title_parts.join(" ");
         let title_tokens = tokenizer::tokenize(&combined_titles);
-        (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens)
+        let tag_tokens = if tag_parts.is_empty() {
+            String::new()
+        } else {
+            tokenizer::tokenize(&tag_parts.join(" "))
+        };
+        (
+            content_tokens,
+            ocr_tokens,
+            note_tokens,
+            title_tokens,
+            query_tokens,
+            tag_tokens,
+        )
     }
 
     async fn insert_fts(&self, item: &ClipboardItem) {
-        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens) =
+        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens, tag_tokens) =
             Self::build_fts_tokens(
                 item.content.as_deref(),
                 item.ocr_text.as_deref(),
                 item.user_note.as_deref(),
                 item.metadata.as_deref(),
+                item.tags.as_deref(),
             );
 
         if let Err(e) = sqlx::query(
-            "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens, tag_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&item.id)
         .bind(&content_tokens)
@@ -2577,6 +2766,7 @@ impl ClipboardRepository {
         .bind(&note_tokens)
         .bind(&title_tokens)
         .bind(&query_tokens)
+        .bind(&tag_tokens)
         .execute(&self.pool)
         .await
         {
@@ -2585,12 +2775,13 @@ impl ClipboardRepository {
     }
 
     async fn update_fts(&self, item: &ClipboardItem) {
-        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens) =
+        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens, tag_tokens) =
             Self::build_fts_tokens(
                 item.content.as_deref(),
                 item.ocr_text.as_deref(),
                 item.user_note.as_deref(),
                 item.metadata.as_deref(),
+                item.tags.as_deref(),
             );
 
         if let Ok(mut tx) = self.pool.begin().await {
@@ -2599,7 +2790,7 @@ impl ClipboardRepository {
                 .execute(&mut *tx)
                 .await;
             let ins_res = sqlx::query(
-                "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens, tag_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&item.id)
             .bind(&content_tokens)
@@ -2607,6 +2798,7 @@ impl ClipboardRepository {
             .bind(&note_tokens)
             .bind(&title_tokens)
             .bind(&query_tokens)
+            .bind(&tag_tokens)
             .execute(&mut *tx)
             .await;
             if del_res.is_ok() && ins_res.is_ok() {
@@ -2619,54 +2811,65 @@ impl ClipboardRepository {
         }
     }
 
+    async fn search_fts_ids(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: i32,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let query_owned = query.to_string();
+        let match_expr = tokio::task::spawn_blocking(move || {
+            tokenizer::tokenize_for_query(&query_owned)
+        })
+        .await
+        .unwrap_or_default();
+        if match_expr.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT ci.id FROM clipboard_fts fts INNER JOIN clipboard_items ci ON ci.id = fts.item_id WHERE clipboard_fts MATCH ",
+        );
+        qb.push_bind(match_expr);
+        qb.push(" AND ci.is_deleted = 0");
+        filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::ALIASED_CI_COLUMNS);
+        qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC LIMIT ");
+        qb.push_bind(limit);
+
+        let rows: Vec<(String,)> = qb.build_query_as().fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     async fn search_fts(
         &self,
         query: &str,
         filters: &SearchFilters,
         limit: i32,
     ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let match_expr = tokenizer::tokenize_for_query(query);
+        let query_owned = query.to_string();
+        let match_expr = tokio::task::spawn_blocking(move || {
+            tokenizer::tokenize_for_query(&query_owned)
+        })
+        .await
+        .unwrap_or_default();
         if match_expr.is_empty() {
             return Ok(vec![]);
         }
 
-        let mut qb = QueryBuilder::<Sqlite>::new(format!(
-            r#"SELECT ci.id, ci.type,
-                      CASE
-                          WHEN ci.content IS NOT NULL AND LENGTH(ci.content) > {content_limit}
-                              THEN SUBSTR(ci.content, 1, {content_limit})
-                          ELSE ci.content
-                      END as content,
-                      '' as original_content, ci.content_hash,
-                      ci.image_paths,
-                      CASE
-                          WHEN ci.ocr_text IS NOT NULL AND LENGTH(ci.ocr_text) > {ocr_limit}
-                              THEN SUBSTR(ci.ocr_text, 1, {ocr_limit})
-                          ELSE ci.ocr_text
-                      END as ocr_text,
-                      ci.code_language, NULL as embedding, ci.tags, ci.user_note,
-                      ci.metadata, ci.is_pinned, ci.is_favorite, ci.is_deleted,
-                      ci.pinned_at, ci.workbench_id, ci.created_at, ci.updated_at,
-                      EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = ci.id) as has_raw_formats,
-                      CASE
-                          WHEN ci.content IS NOT NULL AND LENGTH(ci.content) > {content_limit}
-                              THEN 1 ELSE 0
-                      END as content_truncated,
-                      CASE
-                          WHEN ci.ocr_text IS NOT NULL AND LENGTH(ci.ocr_text) > {ocr_limit}
-                              THEN 1 ELSE 0
-                      END as ocr_truncated
-               FROM clipboard_items ci
-               INNER JOIN clipboard_fts fts ON ci.id = fts.item_id
-               WHERE ci.is_deleted = 0
-               AND clipboard_fts MATCH "#,
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS
-        ));
+        // Two-phase CTE: Phase 1 resolves and sorts top-N IDs via the covering index
+        // `idx_items_search_rank` without touching overflow pages; Phase 2 projects
+        // truncated preview columns + raw-format existence only for the winning <= limit rows.
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "WITH top_ids AS (SELECT ci.id, ci.is_favorite, ci.updated_at FROM clipboard_fts fts INNER JOIN clipboard_items ci ON ci.id = fts.item_id WHERE clipboard_fts MATCH ",
+        );
         qb.push_bind(match_expr);
+        qb.push(" AND ci.is_deleted = 0");
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::ALIASED_CI_COLUMNS);
         qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC LIMIT ");
         qb.push_bind(limit);
+        qb.push(") SELECT ");
+        qb.push(search_projection_columns("ci"));
+        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY t.is_favorite DESC, t.updated_at DESC");
 
         let items = qb
             .build_query_as::<ClipboardItem>()
@@ -3099,6 +3302,49 @@ mod tests {
         assert!(default_wb_hits_by_uuid
             .iter()
             .any(|i| i.id == distractor_item.id));
+
+        // Regression test: FTS v4 indexes tags (including stripped AI: tags), search_ids returns
+        // lightweight IDs only, and superseded search_generation cancels cleanly.
+        let mut tagged_item = ClipboardItem::new_text(
+            "plain body without tag word".to_string(),
+            test_metadata("Chrome.exe"),
+        );
+        tagged_item.tags = Some(serde_json::json!(["SprintAlpha", "AI:性能分析"]).to_string());
+        tagged_item.is_favorite = true;
+        repo.insert(&tagged_item).await.unwrap();
+
+        let tag_keyword_hits = repo
+            .search("SprintAlpha", &SearchFilters::default(), 10)
+            .await
+            .unwrap();
+        assert!(tag_keyword_hits.iter().any(|i| i.id == tagged_item.id));
+
+        let ai_tag_keyword_hits = repo
+            .search("性能分析", &SearchFilters::default(), 10)
+            .await
+            .unwrap();
+        assert!(ai_tag_keyword_hits.iter().any(|i| i.id == tagged_item.id));
+
+        let fav_ids = repo
+            .search_ids(
+                "SprintAlpha",
+                &SearchFilters {
+                    is_favorite: Some(true),
+                    ..Default::default()
+                },
+                50,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fav_ids, vec![tagged_item.id.clone()]);
+
+        let gen_counter = AtomicU64::new(5);
+        let cancelled = repo
+            .search_with_generation("SprintAlpha", &SearchFilters::default(), 10, Some((&gen_counter, 4)))
+            .await
+            .unwrap();
+        assert!(cancelled.is_empty());
 
         // Clean shutdown checkpoints WAL and closes pool
         repo.close().await;
