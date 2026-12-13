@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { applyAccentColor } from '../../hooks/useTheme';
 import useAppStore from '../../store/useAppStore';
+import {
+  SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
+  SUPPORTS_COPY_ON_SELECT,
+} from '../../store/modules/platformSupport';
 
 const ACCENT_PRESETS = [
   { key: 'blue',     light: '#007aff', dark: '#0a84ff' },
@@ -14,20 +18,6 @@ const ACCENT_PRESETS = [
   { key: 'graphite', light: '#8e8e93', dark: '#98989d' },
 ];
 
-function detectClientPlatform() {
-  if (typeof navigator === 'undefined') return 'other';
-  const raw = (
-    navigator.userAgentData?.platform
-    || navigator.platform
-    || navigator.userAgent
-    || ''
-  ).toLowerCase();
-  if (raw.includes('win')) return 'windows';
-  if (raw.includes('mac')) return 'macos';
-  if (raw.includes('linux')) return 'linux';
-  return 'other';
-}
-
 function GeneralSection({
   t,
   i18nLanguage,
@@ -35,13 +25,13 @@ function GeneralSection({
   generalConfig,
   setGeneralConfig,
   onThemeModeChange,
-  getWheelNextNumber,
 }) {
+  const patchGeneralSettings = useAppStore((s) => s.patchGeneralSettings);
   const [startupViewFeedback, setStartupViewFeedback] = useState(null);
   const [clearRecentDayPending, setClearRecentDayPending] = useState(false);
   const startupViewFeedbackTimerRef = useRef(null);
-  const supportsAutoPasteOnDoubleClick = detectClientPlatform() === 'windows';
-  const supportsCopyOnSelect = detectClientPlatform() === 'windows';
+  const supportsAutoPasteOnDoubleClick = SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK;
+  const supportsCopyOnSelect = SUPPORTS_COPY_ON_SELECT;
 
   useEffect(() => () => {
     if (startupViewFeedbackTimerRef.current) {
@@ -160,7 +150,7 @@ function GeneralSection({
                 startup_favorites_view_enabled: enableFavorites,
               };
               setGeneralConfig(updated);
-              useAppStore.setState({ startupFavoritesViewEnabled: enableFavorites });
+              patchGeneralSettings({ startupFavoritesViewEnabled: enableFavorites });
               try {
                 await invoke('update_general_config', { config: updated });
               } catch (error) {
@@ -210,7 +200,7 @@ function GeneralSection({
                       cleanup_max_items: 1000,
                     };
                   setGeneralConfig(updated);
-                  useAppStore.setState({
+                  patchGeneralSettings({
                     startupFavoritesViewEnabled: Boolean(updated.startup_favorites_view_enabled),
                     autoCleanupEnabled: updated.auto_cleanup_enabled !== false,
                     cleanupMaxAgeDays: Math.max(1, Number(updated.cleanup_max_age_days || 90)),
@@ -282,16 +272,8 @@ function GeneralSection({
         <div className="sg-row">
           <span>{t('settings.general.startTour')}</span>
           <button
-            style={{
-              padding: '5px 14px',
-              border: 'none',
-              borderRadius: 6,
-              background: '#3b82f6',
-              color: '#fff',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
+            type="button"
+            className="save-btn"
             onClick={() => {
               const { setShowSettings, startTour } = useAppStore.getState();
               setShowSettings(false);
@@ -321,7 +303,7 @@ function GeneralSection({
                 const checked = e.target.checked;
                 const updated = { ...generalConfig, auto_paste_on_double_click: checked };
                 setGeneralConfig(updated);
-                useAppStore.setState({ autoPasteOnDoubleClick: checked });
+                patchGeneralSettings({ autoPasteOnDoubleClick: checked });
                 try {
                   await invoke('update_general_config', { config: updated });
                 } catch (error) {
@@ -347,7 +329,7 @@ function GeneralSection({
                 const checked = e.target.checked;
                 const updated = { ...generalConfig, copy_on_select_enabled: checked };
                 setGeneralConfig(updated);
-                useAppStore.setState({ copyOnSelectEnabled: checked });
+                patchGeneralSettings({ copyOnSelectEnabled: checked });
                 try {
                   await invoke('update_general_config', { config: updated });
                 } catch (error) {
@@ -373,7 +355,7 @@ function GeneralSection({
                     const checked = e.target.checked;
                     const updated = { ...generalConfig, copy_on_select_double_click_enabled: checked };
                     setGeneralConfig(updated);
-                    useAppStore.setState({ copyOnSelectDoubleClickEnabled: checked });
+                    patchGeneralSettings({ copyOnSelectDoubleClickEnabled: checked });
                     try {
                       await invoke('update_general_config', { config: updated });
                     } catch (error) {
@@ -397,7 +379,7 @@ function GeneralSection({
                     const checked = e.target.checked;
                     const updated = { ...generalConfig, copy_on_select_smart_replace_enabled: checked };
                     setGeneralConfig(updated);
-                    useAppStore.setState({ copyOnSelectSmartReplaceEnabled: checked });
+                    patchGeneralSettings({ copyOnSelectSmartReplaceEnabled: checked });
                     try {
                       await invoke('update_general_config', { config: updated });
                     } catch (error) {
@@ -421,7 +403,7 @@ function GeneralSection({
                     const checked = e.target.checked;
                     const updated = { ...generalConfig, copy_on_select_key_fallback_enabled: checked };
                     setGeneralConfig(updated);
-                    useAppStore.setState({ copyOnSelectKeyFallbackEnabled: checked });
+                    patchGeneralSettings({ copyOnSelectKeyFallbackEnabled: checked });
                     try {
                       await invoke('update_general_config', { config: updated });
                     } catch (error) {
@@ -447,7 +429,7 @@ function GeneralSection({
                 const checked = e.target.checked;
                 const updated = { ...generalConfig, copy_qollect_source_items: checked };
                 setGeneralConfig(updated);
-                useAppStore.setState({ copyQollectSourceItems: checked });
+                patchGeneralSettings({ copyQollectSourceItems: checked });
                 try {
                   await invoke('update_general_config', { config: updated });
                 } catch (error) {
@@ -471,7 +453,7 @@ function GeneralSection({
                 const checked = e.target.checked;
                 const updated = { ...generalConfig, filter_noise_digits_enabled: checked };
                 setGeneralConfig(updated);
-                useAppStore.setState({ filterNoiseDigitsEnabled: checked });
+                patchGeneralSettings({ filterNoiseDigitsEnabled: checked });
                 try {
                   await invoke('update_general_config', { config: updated });
                 } catch (error) {
@@ -495,7 +477,7 @@ function GeneralSection({
                 const checked = e.target.checked;
                 const updated = { ...generalConfig, ignore_sensitive_clipboard_enabled: checked };
                 setGeneralConfig(updated);
-                useAppStore.setState({ ignoreSensitiveClipboardEnabled: checked });
+                patchGeneralSettings({ ignoreSensitiveClipboardEnabled: checked });
                 try {
                   await invoke('update_general_config', { config: updated });
                 } catch (error) {
@@ -519,7 +501,7 @@ function GeneralSection({
                 const checked = e.target.checked;
                 const updated = { ...generalConfig, collapse_duplicate_items_enabled: checked };
                 setGeneralConfig(updated);
-                useAppStore.setState({ collapseDuplicateItemsEnabled: checked });
+                patchGeneralSettings({ collapseDuplicateItemsEnabled: checked });
                 try {
                   await invoke('update_general_config', { config: updated });
                 } catch (error) {

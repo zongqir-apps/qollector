@@ -13,17 +13,6 @@ export { createDataLoadingActions } from './dataLoadingActions';
 export { createEditModalActions } from './editModalActions';
 export { createFilterActions } from './filterActions';
 export {
-  MAX_FILTER_VIEWS,
-  normalizeDateRange,
-  normalizeFilterPayload,
-  buildFilterPayloadFromState,
-  buildWorkbenchFilterPayloadFromState,
-  readSavedFilterViews,
-  readWorkbenchSavedFilterViews,
-  persistSavedFilterViews,
-  persistWorkbenchSavedFilterViews,
-} from './filterViews';
-export {
   logItemsMemoryProbe,
   mergeUniqueById,
   getItemsMemoryCap,
@@ -39,11 +28,7 @@ export {
   getPinnedItemsForWorkbench,
   withIndexedItems,
 } from './itemsIndex';
-export {
-  readHistorySnapshot,
-  persistHistorySnapshot,
-  clearHistorySnapshot,
-} from './historySnapshot';
+export { clearHistorySnapshot } from './historySnapshot';
 export {
   readHistoryStreamEnabled,
   persistHistoryStreamEnabled,
@@ -72,10 +57,8 @@ export {
   normalizeHistoryRecentSearches,
   readHistoryRecentSearches,
   readCollectionRecentSearches,
-  readWorkbenchRecentSearches,
   persistHistoryRecentSearches,
   persistCollectionRecentSearches,
-  persistWorkbenchRecentSearches,
   recordHistoryRecentSearch,
   removeHistoryRecentSearch,
 } from './searchHistory';
@@ -92,4 +75,4 @@ export {
 export { createTagActions } from './tagActions';
 export { createTimelineActions } from './timelineActions';
 export { createUiActions } from './uiActions';
-
+export { createUpdaterActions } from './updaterActions';

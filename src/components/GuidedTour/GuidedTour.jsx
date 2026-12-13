@@ -81,6 +81,8 @@ function GuidedTour() {
   const prevTourStep = useAppStore((s) => s.prevTourStep);
   const completeTour = useAppStore((s) => s.completeTour);
   const setShowSettings = useAppStore((s) => s.setShowSettings);
+  const setIsMiniMode = useAppStore((s) => s.setIsMiniMode);
+  const setWorkbenchPanelEnabled = useAppStore((s) => s.setWorkbenchPanelEnabled);
 
   const isMiniMode = useAppStore((s) => s.isMiniMode);
 
@@ -90,14 +92,15 @@ function GuidedTour() {
         const appWindow = getCurrentWindow();
         await appWindow.setSize(new LogicalSize(NORMAL_SIZE.width, NORMAL_SIZE.height));
         localStorage.setItem(WINDOW_MODE_STORAGE_KEY, 'normal');
-        useAppStore.setState({ isMiniMode: false, workbenchPanelEnabled: true });
+        setIsMiniMode(false);
+        setWorkbenchPanelEnabled(true);
       } catch (error) {
         console.error('failed to exit mini mode during tour:', error);
       }
     } else if (stepDef?.action === 'showPanel') {
-      useAppStore.setState({ workbenchPanelEnabled: true });
+      setWorkbenchPanelEnabled(true);
     }
-  }, []);
+  }, [setIsMiniMode, setWorkbenchPanelEnabled]);
 
   const handleNext = useCallback(() => {
     const currentStep = TOUR_STEPS[useAppStore.getState().tourStep];
@@ -270,7 +273,7 @@ function GuidedTour() {
   // Center card for centered steps or spotlight steps whose target is not currently mounted
   if (isCenterStep || (tooltipReady && !spotlightRect)) {
     return (
-      <div className="tour-overlay">
+      <div className="tour-overlay" data-modal-overlay="true">
         <div className="tour-mask-panel" style={{ inset: 0 }} />
         <div className="tour-tooltip-center" onClick={(e) => e.stopPropagation()}>
           <div className="tour-tooltip-title">{t(step.titleKey)}</div>

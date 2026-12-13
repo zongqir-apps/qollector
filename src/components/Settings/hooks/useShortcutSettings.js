@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { detectClientPlatform } from '../../../store/modules/platformSupport';
 
 function useShortcutSettings({
   t,
@@ -35,19 +36,7 @@ function useShortcutSettings({
     return Array.from(new Set(tokens)).sort().join('+');
   };
 
-  const getShortcutPlatform = () => {
-    if (typeof navigator === 'undefined') return 'other';
-    const rawPlatform = (
-      navigator.userAgentData?.platform
-      || navigator.platform
-      || navigator.userAgent
-      || ''
-    ).toLowerCase();
-    if (rawPlatform.includes('mac')) return 'macos';
-    if (rawPlatform.includes('win')) return 'windows';
-    if (rawPlatform.includes('linux')) return 'linux';
-    return 'other';
-  };
+  const getShortcutPlatform = () => detectClientPlatform();
 
   const getPlatformLabel = (platform) => {
     if (platform === 'macos') return 'macOS';
@@ -95,7 +84,7 @@ function useShortcutSettings({
     return '';
   };
 
-  const saveShortcutConfig = async (updated, target = null) => {
+  const saveShortcutConfig = async (updated) => {
     setShortcutError('');
     const shortcutValidationError = validateShortcutConfigDraft(updated);
     if (shortcutValidationError) {
@@ -111,7 +100,7 @@ function useShortcutSettings({
       const enrichedMessage = message.includes('Failed to register shortcut')
         ? `${message} ${t('settings.shortcuts.occupiedHintOne', {
           platform: getPlatformLabel(getShortcutPlatform()),
-          shortcut: getDefaultSuggestedShortcut(target),
+          shortcut: getDefaultSuggestedShortcut(),
         })}`
         : message;
       setShortcutError(enrichedMessage);
@@ -230,6 +219,11 @@ function useShortcutSettings({
     });
   };
 
+  const toRecordedShortcutRef = useRef(toRecordedShortcut);
+  toRecordedShortcutRef.current = toRecordedShortcut;
+  const saveShortcutConfigRef = useRef(saveShortcutConfig);
+  saveShortcutConfigRef.current = saveShortcutConfig;
+
   useEffect(() => {
     if (!recordingTarget) return undefined;
 
@@ -243,7 +237,7 @@ function useShortcutSettings({
         return;
       }
 
-      const { shortcut, error } = toRecordedShortcut(event);
+      const { shortcut, error } = toRecordedShortcutRef.current(event);
       if (!shortcut) {
         setShortcutError(error);
         return;
@@ -252,10 +246,10 @@ function useShortcutSettings({
       stopShortcutRecording();
 
       if (recordingTarget === 'toggle_window_shortcut') {
-        await saveShortcutConfig({
+        await saveShortcutConfigRef.current({
           ...generalConfig,
           toggle_window_shortcut: shortcut,
-        }, 'toggle_window_shortcut');
+        });
       }
     };
 
@@ -263,7 +257,7 @@ function useShortcutSettings({
     return () => {
       window.removeEventListener('keydown', onRecordKeyDown, true);
     };
-  }, [generalConfig, recordingTarget, t]);
+  }, [generalConfig, recordingTarget]);
 
   useEffect(() => {
     if (activeTab !== 'shortcuts' && recordingTarget) {

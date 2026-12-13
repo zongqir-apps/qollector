@@ -18,6 +18,7 @@ struct AttemptTracker {
 pub struct AppLockState {
     locked: AtomicBool,
     attempts: Mutex<AttemptTracker>,
+    verify_gate: tokio::sync::Mutex<()>,
 }
 
 impl AppLockState {
@@ -25,7 +26,20 @@ impl AppLockState {
         Self {
             locked: AtomicBool::new(initially_locked),
             attempts: Mutex::new(AttemptTracker::default()),
+            verify_gate: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Serialize password verification attempts strictly one-at-a-time to prevent
+    /// concurrent TOCTOU rate-limit bypasses and Argon2id memory-exhaustion DoS.
+    pub async fn lock_verify_gate(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.verify_gate.lock().await
+    }
+
+    pub fn reset_rate_limit(&self) {
+        let mut tracker = self.attempts.lock();
+        tracker.consecutive_failures = 0;
+        tracker.lockout_until = None;
     }
 
     pub fn is_locked(&self) -> bool {
@@ -94,7 +108,6 @@ pub fn is_command_allowed_while_locked(command: &str) -> bool {
             | "reset_all_data"
             | "get_general_config"
             | "get_startup_metrics"
-            | "prepare_for_relaunch"
             | "was_launched_minimized"
             | "report_frontend_error"
     )

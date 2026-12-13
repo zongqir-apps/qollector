@@ -1,7 +1,6 @@
 import {
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
   HISTORY_RECENT_SEARCHES_STORAGE_KEY,
-  WORKBENCH_RECENT_SEARCHES_STORAGE_KEY,
 } from '../../constants/storageKeys';
 
 export const MAX_HISTORY_RECENT_SEARCHES = 10;
@@ -60,20 +59,12 @@ export const readCollectionRecentSearches = () => (
   readRecentSearches(COLLECTION_RECENT_SEARCHES_STORAGE_KEY, 'CollectionRecentSearches')
 );
 
-export const readWorkbenchRecentSearches = () => (
-  readRecentSearches(WORKBENCH_RECENT_SEARCHES_STORAGE_KEY, 'WorkbenchRecentSearches')
-);
-
 export const persistHistoryRecentSearches = (entries) => (
   persistRecentSearches(HISTORY_RECENT_SEARCHES_STORAGE_KEY, entries, 'HistoryRecentSearches')
 );
 
 export const persistCollectionRecentSearches = (entries) => (
   persistRecentSearches(COLLECTION_RECENT_SEARCHES_STORAGE_KEY, entries, 'CollectionRecentSearches')
-);
-
-export const persistWorkbenchRecentSearches = (entries) => (
-  persistRecentSearches(WORKBENCH_RECENT_SEARCHES_STORAGE_KEY, entries, 'WorkbenchRecentSearches')
 );
 
 export const recordHistoryRecentSearch = (entries, query) => {

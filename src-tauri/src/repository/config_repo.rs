@@ -12,6 +12,8 @@ use sqlx::SqlitePool;
 /// 配置仓库，负责持久化应用配置
 pub struct ConfigRepository {
     pool: SqlitePool,
+    general_config_lock: tokio::sync::Mutex<()>,
+    collector_config_lock: tokio::sync::Mutex<()>,
 }
 
 fn decode_storage_error(message: String) -> sqlx::Error {
@@ -55,7 +57,17 @@ fn encode_config_value<T: Serialize>(config: &T, sensitive: bool) -> Result<Stri
 
 impl ConfigRepository {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            general_config_lock: tokio::sync::Mutex::new(()),
+            collector_config_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Serialize read-modify-write mutations on `general_config` so concurrent settings saves
+    /// and lock password updates/rehashes never clobber each other.
+    pub async fn lock_general_config(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.general_config_lock.lock().await
     }
 
     /// 初始化配置表
@@ -265,7 +277,10 @@ impl ConfigRepository {
         }
     }
 
-    pub async fn save_collector_config(&self, config: &CollectorConfig) -> Result<(), sqlx::Error> {
+    async fn save_collector_config_unlocked(
+        &self,
+        config: &CollectorConfig,
+    ) -> Result<(), sqlx::Error> {
         let value = encode_config_value(config, true)?;
         let now = chrono::Utc::now().timestamp();
 
@@ -286,7 +301,23 @@ impl ConfigRepository {
         Ok(())
     }
 
-    pub async fn load_collector_config(&self) -> Result<Option<CollectorConfig>, sqlx::Error> {
+    pub async fn save_collector_config(&self, config: &CollectorConfig) -> Result<(), sqlx::Error> {
+        let _guard = self.collector_config_lock.lock().await;
+        self.save_collector_config_unlocked(config).await
+    }
+
+    /// Atomically update only `last_sync_at` without overwriting concurrent edits to
+    /// `enabled`, `endpoint`, or `token`.
+    pub async fn update_collector_last_sync_at(&self, timestamp: i64) -> Result<(), sqlx::Error> {
+        let _guard = self.collector_config_lock.lock().await;
+        if let Some(mut cfg) = self.load_collector_config_unlocked().await? {
+            cfg.last_sync_at = Some(timestamp);
+            self.save_collector_config_unlocked(&cfg).await?;
+        }
+        Ok(())
+    }
+
+    async fn load_collector_config_unlocked(&self) -> Result<Option<CollectorConfig>, sqlx::Error> {
         let row: Option<(String,)> =
             sqlx::query_as("SELECT value FROM app_config WHERE key = 'collector_config'")
                 .fetch_optional(&self.pool)
@@ -298,12 +329,17 @@ impl ConfigRepository {
                 .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
             config.validate();
             if was_plaintext {
-                let _ = self.save_collector_config(&config).await;
+                let _ = self.save_collector_config_unlocked(&config).await;
             }
             Ok(Some(config))
         } else {
             Ok(None)
         }
+    }
+
+    pub async fn load_collector_config(&self) -> Result<Option<CollectorConfig>, sqlx::Error> {
+        let _guard = self.collector_config_lock.lock().await;
+        self.load_collector_config_unlocked().await
     }
 
     /// Save share config
@@ -413,10 +449,12 @@ impl ConfigRepository {
 
         tx.commit().await?;
 
+        // Run VACUUM first so rebuilt pages are written, then checkpoint/truncate the WAL
+        // so deleted credentials and clipboard plaintext are physically purged from qollect.db.
+        let _ = sqlx::query("VACUUM").execute(&self.pool).await;
         let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&self.pool)
             .await;
-        let _ = sqlx::query("VACUUM").execute(&self.pool).await;
         Ok(())
     }
 }

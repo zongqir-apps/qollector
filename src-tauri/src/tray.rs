@@ -395,12 +395,51 @@ fn toggle_main_window(app: &tauri::AppHandle) {
     });
 }
 
-static SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownPhase {
+    Idle,
+    InProgress,
+    Complete,
+}
+
+static SHUTDOWN_BARRIER: std::sync::LazyLock<(parking_lot::Mutex<ShutdownPhase>, parking_lot::Condvar)> =
+    std::sync::LazyLock::new(|| (parking_lot::Mutex::new(ShutdownPhase::Idle), parking_lot::Condvar::new()));
 
 pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
-    if SHUTDOWN_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+    let should_run = {
+        let (lock, _) = &*SHUTDOWN_BARRIER;
+        let mut phase = lock.lock();
+        if *phase == ShutdownPhase::Idle {
+            *phase = ShutdownPhase::InProgress;
+            true
+        } else {
+            false
+        }
+    };
+    if !should_run {
+        // Wait off the async worker until the in-flight shutdown finishes WAL checkpoint + DB obfuscation.
+        let _ = tokio::task::spawn_blocking(|| {
+            let (lock, cvar) = &*SHUTDOWN_BARRIER;
+            let mut phase = lock.lock();
+            while *phase != ShutdownPhase::Complete {
+                cvar.wait(&mut phase);
+            }
+        })
+        .await;
         return;
     }
+
+    struct ShutdownCompleteGuard;
+    impl Drop for ShutdownCompleteGuard {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*SHUTDOWN_BARRIER;
+            let mut phase = lock.lock();
+            *phase = ShutdownPhase::Complete;
+            cvar.notify_all();
+        }
+    }
+    let _complete_guard = ShutdownCompleteGuard;
+
     crate::crash_log::record_lifecycle_event("SHUTDOWN_START", "perform_shutdown entered");
     crate::copy_on_select::stop_copy_on_select_monitor();
     crate::window_lifecycle::stop_external_window_tracker();
@@ -413,6 +452,7 @@ pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
     }
 
     if let Some(mcp_state) = app.try_state::<crate::commands::mcp_commands::McpState>() {
+        let _lifecycle = mcp_state.lifecycle_lock.lock().await;
         let server = {
             let mut guard = mcp_state.server.lock().await;
             guard.take()
@@ -443,7 +483,17 @@ pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
 }
 
 pub fn perform_shutdown(app: &tauri::AppHandle) {
-    if SHUTDOWN_IN_PROGRESS.load(Ordering::SeqCst) {
+    let already_started = {
+        let (lock, _) = &*SHUTDOWN_BARRIER;
+        *lock.lock() != ShutdownPhase::Idle
+    };
+    if already_started {
+        // Block synchronously until the in-flight `perform_shutdown_async` finishes checkpoint + DB obfuscation.
+        let (lock, cvar) = &*SHUTDOWN_BARRIER;
+        let mut phase = lock.lock();
+        while *phase != ShutdownPhase::Complete {
+            cvar.wait(&mut phase);
+        }
         return;
     }
     tauri::async_runtime::block_on(perform_shutdown_async(app));

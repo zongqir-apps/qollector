@@ -5,13 +5,9 @@ function HistoryVirtualRow({
   item,
   index,
   searchExplain,
-  isSelected,
   isMultiSelected,
   isSelectionMode,
-  isFocused,
   rowGap,
-  copiedItemId,
-  copyFeedbackSource,
   timeTick,
   onCardClick,
   onCardDoubleClick,
@@ -61,11 +57,9 @@ function HistoryVirtualRow({
     >
       <CompactCard
         item={item}
-        isSelected={isSelected}
+        index={index}
         isMultiSelected={isMultiSelected}
         isSelectionMode={isSelectionMode}
-        isFocused={isFocused}
-        isCopied={copiedItemId === item.id && copyFeedbackSource === 'history'}
         timeTick={timeTick}
         searchExplain={searchExplain}
         supportsNativeExternalDrag={supportsNativeExternalDrag}

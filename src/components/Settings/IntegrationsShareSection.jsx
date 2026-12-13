@@ -1,6 +1,5 @@
-import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronDown, ChevronRight, ShieldCheck, ExternalLink, Globe } from 'lucide-react';
+import { ChevronDown, ChevronRight, ShieldCheck, ExternalLink } from 'lucide-react';
 import { DEFAULT_RELAY_URL } from '../../share/providers';
 
 function IntegrationsShareSection({
@@ -14,7 +13,6 @@ function IntegrationsShareSection({
   collapsed,
   onToggle,
 }) {
-  const [copiedDoc, setCopiedDoc] = useState(false);
 
   const handleRelayUrlChange = (value) => {
     const updated = {

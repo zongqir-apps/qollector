@@ -43,13 +43,13 @@ function AboutSection({
           onClick={(e) => { e.preventDefault(); invoke('open_url', { url: 'https://qollect.zongqir.com/' }); }}
           style={{
             fontSize: 12,
-            color: 'var(--accent-blue, #3b82f6)',
+            color: 'var(--accent-color)',
             textDecoration: 'none',
             opacity: 0.8,
             cursor: 'pointer',
           }}
-          onMouseEnter={(e) => e.target.style.opacity = '1'}
-          onMouseLeave={(e) => e.target.style.opacity = '0.8'}
+          onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
+          onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.8'; }}
         >
           {t('settings.about.website')}: qollect.zongqir.com
         </a>
@@ -58,13 +58,13 @@ function AboutSection({
           onClick={handleCopyContactEmail}
           style={{
             fontSize: 12,
-            color: 'var(--accent-blue, #3b82f6)',
+            color: 'var(--accent-color)',
             textDecoration: 'none',
             opacity: 0.8,
             cursor: 'pointer',
           }}
-          onMouseEnter={(e) => e.target.style.opacity = '1'}
-          onMouseLeave={(e) => e.target.style.opacity = '0.8'}
+          onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
+          onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.8'; }}
         >
           {contactCopied ? `${t('item.copied')}: hi@zongqir.com` : 'Contact: hi@zongqir.com'}
         </a>
@@ -81,7 +81,7 @@ function AboutSection({
 
         {aboutUpdateVersion && aboutUpdateRef && !aboutUpdateStatus && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 13, color: '#3b82f6' }}>
+            <span style={{ fontSize: 13, color: 'var(--accent-color)' }}>
               {t('update.available', { version: aboutUpdateVersion })}
             </span>
             <span style={{ fontSize: 12, opacity: 0.65 }}>

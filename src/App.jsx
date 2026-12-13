@@ -4,13 +4,11 @@ import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { invoke } from '@tauri-apps/api/core';
-import { check } from '@tauri-apps/plugin-updater';
-import { relaunch } from '@tauri-apps/plugin-process';
 import { useTranslation } from 'react-i18next';
 import useAppStore from './store/useAppStore';
 import { useTheme } from './hooks/useTheme';
 import { prewarmCodeLanguageDetection } from './services/codeDetectionService';
-import { createUpdaterProgressHandler } from './utils/updaterProgress';
+import { isEditableElement } from './utils/domHelpers';
 
 import {
   QUICK_NOTE_SAVED_EVENT,
@@ -53,7 +51,6 @@ const VIEW_MODE_MINI = 'mini';
 const VIEW_MODE_LEFT = 'left';
 const VIEW_MODE_RIGHT = 'right';
 const VIEW_MODE_ALL = 'all';
-const VIEW_MODE_RESTORE = 'restore';
 const MINI_PRIMARY_CONTENT_HISTORY = 'history';
 const MINI_PRIMARY_CONTENT_PANEL = 'panel';
 const LAYOUT_PRESET_DEFAULT_WIDTHS = {
@@ -299,7 +296,6 @@ function AppUiOverlayHost({
   const shareLoading = useAppStore((s) => s.shareLoading);
   const shareError = useAppStore((s) => s.shareError);
   const sharePendingConfirm = useAppStore((s) => s.sharePendingConfirm);
-  const sharePendingProvider = useAppStore((s) => s.sharePendingProvider);
 
   const loadConfigs = useAppStore((s) => s.loadConfigs);
   const setShowSettings = useAppStore((s) => s.setShowSettings);
@@ -309,7 +305,6 @@ function AppUiOverlayHost({
   const closeShareModal = useAppStore((s) => s.closeShareModal);
   const retryShare = useAppStore((s) => s.retryShare);
   const confirmShareUpload = useAppStore((s) => s.confirmShareUpload);
-  const switchShareProvider = useAppStore((s) => s.switchShareProvider);
 
   return (
     <>
@@ -324,12 +319,14 @@ function AppUiOverlayHost({
         </Suspense>
       )}
 
-      <Suspense fallback={null}>
-        <ShortcutHelpOverlay
-          isOpen={showShortcutHelp}
-          onClose={onCloseShortcutHelp}
-        />
-      </Suspense>
+      {showShortcutHelp && (
+        <Suspense fallback={null}>
+          <ShortcutHelpOverlay
+            isOpen={showShortcutHelp}
+            onClose={onCloseShortcutHelp}
+          />
+        </Suspense>
+      )}
 
       {showEditModal && (
         <Suspense fallback={null}>
@@ -352,11 +349,9 @@ function AppUiOverlayHost({
             shareLoading={shareLoading}
             shareError={shareError}
             pendingConfirm={sharePendingConfirm}
-            pendingProvider={sharePendingProvider}
             onClose={closeShareModal}
             onRetry={retryShare}
             onConfirmUpload={confirmShareUpload}
-            onSwitchProvider={switchShareProvider}
           />
         </Suspense>
       )}
@@ -377,18 +372,20 @@ function App() {
 
   const { t, i18n } = useTranslation();
   const appFeedbackTimerRef = useRef(null);
-  const updateUpToDateTimerRef = useRef(null);
 
   const [appFeedback, setAppFeedback] = useState(null);
-
-  // Update state
-  const [updateInfo, setUpdateInfo] = useState(null); // { version, update }
-  const [updateProgress, setUpdateProgress] = useState(null); // null | number (0-100) | 'downloading' | 'installing' | 'ready' | 'upToDate'
-  const [updateError, setUpdateError] = useState(null);
-  const [updateChecking, setUpdateChecking] = useState(false);
   const [releaseNotesModal, setReleaseNotesModal] = useState(null);
   const [showShortcutHelp, setShowShortcutHelp] = useState(false);
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
+
+  // Unified updater state from store
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const updateStatus = useAppStore((s) => s.updateStatus);
+  const updateProgress = useAppStore((s) => s.updateProgress);
+  const updateError = useAppStore((s) => s.updateError);
+  const checkForUpdate = useAppStore((s) => s.checkForUpdate);
+  const downloadAndInstallUpdate = useAppStore((s) => s.downloadAndInstallUpdate);
+  const relaunchAfterUpdate = useAppStore((s) => s.relaunchAfterUpdate);
 
   const showAppFeedback = useCallback((text, type = 'info', duration = 1200) => {
     if (!text) return;
@@ -412,17 +409,17 @@ function App() {
 
   // Store actions
   const loadItems = useAppStore(s => s.loadItems);
+  const syncItemsIfStale = useAppStore(s => s.syncItemsIfStale);
   const loadConfigs = useAppStore(s => s.loadConfigs);
   const setShowSettings = useAppStore(s => s.setShowSettings);
+  const lockAppState = useAppStore(s => s.lockAppState);
   const setIsAlwaysOnTop = useAppStore(s => s.setIsAlwaysOnTop);
   const setIsMiniMode = useAppStore(s => s.setIsMiniMode);
   const setWorkbenchPanelBeforeMini = useAppStore(s => s.setWorkbenchPanelBeforeMini);
   const workbenchPanelBeforeMini = useAppStore(s => s.workbenchPanelBeforeMini);
   const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
   const setHistoryStreamEnabled = useAppStore(s => s.setHistoryStreamEnabled);
-  const setPanelMode = useAppStore(s => s.setPanelMode);
   const backFromPreview = useAppStore(s => s.backFromPreview);
-  const setSelectedType = useAppStore(s => s.setSelectedType);
 
   // Tour state
   const startTour = useAppStore(s => s.startTour);
@@ -470,18 +467,18 @@ function App() {
     const unlistenChunkProgressPromise = listen('clipboard-chunk-progress', (event) => {
       if (isAppLocked()) return;
       const { index, total } = event.payload || {};
-      showAppFeedback(t('item.chunkReceivedProgress', { index, total }), 'info', 1600);
+      showAppFeedback(i18n.t('item.chunkReceivedProgress', { index, total }), 'info', 1600);
     });
     const unlistenChunkCompletePromise = listen('clipboard-chunk-complete', (event) => {
       if (isAppLocked()) return;
       const { total, char_count } = event.payload || {};
-      showAppFeedback(t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
+      showAppFeedback(i18n.t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
       loadItems();
     });
     const unlistenChunkTimeoutPromise = listen('clipboard-chunk-timeout', (event) => {
       if (isAppLocked()) return;
       const { received, total } = event.payload || {};
-      showAppFeedback(t('item.chunkTimeoutWarning', { received, total }), 'error', 3600);
+      showAppFeedback(i18n.t('item.chunkTimeoutWarning', { received, total }), 'error', 3600);
     });
     const unlistenQuickInputPromise = listen(QUICK_NOTE_SAVED_EVENT, () => {
       if (isAppLocked()) return;
@@ -492,17 +489,16 @@ function App() {
       setShowSettings(true);
     });
     const unlistenAppLockedPromise = listen('app-locked', () => {
-      setShowSettings(false);
-      useAppStore.setState({ isLocked: true, hasPassword: true, lockStatusLoaded: true });
+      lockAppState();
     });
 
     let lastWindowRefreshAt = 0;
     const refreshOnWindowActivate = () => {
       if (isAppLocked()) return;
       const now = Date.now();
-      if (now - lastWindowRefreshAt < 250) return;
+      if (now - lastWindowRefreshAt < 1500) return;
       lastWindowRefreshAt = now;
-      loadItems();
+      void syncItemsIfStale();
     };
     window.addEventListener('focus', refreshOnWindowActivate);
 
@@ -560,7 +556,7 @@ function App() {
       unlistenOpenSettingsPromise.then(unlisten => unlisten()).catch(() => {});
       unlistenAppLockedPromise.then(unlisten => unlisten()).catch(() => {});
     };
-  }, []);
+  }, [i18n, loadConfigs, loadItems, lockAppState, setShowSettings, showAppFeedback, startTour, syncItemsIfStale]);
 
   const dismissReleaseNotesModal = useCallback((version) => {
     const normalizedVersion = normalizeVersion(version);
@@ -647,67 +643,18 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [i18n.language]);
-
-  // Update check logic
-  const checkForUpdate = useCallback(async (silent = false) => {
-    if (!silent) setUpdateChecking(true);
-    setUpdateError(null);
-    try {
-      const update = await check();
-      if (update) {
-        setUpdateInfo({ version: update.version, update });
-      } else if (!silent) {
-        // No update available — briefly show "up to date" then clear
-        setUpdateInfo(null);
-        setUpdateProgress('upToDate');
-        if (updateUpToDateTimerRef.current) {
-          clearTimeout(updateUpToDateTimerRef.current);
-        }
-        updateUpToDateTimerRef.current = setTimeout(() => {
-          setUpdateProgress(null);
-          updateUpToDateTimerRef.current = null;
-        }, 3000);
-      }
-    } catch (err) {
-      console.warn('[Updater] check failed:', err);
-      if (!silent) setUpdateError(String(err));
-    } finally {
-      if (!silent) setUpdateChecking(false);
-    }
-  }, []);
-
-  const downloadAndInstall = useCallback(async () => {
-    if (!updateInfo?.update) return;
-    setUpdateProgress('downloading');
-    setUpdateError(null);
-    try {
-      await updateInfo.update.downloadAndInstall(createUpdaterProgressHandler({
-        onDownloadStart: ({ totalBytes }) => {
-          setUpdateProgress(totalBytes ? 0 : 'downloading');
-        },
-        onDownloadProgress: ({ percent }) => {
-          setUpdateProgress(percent);
-        },
-        onInstalling: () => {
-          setUpdateProgress('installing');
-        },
-      }));
-      setUpdateProgress('ready');
-    } catch (err) {
-      console.error('[Updater] download failed:', err);
-      setUpdateError(String(err));
-      setUpdateProgress(null);
-    }
-  }, [updateInfo]);
+  }, [i18n, i18n.language]);
 
   // Auto-check for updates 3s after startup (silent)
   useEffect(() => {
-    const timer = setTimeout(() => checkForUpdate(true), 3000);
+    const timer = setTimeout(() => {
+      void checkForUpdate({ silent: true });
+    }, 3000);
     return () => clearTimeout(timer);
   }, [checkForUpdate]);
 
   useEffect(() => {
+    if (!import.meta.env.DEV) return undefined;
     let raf1 = 0;
     let raf2 = 0;
 
@@ -743,21 +690,9 @@ function App() {
       clearTimeout(appFeedbackTimerRef.current);
       appFeedbackTimerRef.current = null;
     }
-    if (updateUpToDateTimerRef.current) {
-      clearTimeout(updateUpToDateTimerRef.current);
-      updateUpToDateTimerRef.current = null;
-    }
   }, []);
 
   useEffect(() => {
-    const isEditableElement = (target) => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tagName = target.tagName;
-      if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return true;
-      if (target.isContentEditable) return true;
-      return Boolean(target.closest('[contenteditable="true"]'));
-    };
-
     const handleShortcutHelpHotkey = (event) => {
       if (event.defaultPrevented) return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -870,17 +805,18 @@ function App() {
       panelEl.style.opacity = '';
     };
 
-    const clearTimer = window.setTimeout(() => {
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearInlineMotionStyles();
-    }, 520);
-
+    let clearTimer = 0;
     const handleTransitionEnd = (event) => {
       if (event.propertyName !== 'transform' && event.propertyName !== 'opacity') return;
       panelEl.removeEventListener('transitionend', handleTransitionEnd);
       clearTimeout(clearTimer);
       clearInlineMotionStyles();
     };
+
+    clearTimer = window.setTimeout(() => {
+      panelEl.removeEventListener('transitionend', handleTransitionEnd);
+      clearInlineMotionStyles();
+    }, 520);
 
     panelEl.addEventListener('transitionend', handleTransitionEnd);
     return () => {
@@ -948,17 +884,12 @@ function App() {
 
   const activeViewMode = isMiniMode ? VIEW_MODE_MINI : activeDesktopViewMode;
   const activeDesktopViewModeRef = useRef(activeDesktopViewMode);
-  const lastDesktopViewModeRef = useRef(activeDesktopViewMode);
-  const hasDesktopRestoreTargetRef = useRef(false);
   const miniTransitionTargetRef = useRef(null);
   const viewModeSwitchQueueRef = useRef(Promise.resolve());
 
   useEffect(() => {
     activeDesktopViewModeRef.current = activeDesktopViewMode;
-    if (isMiniMode || miniTransitionTargetRef.current === true) return;
-    lastDesktopViewModeRef.current = activeDesktopViewMode;
-    hasDesktopRestoreTargetRef.current = true;
-  }, [activeDesktopViewMode, isMiniMode]);
+  }, [activeDesktopViewMode]);
 
   useEffect(() => {
     if (miniTransitionTargetRef.current == null) return;
@@ -993,8 +924,6 @@ function App() {
 
     if (enterMini) {
       setMiniPrimaryContent(resolveMiniPrimaryContent());
-      lastDesktopViewModeRef.current = activeDesktopViewModeRef.current;
-      hasDesktopRestoreTargetRef.current = true;
 
       const currentWidth = window.innerWidth;
       const currentHeight = window.innerHeight;
@@ -1356,29 +1285,31 @@ function App() {
         onOpenQuickInput={handleOpenQuickInput}
         isQuickInputOpen={isQuickInputOpen}
         isMiniMode={isMiniMode}
-        currentViewMode={activeViewMode}
         onSelectViewMode={handleSelectViewMode}
       />
 
-      <Suspense fallback={null}>
-        <QuickNoteOverlay
-          isOpen={isQuickInputOpen}
-          isMiniMode={isMiniMode}
-          onClose={handleCloseQuickInput}
-          onSaved={handleQuickInputSaved}
-        />
-      </Suspense>
+      {isQuickInputOpen && (
+        <Suspense fallback={null}>
+          <QuickNoteOverlay
+            isOpen={isQuickInputOpen}
+            isMiniMode={isMiniMode}
+            onClose={handleCloseQuickInput}
+            onSaved={handleQuickInputSaved}
+          />
+        </Suspense>
+      )}
 
       <div
         ref={workspaceRef}
         className={`workspace ${previewOverlayActive ? 'preview-overlay-active' : ''}`.trim()}
         onClick={previewOverlayActive ? (e) => {
           const path = e.nativeEvent?.composedPath ? e.nativeEvent.composedPath() : [];
-          const isInsidePanel = path.some(el =>
-            el?.classList?.contains?.('polymorphic-panel') ||
-            el?.classList?.contains?.('workspace-panel-host')
-          );
-          if (isInsidePanel || e.target?.closest?.('.polymorphic-panel') || e.target?.closest?.('.workspace-panel-host')) {
+          const isInsidePanel = path.some((el) => (
+            el instanceof Element
+            && (el.classList.contains('polymorphic-panel') || el.classList.contains('workspace-panel-host'))
+          ));
+          const targetEl = e.target instanceof Element ? e.target : null;
+          if (isInsidePanel || targetEl?.closest('.polymorphic-panel') || targetEl?.closest('.workspace-panel-host')) {
             return;
           }
           backFromPreview();
@@ -1415,6 +1346,7 @@ function App() {
       {releaseNotesModal && (
         <div
           className="release-notes-overlay"
+          data-modal-overlay="true"
           onClick={() => dismissReleaseNotesModal(releaseNotesModal.version)}
         >
           <div
@@ -1472,27 +1404,21 @@ function App() {
       )}
 
       {/* Update notification bar */}
-      {updateInfo && updateProgress !== 'upToDate' && (
-        <div style={{
-          position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 9999,
-          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12,
-          padding: '8px 16px', fontSize: 13,
-          background: 'rgba(59,130,246,0.95)', color: '#fff',
-          backdropFilter: 'blur(8px)',
-        }}>
-          {typeof updateProgress === 'number' ? (
+      {updateInfo && updateStatus !== 'upToDate' && (
+        <div className="app-update-bar" role="status" aria-live="polite">
+          {updateStatus === 'downloading' && typeof updateProgress === 'number' ? (
             <span>{t('update.progress', { percent: Math.round(updateProgress) })}</span>
-          ) : updateProgress === 'downloading' ? (
+          ) : updateStatus === 'downloading' ? (
             <span>{t('update.downloading')}</span>
-          ) : updateProgress === 'installing' ? (
+          ) : updateStatus === 'installing' ? (
             <span>{t('update.installing')}</span>
-          ) : updateProgress === 'ready' ? (
+          ) : updateStatus === 'ready' ? (
             <button
-              onClick={async () => {
-                await invoke('prepare_for_relaunch').catch(() => {});
-                await relaunch();
+              type="button"
+              onClick={() => {
+                void relaunchAfterUpdate();
               }}
-              style={{ background: '#fff', color: '#3b82f6', border: 'none', borderRadius: 6, padding: '4px 14px', fontWeight: 600, cursor: 'pointer', fontSize: 13 }}
+              className="app-update-bar-btn"
             >
               {t('update.ready')}
             </button>
@@ -1500,14 +1426,17 @@ function App() {
             <>
               <span>{t('update.available', { version: updateInfo.version })}</span>
               <button
-                onClick={downloadAndInstall}
-                style={{ background: '#fff', color: '#3b82f6', border: 'none', borderRadius: 6, padding: '4px 14px', fontWeight: 600, cursor: 'pointer', fontSize: 13 }}
+                type="button"
+                onClick={() => {
+                  void downloadAndInstallUpdate();
+                }}
+                className="app-update-bar-btn"
               >
                 {t('update.downloadNow')}
               </button>
             </>
           )}
-          {updateError && <span style={{ color: '#fecaca', fontSize: 12 }}>{updateError}</span>}
+          {updateError && <span className="app-update-bar-error">{updateError}</span>}
         </div>
       )}
       </div>

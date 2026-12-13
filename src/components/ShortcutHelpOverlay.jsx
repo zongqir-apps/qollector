@@ -3,18 +3,10 @@ import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import useAppStore from '../store/useAppStore';
 import useEscapeDismiss from './hooks/useEscapeDismiss';
+import { detectClientPlatform } from '../utils/platformSupport';
 
 function getPlatformModifiers() {
-  if (typeof navigator === 'undefined') {
-    return { primary: 'Ctrl', secondary: 'Alt' };
-  }
-  const raw = (
-    navigator.userAgentData?.platform
-    || navigator.platform
-    || navigator.userAgent
-    || ''
-  ).toLowerCase();
-  const isMac = raw.includes('mac');
+  const isMac = detectClientPlatform() === 'macos';
   return {
     primary: isMac ? 'Cmd' : 'Ctrl',
     secondary: isMac ? 'Option' : 'Alt',
@@ -139,7 +131,7 @@ function ShortcutHelpOverlay({ isOpen, onClose }) {
   if (!isOpen) return null;
 
   return (
-    <div className="shortcut-help-overlay" onClick={() => onClose?.()}>
+    <div className="shortcut-help-overlay" data-modal-overlay="true" onClick={() => onClose?.()}>
       <div
         className="shortcut-help-modal"
         role="dialog"

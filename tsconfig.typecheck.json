@@ -4,10 +4,7 @@
     "checkJs": true
   },
   "include": [
-    "src/utils/**/*",
-    "src/store/**/*",
-    "src/services/**/*",
-    "src/share/**/*"
+    "src/**/*"
   ],
   "exclude": ["node_modules", "dist", "src-tauri"]
 }

@@ -72,6 +72,12 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
     },
   ];
 
+  const saveMockItems = (items) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ITEMS, JSON.stringify(items));
+    } catch {}
+  };
+
   const loadMockItems = () => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_ITEMS);
@@ -81,9 +87,9 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
     return defaultMockItems;
   };
 
-  const saveMockItems = (items) => {
+  const saveMockWorkbenches = (wb) => {
     try {
-      localStorage.setItem(STORAGE_KEY_ITEMS, JSON.stringify(items));
+      localStorage.setItem(STORAGE_KEY_WORKBENCHES, JSON.stringify(wb));
     } catch {}
   };
 
@@ -94,12 +100,6 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
     } catch {}
     saveMockWorkbenches(defaultMockWorkbenches);
     return defaultMockWorkbenches;
-  };
-
-  const saveMockWorkbenches = (wb) => {
-    try {
-      localStorage.setItem(STORAGE_KEY_WORKBENCHES, JSON.stringify(wb));
-    } catch {}
   };
 
   // Event dispatchers in memory
@@ -464,3 +464,5 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
 
   console.log('[BrowserMock] Shield activated successfully! Live mock data ready.');
 }
+
+export {};

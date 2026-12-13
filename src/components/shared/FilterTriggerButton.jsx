@@ -5,7 +5,7 @@ function FilterTriggerButton({
   isActive = false,
   popup = 'dialog',
   controlsId,
-  pressed,
+  pressed = undefined,
   className = '',
   onToggle,
   onOpen,
@@ -42,7 +42,7 @@ function FilterTriggerButton({
       title={title || label}
       aria-label={label}
       aria-expanded={isOpen}
-      aria-haspopup={popup}
+      aria-haspopup={/** @type {any} */ (popup)}
       aria-controls={controlsId}
       {...(typeof pressed === 'boolean' ? { 'aria-pressed': pressed } : {})}
     >

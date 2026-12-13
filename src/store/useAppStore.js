@@ -18,21 +18,21 @@ import {
   createTagActions,
   createTimelineActions,
   createUiActions,
+  createUpdaterActions,
   SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
   SUPPORTS_COPY_ON_SELECT,
   readCollectionRecentSearches,
   clearHistorySnapshot,
   readHistoryRecentSearches,
   readHistoryStreamEnabled,
-  readSavedFilterViews,
 } from './modules';
 
-// Never hydrate cleartext clipboard history from localStorage before backend
-// `has_lock_password` resolves; live items load immediately once unlocked.
+// Purge any legacy cleartext clipboard snapshot left in localStorage by older versions.
+clearHistorySnapshot();
+
 const initialHistorySnapshot = [];
 const initialHistoryRecentSearches = readHistoryRecentSearches();
 const initialCollectionRecentSearches = readCollectionRecentSearches();
-const initialSavedFilterViews = readSavedFilterViews();
 const initialHistoryStreamEnabled = readHistoryStreamEnabled();
 
 const useAppStore = create((set, get) => ({
@@ -40,7 +40,6 @@ const useAppStore = create((set, get) => ({
     initialHistorySnapshot,
     historyRecentSearches: initialHistoryRecentSearches,
     collectionRecentSearches: initialCollectionRecentSearches,
-    savedFilterViews: initialSavedFilterViews,
     historyStreamEnabled: initialHistoryStreamEnabled,
   }),
   ...createPanelActions(set, get),
@@ -86,6 +85,8 @@ const useAppStore = create((set, get) => ({
   ...createEditModalActions(set, get),
 
   ...createShareActions(set, get),
+
+  ...createUpdaterActions(set, get),
 
   ...createUiActions(set),
   ...createRuntimeActions(set, clearHistorySnapshot),

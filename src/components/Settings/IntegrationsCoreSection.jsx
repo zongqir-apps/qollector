@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Eye, EyeOff, ChevronDown, ChevronRight, RefreshCw, ArrowRight } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
+import { detectClientPlatform } from '../../store/modules/platformSupport';
 import { SUPPORTED_SOURCE_LANGUAGES, SUPPORTED_TRANSLATION_LANGUAGES } from '../../utils/translationHelpers';
 
 const AI_PROVIDERS = ['SiliconFlow', 'Volcano', 'Alibaba', 'OpenAI', 'Gemini', 'Custom'];
@@ -10,10 +11,7 @@ const AI_PROVIDERS = ['SiliconFlow', 'Volcano', 'Alibaba', 'OpenAI', 'Gemini', '
 const OCR_PROVIDERS = ['Native', 'Local', 'SiliconFlow', 'DeepSeek'];
 
 function supportsInputCapture() {
-  if (typeof navigator === 'undefined') return false;
-  const platform = (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '')
-    .toLowerCase();
-  return platform.includes('win');
+  return detectClientPlatform() === 'windows';
 }
 
 function formatSyncTime(timestamp) {
@@ -471,7 +469,7 @@ function IntegrationsCoreSection({
                     text_chunk_splitter_enabled: checked,
                   };
                   setGeneralConfig(updated);
-                  useAppStore.setState({ textChunkSplitterEnabled: checked });
+                  useAppStore.getState().patchGeneralSettings({ textChunkSplitterEnabled: checked });
                   try {
                     await invoke('update_general_config', { config: updated });
                   } catch (error) {

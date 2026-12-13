@@ -37,6 +37,7 @@ pub async fn update_general_config(
     mut config: GeneralConfig,
 ) -> Result<(), String> {
     config.validate();
+    let _general_guard = ai_state.config_repo.lock_general_config().await;
     let previous_config = ai_state
         .config_repo
         .load_general_config()

@@ -50,5 +50,5 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: |
-            ghcr.io/zongqir/qollect-collector:latest
-            ghcr.io/zongqir/qollect-collector:${{ env.IMAGE_VERSION }}
+            ghcr.io/${{ github.repository_owner }}/qollect-collector:latest
+            ghcr.io/${{ github.repository_owner }}/qollect-collector:${{ env.IMAGE_VERSION }}

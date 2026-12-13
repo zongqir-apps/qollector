@@ -14,14 +14,6 @@ export default defineConfig({
       },
     },
   ],
-  resolve: {
-    alias: {
-      'react': 'preact/compat',
-      'react-dom': 'preact/compat',
-      'react/jsx-runtime': 'preact/jsx-runtime',
-      'react-dom/test-utils': 'preact/test-utils',
-    },
-  },
   clearScreen: false,
   server: {
     port: 5173,
@@ -35,8 +27,10 @@ export default defineConfig({
   // Optimize dependency pre-bundling
   optimizeDeps: {
     include: [
-      'preact/compat',
-      'preact/jsx-runtime',
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-runtime',
       'react-i18next',
       'i18next',
       'zustand',
@@ -72,16 +66,22 @@ export default defineConfig({
             if (id.includes('pinyin-match')) {
               return 'vendor-pinyin';
             }
-            if (id.includes('marked') || id.includes('dompurify') || id.includes('linkifyjs') || id.includes('/yaml/')) {
-              return 'vendor-text-tools';
+            if (id.includes('marked') || id.includes('dompurify') || id.includes('/yaml/')) {
+              return 'vendor-markdown-yaml';
+            }
+            if (id.includes('linkifyjs')) {
+              return 'vendor-linkify';
             }
             if (id.includes('lucide-react')) {
               return 'vendor-icons';
             }
-            if (id.includes('react-virtuoso') || id.includes('@dnd-kit')) {
-              return 'vendor-ui-virtuoso';
+            if (id.includes('@dnd-kit')) {
+              return 'vendor-dnd';
             }
-            if (id.includes('preact') || id.includes('zustand') || id.includes('i18next')) {
+            if (id.includes('react-virtuoso')) {
+              return 'vendor-virtuoso';
+            }
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/') || id.includes('zustand') || id.includes('i18next')) {
               return 'vendor-core';
             }
           }

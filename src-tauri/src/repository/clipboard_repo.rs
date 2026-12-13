@@ -62,7 +62,7 @@ fn search_projection_columns(alias: &str) -> String {
          END as ocr_text,
          {a}.code_language, NULL as embedding, {a}.tags, {a}.user_note,
          {a}.metadata, {a}.is_pinned, {a}.is_favorite, {a}.is_deleted,
-         {a}.pinned_at, {a}.workbench_id, {a}.created_at, {a}.updated_at,
+         {a}.pinned_at, {a}.pin_order, {a}.favorite_order, {a}.workbench_id, {a}.created_at, {a}.updated_at,
          EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = {a}.id) as has_raw_formats,
          CASE
              WHEN {a}.content IS NOT NULL AND LENGTH({a}.content) > {content_limit}
@@ -80,7 +80,9 @@ fn search_projection_columns(alias: &str) -> String {
 
 fn normalize_user_tag(raw: &str) -> Option<String> {
     let normalized = raw.trim();
-    if normalized.is_empty() || normalized.starts_with("AI:") {
+    if normalized.is_empty()
+        || (normalized.len() >= 3 && normalized.as_bytes()[..3].eq_ignore_ascii_case(b"AI:"))
+    {
         return None;
     }
     Some(normalized.to_string())
@@ -274,11 +276,27 @@ impl ClipboardRepository {
 
     /// Checkpoint WAL and close all SQLite pool connections cleanly before shutdown header obfuscation.
     pub async fn close(&self) {
-        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.pool)
-            .await
-        {
-            eprintln!("[DB] WAL checkpoint on shutdown failed: {}", e);
+        for attempt in 0..3 {
+            match sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(&self.pool)
+                .await
+            {
+                Ok((0, _, _)) => break,
+                Ok((busy, log, checkpointed)) => {
+                    eprintln!(
+                        "[DB] WAL checkpoint attempt {} reported busy={} (log={}, checkpointed={})",
+                        attempt + 1,
+                        busy,
+                        log,
+                        checkpointed
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
+                Err(e) => {
+                    eprintln!("[DB] WAL checkpoint on shutdown failed: {}", e);
+                    break;
+                }
+            }
         }
         self.pool.close().await;
     }
@@ -780,7 +798,7 @@ impl ClipboardRepository {
               AND ci.tags IS NOT NULL
               AND json_valid(ci.tags) = 1
               AND TRIM(CAST(j.value AS TEXT)) != ''
-              AND CAST(j.value AS TEXT) NOT LIKE 'AI:%'
+              AND SUBSTR(UPPER(TRIM(CAST(j.value AS TEXT))), 1, 3) != 'AI:'
             "#,
         )
         .bind(now)
@@ -825,6 +843,38 @@ impl ClipboardRepository {
 
         let default_workbench_id = self.ensure_default_workbench().await?;
 
+        // Heal any duplicate `is_default = 1` workbenches left by older cross-machine imports
+        // before enforcing the single-default partial unique index.
+        let extra_defaults: Vec<(String,)> = sqlx::query_as(
+            "SELECT id FROM workbenches WHERE is_default = 1 AND id != ?",
+        )
+        .bind(&default_workbench_id)
+        .fetch_all(&self.pool)
+        .await?;
+        if !extra_defaults.is_empty() {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            for (dup_id,) in &extra_defaults {
+                sqlx::query(
+                    "UPDATE clipboard_items SET workbench_id = ? WHERE workbench_id = ?",
+                )
+                .bind(&default_workbench_id)
+                .bind(dup_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM workbenches WHERE id = ?")
+                    .bind(dup_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_workbenches_single_default ON workbenches(is_default) WHERE is_default = 1",
+        )
+        .execute(&self.pool)
+        .await?;
+
         sqlx::query(
             "UPDATE clipboard_items
              SET workbench_id = ?
@@ -849,7 +899,7 @@ impl ClipboardRepository {
                   AND EXISTS (
                       SELECT 1
                       FROM json_each(ci.tags) AS j
-                      WHERE CAST(j.value AS TEXT) = ?
+                      WHERE TRIM(CAST(j.value AS TEXT)) = ?
                   )
                 LIMIT 1
             )
@@ -949,19 +999,21 @@ impl ClipboardRepository {
         Ok(res.rows_affected() > 0)
     }
 
-    pub async fn upsert_imported_workbench(&self, wb: &Workbench) -> Result<(), sqlx::Error> {
+    pub async fn upsert_imported_workbench(&self, wb: &Workbench) -> Result<String, sqlx::Error> {
+        if wb.is_default {
+            return self.ensure_default_workbench().await;
+        }
         sqlx::query(
-            "INSERT OR IGNORE INTO workbenches (id, name, is_default, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO workbenches (id, name, is_default, sort_order, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?)",
         )
         .bind(&wb.id)
         .bind(&wb.name)
-        .bind(wb.is_default)
         .bind(wb.sort_order)
         .bind(wb.created_at)
         .bind(wb.updated_at)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(wb.id.clone())
     }
 
     pub async fn find_by_hash(&self, hash: &str) -> Result<Option<ClipboardItem>, sqlx::Error> {
@@ -978,7 +1030,7 @@ impl ClipboardRepository {
     pub async fn get_recent(&self, limit: i32) -> Result<Vec<ClipboardItem>, sqlx::Error> {
         let safe_limit = limit.clamp(1, 5000);
         let items = sqlx::query_as::<_, ClipboardItem>(
-            "SELECT * FROM clipboard_items WHERE is_deleted = 0 ORDER BY updated_at DESC LIMIT ?",
+            "SELECT * FROM clipboard_items WHERE is_deleted = 0 ORDER BY updated_at DESC, id DESC LIMIT ?",
         )
         .bind(safe_limit)
         .fetch_all(&self.pool)
@@ -1082,7 +1134,7 @@ impl ClipboardRepository {
                     END as ocr_text,
                     code_language, NULL as embedding, tags, user_note,
                     metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, workbench_id, created_at, updated_at,
+                    pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
                     EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
                     CASE
                         WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
@@ -1093,7 +1145,7 @@ impl ClipboardRepository {
                             THEN 1 ELSE 0
                     END as ocr_truncated
              FROM clipboard_items WHERE is_deleted = 0
-             ORDER BY updated_at DESC LIMIT ?",
+             ORDER BY updated_at DESC, id DESC LIMIT ?",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
         );
@@ -1129,7 +1181,7 @@ impl ClipboardRepository {
                     END as ocr_text,
                     code_language, NULL as embedding, tags, user_note,
                     metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, workbench_id, created_at, updated_at,
+                    pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
                     EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
                     CASE
                         WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
@@ -1140,7 +1192,7 @@ impl ClipboardRepository {
                             THEN 1 ELSE 0
                     END as ocr_truncated
              FROM clipboard_items WHERE is_deleted = 0
-             ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+             ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
         );
@@ -2979,54 +3031,50 @@ impl ClipboardRepository {
 
     // ========== Auto Cleanup ==========
 
-    async fn hard_delete_cleanup_rows(
-        &self,
+    async fn hard_delete_cleanup_rows_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         rows: Vec<(String, String, Option<String>, Option<String>)>,
-    ) -> Result<Vec<CleanupTarget>, sqlx::Error> {
+    ) -> Result<(Vec<CleanupTarget>, HashSet<String>), sqlx::Error> {
         if rows.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], HashSet::new()));
         }
 
         let mut affected_user_tags = HashSet::new();
-        for (_, _, _, tags) in &rows {
-            affected_user_tags.extend(parse_user_tags(tags.as_deref()));
-        }
+        let mut deleted_targets = Vec::with_capacity(rows.len());
 
-        let targets: Vec<CleanupTarget> = rows
-            .into_iter()
-            .map(|(id, type_, image_paths, _)| CleanupTarget {
+        for (id, type_, image_paths, tags) in rows {
+            // Re-verify protection predicates inside the IMMEDIATE write transaction so a
+            // concurrent pin/favorite cannot be hard-deleted by a stale candidate snapshot.
+            let res = sqlx::query(
+                "DELETE FROM clipboard_items WHERE id = ? AND is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0",
+            )
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+            if res.rows_affected() == 0 {
+                continue;
+            }
+            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
+                .bind(&id)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
+                .bind(&id)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
+                .bind(&id)
+                .execute(&mut **tx)
+                .await?;
+            affected_user_tags.extend(parse_user_tags(tags.as_deref()));
+            deleted_targets.push(CleanupTarget {
                 id,
                 type_,
                 image_paths,
-            })
-            .collect();
-
-        // Hard delete atomically in a single transaction instead of N*4 separate fsyncs.
-        let mut tx = self.pool.begin().await?;
-        for target in &targets {
-            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM collector_uploads WHERE item_id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM clipboard_items WHERE id = ?")
-                .bind(&target.id)
-                .execute(&mut *tx)
-                .await?;
+            });
         }
-        tx.commit().await?;
 
-        self.sync_user_tag_index_for_tags(&affected_user_tags)
-            .await?;
-
-        Ok(targets)
+        Ok((deleted_targets, affected_user_tags))
     }
 
     /// Find and hard-delete expired items. Returns targets for file cleanup.
@@ -3037,11 +3085,13 @@ impl ClipboardRepository {
     ) -> Result<Vec<CleanupTarget>, sqlx::Error> {
         let age_cutoff = chrono::Utc::now().timestamp() - (max_age_days as i64) * 86400;
 
-        // Count non-protected items
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+
+        // Count non-protected items inside the write transaction to prevent TOCTOU races
         let (total_unprotected,): (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM clipboard_items WHERE is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
 
         let excess = if total_unprotected > max_items as i64 {
@@ -3057,17 +3107,26 @@ impl ClipboardRepository {
                AND (updated_at < ? OR id IN (
                    SELECT id FROM clipboard_items
                    WHERE is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0
-                   ORDER BY updated_at ASC
+                   ORDER BY updated_at ASC, id ASC
                    LIMIT ?
                ))
-               ORDER BY updated_at ASC"#,
+               ORDER BY updated_at ASC, id ASC"#,
         )
         .bind(age_cutoff)
         .bind(excess)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
 
-        self.hard_delete_cleanup_rows(rows).await
+        let (targets, affected_user_tags) =
+            Self::hard_delete_cleanup_rows_in_tx(&mut tx, rows).await?;
+        tx.commit().await?;
+
+        if !affected_user_tags.is_empty() {
+            self.sync_user_tag_index_for_tags(&affected_user_tags)
+                .await?;
+        }
+
+        Ok(targets)
     }
 
     /// Hard-delete recent unprotected items updated after cutoff timestamp.
@@ -3075,17 +3134,28 @@ impl ClipboardRepository {
         &self,
         cutoff_ts: i64,
     ) -> Result<Vec<CleanupTarget>, sqlx::Error> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+
         let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT id, type, image_paths, tags FROM clipboard_items
                WHERE is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0
                AND updated_at >= ?
-               ORDER BY updated_at ASC"#,
+               ORDER BY updated_at ASC, id ASC"#,
         )
         .bind(cutoff_ts)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
 
-        self.hard_delete_cleanup_rows(rows).await
+        let (targets, affected_user_tags) =
+            Self::hard_delete_cleanup_rows_in_tx(&mut tx, rows).await?;
+        tx.commit().await?;
+
+        if !affected_user_tags.is_empty() {
+            self.sync_user_tag_index_for_tags(&affected_user_tags)
+                .await?;
+        }
+
+        Ok(targets)
     }
 }
 

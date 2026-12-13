@@ -5,15 +5,20 @@ import { saveQuickNote } from '../services/quickNoteService';
 import { QUICK_INPUT_SOURCE } from '../utils/sourceConstants';
 import useAppStore from '../store/useAppStore';
 import { QUICK_NOTE_DRAFT_STORAGE_KEY } from '../constants/storageKeys';
+import {
+  GLASS_MAX,
+  GLASS_MIN,
+  GLASS_OPACITY_EVENT,
+  GLASS_STEP,
+  applyGlassOpacity,
+  broadcastGlassOpacity,
+  clampGlassOpacity,
+  persistGlassOpacity,
+  readStoredGlassOpacity,
+} from '../utils/glassOpacity';
 
 const DRAFT_KEY = QUICK_NOTE_DRAFT_STORAGE_KEY;
 const NOTE_COLOR_KEY = 'qollect-quick-note-color-v1';
-const GLASS_STORAGE_KEY = 'qollect-glass-opacity';
-const GLASS_OPACITY_EVENT = 'qollect:glass-opacity-changed';
-const GLASS_DEFAULT = 1.0;
-const GLASS_MIN = 0.05;
-const GLASS_MAX = 1.0;
-const GLASS_STEP = 0.03;
 
 const NOTE_COLORS = [
   {
@@ -62,14 +67,6 @@ const normalizeNoteColorId = (value) => (
   NOTE_COLORS.some((color) => color.id === value) ? value : 'default'
 );
 
-const clampGlassOpacity = (value) => (
-  Math.round(Math.min(Math.max(value, GLASS_MIN), GLASS_MAX) * 100) / 100
-);
-
-const applyGlassOpacity = (value) => {
-  document.documentElement.style.setProperty('--glass-opacity', value);
-};
-
 function QuickNoteOverlay({
   isOpen,
   isMiniMode = false,
@@ -91,10 +88,7 @@ function QuickNoteOverlay({
   const [showColorPanel, setShowColorPanel] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [glassOpacity, setGlassOpacity] = useState(() => {
-    const raw = Number.parseFloat(localStorage.getItem(GLASS_STORAGE_KEY) || '');
-    return Number.isFinite(raw) ? clampGlassOpacity(raw) : GLASS_DEFAULT;
-  });
+  const [glassOpacity, setGlassOpacity] = useState(() => readStoredGlassOpacity());
   const [showGlassIndicator, setShowGlassIndicator] = useState(false);
   const hideTimerRef = useRef(null);
 
@@ -149,7 +143,7 @@ function QuickNoteOverlay({
 
   useEffect(() => {
     applyGlassOpacity(glassOpacity);
-    localStorage.setItem(GLASS_STORAGE_KEY, String(glassOpacity));
+    persistGlassOpacity(glassOpacity);
   }, [glassOpacity]);
 
   useEffect(() => {
@@ -263,7 +257,7 @@ function QuickNoteOverlay({
     setGlassOpacity((prev) => {
       const delta = event.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
       const next = clampGlassOpacity(prev + delta);
-      window.dispatchEvent(new CustomEvent(GLASS_OPACITY_EVENT, { detail: next }));
+      broadcastGlassOpacity(next);
       return next;
     });
     setShowGlassIndicator(true);
@@ -276,6 +270,7 @@ function QuickNoteOverlay({
   return (
     <div
       className={`quick-note-overlay ${isMiniMode ? 'mini' : ''}`.trim()}
+      data-modal-overlay="true"
       role="presentation"
       onWheel={handleOverlayWheel}
       onClick={() => {

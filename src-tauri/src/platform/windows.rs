@@ -32,6 +32,16 @@ pub mod windows {
     const INTERNAL_SEQUENCE_CAPTURE_RETRIES: usize = 20;
     const INTERNAL_SEQUENCE_CAPTURE_DELAY_MS: u64 = 5;
 
+    /// Sequence number written by Copy-on-Select Smart Replace restore so the listener does not
+    /// re-ingest it as a plain-text duplicate and wipe stored HTML/RTF formats from SQLite.
+    static SMART_REPLACE_SKIP_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+    pub fn mark_smart_replace_restore_sequence(seq: u32) {
+        if seq != 0 {
+            SMART_REPLACE_SKIP_SEQUENCE.store(seq, Ordering::SeqCst);
+        }
+    }
+
     pub fn stop_windows_clipboard_listener() {
         LISTENER_STOPPED.store(true, Ordering::SeqCst);
         *CLIPBOARD_EVENT_TX.lock() = None;
@@ -330,6 +340,18 @@ pub mod windows {
                             continue;
                         }
 
+                        let smart_replace_seq = SMART_REPLACE_SKIP_SEQUENCE.load(Ordering::SeqCst);
+                        if smart_replace_seq != 0 && sequence == smart_replace_seq {
+                            *last = sequence;
+                            let _ = SMART_REPLACE_SKIP_SEQUENCE.compare_exchange(
+                                smart_replace_seq,
+                                0,
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            );
+                            continue;
+                        }
+
                         let pending_skip_sequence = skip_sequence.load(Ordering::SeqCst);
                         if pending_skip_sequence == u32::MAX {
                             // Internal write still in flight; advance sequence without clearing sentinel.
@@ -436,7 +458,9 @@ pub mod windows {
         }
 
         async fn get_content(&self) -> Result<ClipboardContent, ClipboardError> {
-            Self::get_clipboard_content_sync()
+            tokio::task::spawn_blocking(Self::get_clipboard_content_sync)
+                .await
+                .map_err(|e| ClipboardError::PlatformError(format!("Clipboard read task failed: {}", e)))?
         }
 
         async fn set_content(&self, content: ClipboardContent) -> Result<(), ClipboardError> {
@@ -458,6 +482,52 @@ pub mod windows {
                     }
                 }
 
+                // Pre-decode images and filter file lists BEFORE setting `skip_sequence = u32::MAX`
+                // so slow PNG decoding (50-300ms) never suppresses concurrent external copies.
+                enum PreparedWrite {
+                    RichText {
+                        plain: String,
+                        formats: Vec<(String, Vec<u8>)>,
+                    },
+                    PlainText(String),
+                    Image {
+                        width: usize,
+                        height: usize,
+                        rgba: Vec<u8>,
+                    },
+                    Files(Vec<String>),
+                }
+
+                let prepared = match content {
+                    ClipboardContent::Text { plain, raw_formats } => match raw_formats {
+                        Some(formats) if !formats.is_empty() => {
+                            PreparedWrite::RichText { plain, formats }
+                        }
+                        _ => PreparedWrite::PlainText(plain),
+                    },
+                    ClipboardContent::Image(data) => {
+                        let img = image::load_from_memory(&data)
+                            .map_err(|e| ClipboardError::PlatformError(e.to_string()))?;
+                        PreparedWrite::Image {
+                            width: img.width() as usize,
+                            height: img.height() as usize,
+                            rgba: img.to_rgba8().into_raw(),
+                        }
+                    }
+                    ClipboardContent::File(paths_str) => {
+                        let paths: Vec<String> = paths_str
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.contains('\0'))
+                            .map(|s| s.to_string())
+                            .collect();
+                        if paths.is_empty() {
+                            return Err(ClipboardError::UnsupportedType);
+                        }
+                        PreparedWrite::Files(paths)
+                    }
+                };
+
                 let sequence_before = unsafe { GetClipboardSequenceNumber() };
                 // Mark "pending internal write" first; RAII guard guarantees cleanup on error/panic.
                 skip_sequence.store(u32::MAX, Ordering::SeqCst);
@@ -466,47 +536,37 @@ pub mod windows {
                     disarmed: false,
                 };
 
-                match content {
-                    ClipboardContent::Text { plain, raw_formats } => {
-                        if let Some(ref formats) = raw_formats {
-                            if !formats.is_empty() {
-                                println!("[Paste] Restoring {} rich format(s)", formats.len());
-                                Self::set_multi_format_text(&plain, formats)?;
-                            } else {
-                                println!("[Paste] Plain text only (no rich formats)");
-                                use arboard::Clipboard;
-                                let mut clipboard = Clipboard::new()
-                                    .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
-                                clipboard
-                                    .set_text(plain)
-                                    .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
-                            }
-                        } else {
-                            println!("[Paste] Plain text only (no rich formats)");
-                            use arboard::Clipboard;
-                            let mut clipboard = Clipboard::new()
-                                .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
-                            clipboard
-                                .set_text(plain)
-                                .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
-                        }
+                match prepared {
+                    PreparedWrite::RichText { plain, formats } => {
+                        println!("[Paste] Restoring {} rich format(s)", formats.len());
+                        Self::set_multi_format_text(&plain, &formats)?;
                     }
-                    ClipboardContent::Image(data) => {
+                    PreparedWrite::PlainText(plain) => {
+                        println!("[Paste] Plain text only (no rich formats)");
                         use arboard::Clipboard;
                         let mut clipboard = Clipboard::new()
                             .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
-                        let img = image::load_from_memory(&data)
-                            .map_err(|e| ClipboardError::PlatformError(e.to_string()))?;
+                        clipboard
+                            .set_text(plain)
+                            .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
+                    }
+                    PreparedWrite::Image {
+                        width,
+                        height,
+                        rgba,
+                    } => {
+                        use arboard::Clipboard;
+                        let mut clipboard = Clipboard::new()
+                            .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
                         clipboard
                             .set_image(arboard::ImageData {
-                                width: img.width() as usize,
-                                height: img.height() as usize,
-                                bytes: img.to_rgba8().into_raw().into(),
+                                width,
+                                height,
+                                bytes: rgba.into(),
                             })
                             .map_err(|e| ClipboardError::AccessError(e.to_string()))?;
                     }
-                    ClipboardContent::File(paths_str) => {
-                        let paths: Vec<String> = paths_str.lines().map(|s| s.to_string()).collect();
+                    PreparedWrite::Files(paths) => {
                         Self::set_file_paths(&paths)?;
                     }
                 }
@@ -528,13 +588,48 @@ pub mod windows {
         }
 
         async fn clear(&self) -> Result<(), ClipboardError> {
-            unsafe {
-                let _clip_guard = ClipboardGuard::open(Some(self.hwnd.0))?;
-                EmptyClipboard().map_err(|e| {
-                    ClipboardError::AccessError(format!("Failed to empty clipboard: {}", e))
-                })?;
-            }
-            Ok(())
+            let _write_guard = self.write_mutex.lock().await;
+            let last_sequence = self.last_sequence.clone();
+            let skip_sequence = self.skip_sequence.clone();
+            let hwnd = self.hwnd;
+
+            tokio::task::spawn_blocking(move || -> Result<(), ClipboardError> {
+                struct SkipSequenceResetGuard {
+                    skip_sequence: Arc<AtomicU32>,
+                    disarmed: bool,
+                }
+                impl Drop for SkipSequenceResetGuard {
+                    fn drop(&mut self) {
+                        if !self.disarmed {
+                            self.skip_sequence.store(0, Ordering::SeqCst);
+                        }
+                    }
+                }
+
+                let sequence_before = unsafe { GetClipboardSequenceNumber() };
+                skip_sequence.store(u32::MAX, Ordering::SeqCst);
+                let mut reset_guard = SkipSequenceResetGuard {
+                    skip_sequence: skip_sequence.clone(),
+                    disarmed: false,
+                };
+
+                unsafe {
+                    let _clip_guard = ClipboardGuard::open_with_retry(Some(hwnd.0), 5)?;
+                    EmptyClipboard().map_err(|e| {
+                        ClipboardError::AccessError(format!("Failed to empty clipboard: {}", e))
+                    })?;
+                }
+
+                Self::mark_internal_sequence_for_skip_sync(
+                    &last_sequence,
+                    &skip_sequence,
+                    sequence_before,
+                );
+                reset_guard.disarmed = true;
+                Ok(())
+            })
+            .await
+            .map_err(|e| ClipboardError::PlatformError(format!("Clipboard clear task failed: {}", e)))?
         }
 
         fn is_sensitive_content(&self) -> bool {
@@ -1409,18 +1504,13 @@ pub mod windows {
                     return Err(ClipboardError::UnsupportedType);
                 }
 
-                // Convert HANDLE to HGLOBAL
-                let hglobal = HGLOBAL(hdrop.0);
-                let hdrop_ptr = GlobalLock(hglobal);
-                if hdrop_ptr.is_null() {
-                    return Err(ClipboardError::AccessError(
-                        "Failed to lock memory".to_string(),
-                    ));
-                }
+                // Pass the raw CF_HDROP HGLOBAL handle directly to DragQueryFileW (which performs
+                // its own GlobalLock/GlobalUnlock internally; passing a locked pointer confuses handles).
+                let hdrop_handle = windows::Win32::UI::Shell::HDROP(hdrop.0);
 
                 // Get file count
                 let file_count = windows::Win32::UI::Shell::DragQueryFileW(
-                    windows::Win32::UI::Shell::HDROP(hdrop_ptr),
+                    hdrop_handle,
                     0xFFFFFFFF,
                     None,
                 );
@@ -1428,7 +1518,7 @@ pub mod windows {
                 let mut files = Vec::new();
                 for i in 0..file_count {
                     let needed = windows::Win32::UI::Shell::DragQueryFileW(
-                        windows::Win32::UI::Shell::HDROP(hdrop_ptr),
+                        hdrop_handle,
                         i,
                         None,
                     );
@@ -1437,7 +1527,7 @@ pub mod windows {
                     }
                     let mut buffer = vec![0u16; needed as usize + 1];
                     let len = windows::Win32::UI::Shell::DragQueryFileW(
-                        windows::Win32::UI::Shell::HDROP(hdrop_ptr),
+                        hdrop_handle,
                         i,
                         Some(&mut buffer),
                     );
@@ -1449,8 +1539,6 @@ pub mod windows {
                         files.push(path);
                     }
                 }
-
-                let _ = GlobalUnlock(hglobal);
 
                 Ok(files)
             }
@@ -1631,13 +1719,12 @@ pub mod windows {
                 }
             }
 
-            // priority 2: extract app name from window title (after last " - ")
+            // priority 2: extract app name from window title (after last " - ") WITHOUT caching,
+            // so a transient title like "Doc - 微信" on a generic exe never poisons APP_NAME_CACHE.
             if let Some(pos) = window_title.rfind(" - ") {
                 let candidate = window_title[pos + 3..].trim();
                 if !candidate.is_empty() && candidate.len() < 50 {
-                    let name = candidate.to_string();
-                    cache_insert(exe_path.to_string(), name.clone());
-                    return name;
+                    return candidate.to_string();
                 }
             }
 

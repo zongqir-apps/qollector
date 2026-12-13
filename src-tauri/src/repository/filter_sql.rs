@@ -60,7 +60,9 @@ fn normalized_non_empty(list: Option<&Vec<String>>) -> Vec<String> {
     values
         .iter()
         .filter_map(|raw| {
-            let normalized = raw.trim().to_lowercase();
+            // SQLite built-in LOWER() only folds ASCII A-Z; match its semantics so non-ASCII
+            // uppercase tags/sources (e.g. "Été", "Über", "Москва") stay searchable.
+            let normalized = raw.trim().to_ascii_lowercase();
             if normalized.is_empty() {
                 None
             } else {
@@ -175,10 +177,19 @@ pub fn push_common_search_filters(
                 if idx > 0 {
                     qb.push(" OR ");
                 }
-                qb.push("LOWER(REPLACE(COALESCE(json_extract(");
+                qb.push("(json_valid(");
                 qb.push(cols.metadata_col);
-                qb.push(", '$.source_app'), ''), '.exe', '')) = ");
+                qb.push(") = 1 AND CASE WHEN LOWER(COALESCE(json_extract(");
+                qb.push(cols.metadata_col);
+                qb.push(", '$.source_app'), '')) LIKE '%.exe' THEN SUBSTR(LOWER(COALESCE(json_extract(");
+                qb.push(cols.metadata_col);
+                qb.push(", '$.source_app'), '')), 1, LENGTH(COALESCE(json_extract(");
+                qb.push(cols.metadata_col);
+                qb.push(", '$.source_app'), '')) - 4) ELSE LOWER(COALESCE(json_extract(");
+                qb.push(cols.metadata_col);
+                qb.push(", '$.source_app'), '')) END = ");
                 qb.push_bind(source);
+                qb.push(")");
             }
             qb.push(")");
             pushed_group = true;
@@ -193,10 +204,18 @@ pub fn push_common_search_filters(
                 if idx > 0 {
                     qb.push(" OR ");
                 }
-                qb.push("LOWER(");
-                qb.push(cols.type_col);
-                qb.push(") = ");
-                qb.push_bind(item_type);
+                if item_type == "code" {
+                    qb.push("(");
+                    qb.push(cols.code_language_col);
+                    qb.push(" IS NOT NULL AND TRIM(");
+                    qb.push(cols.code_language_col);
+                    qb.push(") != '')");
+                } else {
+                    qb.push("LOWER(");
+                    qb.push(cols.type_col);
+                    qb.push(") = ");
+                    qb.push_bind(item_type);
+                }
             }
             qb.push(")");
         }

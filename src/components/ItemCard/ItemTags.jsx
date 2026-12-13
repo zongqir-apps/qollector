@@ -148,7 +148,7 @@ function ItemTags({
             return;
           }
 
-          if (e.isComposing || e.nativeEvent?.isComposing) return;
+          if (e.nativeEvent?.isComposing) return;
           if (e.key === 'Enter' && activeSuggestion) {
             e.preventDefault();
             onAddTagToItem(item, activeSuggestion);

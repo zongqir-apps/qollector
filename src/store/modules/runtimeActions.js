@@ -1,4 +1,5 @@
 import { buildItemDerivations } from './itemsIndex';
+import { clearCodeDetectionCache } from '../../services/codeDetectionService';
 import {
   ACTIVE_WORKBENCH_ID_STORAGE_KEY,
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
@@ -18,6 +19,7 @@ const EXTRA_USER_STORAGE_KEYS = [
 export const createRuntimeActions = (set, clearHistorySnapshot) => ({
   resetRuntimeStateAfterDataReset: () => {
     clearHistorySnapshot();
+    clearCodeDetectionCache();
     try {
       [
         QUICK_NOTE_DRAFT_STORAGE_KEY,
@@ -38,19 +40,33 @@ export const createRuntimeActions = (set, clearHistorySnapshot) => ({
       ...buildItemDerivations([]),
       historyRecentSearches: [],
       collectionRecentSearches: [],
+      savedFilterViews: [],
+      activeFilterViewId: null,
+      searchQuery: '',
+      debouncedSearchQuery: '',
+      collectionSearchQuery: '',
+      selectedType: 'all',
+      selectedTags: [],
+      showFavoritesOnly: false,
+      selectedDateRange: null,
+      focusedIndex: -1,
       loading: false,
-      hasMore: true,
+      hasMore: false,
       loadingMore: false,
       historyLoadStopReason: null,
       itemsRevision: state.itemsRevision + 1,
-      processedItemIds: new Set(),
+      deletedItemIds: [],
       panelMode: 'idle',
       previewItem: null,
       previewReturnMode: 'preview',
       compareCandidateIds: [],
       compareItemIds: [],
-      hoverPreviewItem: null,
-      hoverPreviewPosition: null,
+      compareSourceItems: [],
+      timelineItems: [],
+      timelineSummary: null,
+      timelineSummaryCache: {},
+      timelineLoading: false,
+      timelineSummaryLoading: false,
       selectedItemIds: [],
       copiedItemId: null,
       copyFeedbackSource: null,
@@ -63,7 +79,16 @@ export const createRuntimeActions = (set, clearHistorySnapshot) => ({
       newTagInput: '',
       showEditModal: false,
       editingItem: null,
+      shareModalItem: null,
+      shareResult: null,
+      sharePendingData: null,
+      shareConfig: null,
+      emailRelayConfig: null,
+      emailRelayEnabled: false,
+      aiEnabled: false,
+      ocrEnabled: false,
       hasPassword: false,
+      isLocked: false,
     }));
   },
 });

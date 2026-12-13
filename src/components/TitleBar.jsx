@@ -14,21 +14,18 @@ import {
   Minimize2,
 } from 'lucide-react';
 import useAppStore from '../store/useAppStore';
-
-const GLASS_STORAGE_KEY = 'qollect-glass-opacity';
-const GLASS_OPACITY_EVENT = 'qollect:glass-opacity-changed';
-const GLASS_DEFAULT = 1.0;
-const GLASS_MIN = 0.05;
-const GLASS_MAX = 1.0;
-const GLASS_STEP = 0.03;
-
-function applyGlassOpacity(value) {
-  document.documentElement.style.setProperty('--glass-opacity', value);
-}
-
-function clampGlassOpacity(value) {
-  return Math.round(Math.min(Math.max(value, GLASS_MIN), GLASS_MAX) * 100) / 100;
-}
+import { isEditableElement } from '../utils/domHelpers';
+import {
+  GLASS_MAX,
+  GLASS_MIN,
+  GLASS_OPACITY_EVENT,
+  GLASS_STEP,
+  applyGlassOpacity,
+  broadcastGlassOpacity,
+  clampGlassOpacity,
+  persistGlassOpacity,
+  readStoredGlassOpacity,
+} from '../utils/glassOpacity';
 
 function TitleBar({
   isAlwaysOnTop,
@@ -36,29 +33,26 @@ function TitleBar({
   onOpenQuickInput,
   isQuickInputOpen = false,
   isMiniMode,
-  currentViewMode,
   onSelectViewMode,
 }) {
   const { t } = useTranslation();
   const panelMode = useAppStore(s => s.panelMode);
   const hasPassword = useAppStore(s => s.hasPassword);
   const toggleOrderLocked = useAppStore(s => s.toggleOrderLocked);
+  const lockAppState = useAppStore(s => s.lockAppState);
 
   const handleLockApp = useCallback(async () => {
     try {
       const locked = await invoke('lock_app');
       if (locked) {
-        useAppStore.setState({ isLocked: true, hasPassword: true, lockStatusLoaded: true });
+        lockAppState();
       }
     } catch (error) {
       console.error('Failed to lock app:', error);
     }
-  }, []);
+  }, [lockAppState]);
 
-  const [glassOpacity, setGlassOpacity] = useState(() => {
-    const raw = Number.parseFloat(localStorage.getItem(GLASS_STORAGE_KEY) || '');
-    return Number.isFinite(raw) ? clampGlassOpacity(raw) : GLASS_DEFAULT;
-  });
+  const [glassOpacity, setGlassOpacity] = useState(() => readStoredGlassOpacity());
   const [showIndicator, setShowIndicator] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const hideTimerRef = useRef(null);
@@ -67,7 +61,7 @@ function TitleBar({
 
   useEffect(() => {
     applyGlassOpacity(glassOpacity);
-    localStorage.setItem(GLASS_STORAGE_KEY, String(glassOpacity));
+    persistGlassOpacity(glassOpacity);
   }, [glassOpacity]);
 
   useEffect(() => {
@@ -120,14 +114,6 @@ function TitleBar({
   }, [isMiniMode]);
 
   useEffect(() => {
-    const isEditableElement = (target) => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tagName = target.tagName;
-      if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return true;
-      if (target.isContentEditable) return true;
-      return Boolean(target.closest('[contenteditable="true"]'));
-    };
-
     const handleShortcut = (event) => {
       if (isEditableElement(event.target)) return;
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'l') {
@@ -188,7 +174,7 @@ function TitleBar({
     setGlassOpacity(prev => {
       const delta = e.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
       const next = clampGlassOpacity(prev + delta);
-      window.dispatchEvent(new CustomEvent(GLASS_OPACITY_EVENT, { detail: next }));
+      broadcastGlassOpacity(next);
       return next;
     });
     setShowIndicator(true);

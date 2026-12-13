@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getTags } from '../../utils/tagHelpers';
+import { fetchItemByIdSafe } from './itemHydration';
 import { buildItemDerivations } from './itemsIndex';
 
 const syncItemTagsInState = (set, itemId, serializedTags, updatedAt) => {
@@ -41,7 +42,11 @@ export const createTagActions = (set, get) => ({
     try {
       const normalizedTag = typeof tagToAdd === 'string' ? tagToAdd.trim() : '';
       if (!normalizedTag) return;
-      const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const latestInStore = get().itemsById?.get(item.id)
+        || get().items?.find((i) => i.id === item.id)
+        || item;
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const latestItem = freshItem?.id === item.id ? freshItem : latestInStore;
       const existingTags = getTags(latestItem.tags);
       if (existingTags.includes(normalizedTag)) {
         get().cancelAddTag();
@@ -56,6 +61,7 @@ export const createTagActions = (set, get) => ({
       const updatedItem = {
         ...latestItem,
         tags: serializedTags,
+        content_updated: false,
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
@@ -69,7 +75,11 @@ export const createTagActions = (set, get) => ({
 
   removeTagFromItem: async (item, tagToRemove) => {
     try {
-      const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const latestInStore = get().itemsById?.get(item.id)
+        || get().items?.find((i) => i.id === item.id)
+        || item;
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const latestItem = freshItem?.id === item.id ? freshItem : latestInStore;
       const existingTags = getTags(latestItem.tags);
       const newTags = existingTags.filter(t => t !== tagToRemove);
       const serializedTags = JSON.stringify(newTags);
@@ -77,6 +87,7 @@ export const createTagActions = (set, get) => ({
       const updatedItem = {
         ...latestItem,
         tags: serializedTags,
+        content_updated: false,
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
@@ -89,12 +100,17 @@ export const createTagActions = (set, get) => ({
 
   updateItemTags: async (item, newTags) => {
     try {
-      const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const latestInStore = get().itemsById?.get(item.id)
+        || get().items?.find((i) => i.id === item.id)
+        || item;
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const latestItem = freshItem?.id === item.id ? freshItem : latestInStore;
       const serializedTags = JSON.stringify(newTags);
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...latestItem,
         tags: serializedTags,
+        content_updated: false,
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });

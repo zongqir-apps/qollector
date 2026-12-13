@@ -29,7 +29,7 @@ fn rewrite_db_header_with_retry(
                     if &h == expected_from {
                         f.seek(SeekFrom::Start(0))?;
                         f.write_all(target_to)?;
-                        f.flush()?;
+                        f.sync_data()?;
                     }
                     Ok(())
                 }
@@ -63,6 +63,18 @@ pub fn deobfuscate_db(db_path: &Path) -> Result<(), String> {
 
 /// 退出时：带重试覆盖为自定义 magic（必须先 checkpoint & close SqlitePool 后再调用）
 pub fn obfuscate_db(db_path: &Path) -> Result<(), String> {
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_os);
+    if let Ok(meta) = std::fs::metadata(&wal_path) {
+        if meta.len() > 0 {
+            return Err(format!(
+                "[DB:obfuscate] refusing to obfuscate {:?} while non-empty WAL exists ({} bytes)",
+                db_path,
+                meta.len()
+            ));
+        }
+    }
     rewrite_db_header_with_retry(db_path, SQLITE_MAGIC, QOLLECT_MAGIC, "obfuscate")
 }
 

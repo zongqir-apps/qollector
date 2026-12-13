@@ -315,6 +315,18 @@
   color: var(--state-warning-fg);
 }
 
+.collection-virtuoso-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.collection-virtuoso {
+  flex: 1;
+  min-height: 0;
+}
+
 .collection-grid {
   flex: 1;
   min-height: 0;
@@ -325,6 +337,10 @@
   padding-right: 2px;
   padding-top: 2px;
   align-content: start;
+}
+
+.collection-virtuoso-host .collection-grid {
+  display: block;
 }
 
 .collection-board > .workbench-inline-editor {

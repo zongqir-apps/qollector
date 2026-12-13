@@ -51,6 +51,7 @@ export async function loadHighlightJS() {
 }
 
 const RELEVANCE_THRESHOLD = 12;
+const MAX_AUTO_DETECT_CHARS = 4096;
 
 // Languages that highlightAuto frequently assigns to non-code text.
 const UNRELIABLE_LANGUAGES = new Set(['xml', 'markdown', 'css']);
@@ -80,10 +81,12 @@ function looksLikeCode(text) {
 
 export async function detectLanguage(code) {
   try {
-    if (!looksLikeCode(code)) return null;
+    if (typeof code !== 'string') return null;
+    const sample = code.length > MAX_AUTO_DETECT_CHARS ? code.slice(0, MAX_AUTO_DETECT_CHARS) : code;
+    if (!looksLikeCode(sample)) return null;
 
     const hljs = await loadHighlightJS();
-    const result = hljs.highlightAuto(code);
+    const result = hljs.highlightAuto(sample);
 
     if (!result.language || result.relevance < RELEVANCE_THRESHOLD) return null;
 

@@ -3,12 +3,7 @@ import { persistHistoryStreamEnabled } from './historyStreamVisibility.js';
 
 export const createPanelVisibilityActions = (set, get) => ({
   setWorkbenchPanelEnabled: (v) => {
-    const nextPanelEnabled = Boolean(v);
-    const updates = { workbenchPanelEnabled: nextPanelEnabled };
-    if (!nextPanelEnabled) {
-      Object.assign(updates, { hoverPreviewItem: null, hoverPreviewPosition: null });
-    }
-    set(updates);
+    set({ workbenchPanelEnabled: Boolean(v) });
   },
 
   toggleWorkbenchPanel: async () => {
@@ -45,13 +40,5 @@ export const createPanelVisibilityActions = (set, get) => ({
     if (state.isMiniMode) return;
     const visibleNow = state.historyStreamEnabled || !state.workbenchPanelEnabled;
     get().setHistoryStreamEnabled(!visibleNow);
-  },
-
-  setHoverPreview: (item, position) => {
-    set({ hoverPreviewItem: item, hoverPreviewPosition: position });
-  },
-
-  clearHoverPreview: () => {
-    set({ hoverPreviewItem: null, hoverPreviewPosition: null });
   },
 });

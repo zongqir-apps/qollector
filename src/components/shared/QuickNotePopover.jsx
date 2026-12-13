@@ -182,7 +182,7 @@ function QuickNotePopover({
       <div
         ref={popoverRef}
         className={`quick-note-popover-positioner placement-${placement}`}
-        style={positionStyle}
+        style={/** @type {import('react').CSSProperties} */ (positionStyle)}
       >
         <div
           className="quick-note-popover-card"

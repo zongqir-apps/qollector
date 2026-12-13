@@ -1,4 +1,5 @@
 import { useCallback, useEffect } from 'react';
+import { hasActiveModalOverlay, isEditableElement } from '../../../utils/domHelpers';
 
 export default function useHistoryKeyboardNavigation({
   filteredItems,
@@ -117,39 +118,21 @@ export default function useHistoryKeyboardNavigation({
 
   const focusSearchInput = useCallback(() => {
     const input = document.getElementById(searchInputId);
-    if (!input) return;
+    if (!(input instanceof HTMLInputElement)) return;
     input.focus();
     const length = input.value?.length ?? 0;
     input.setSelectionRange?.(length, length);
   }, [searchInputId]);
 
   useEffect(() => {
-    const ACTIVE_MODAL_SELECTOR = [
-      '.settings-overlay',
-      '.edit-modal-overlay',
-      '.edit-modal-mini-fullscreen',
-      '.quick-add-floating',
-      '.quick-note-overlay',
-      '.share-modal-overlay',
-      '.shortcut-help-overlay',
-      '.quick-note-popover-portal',
-      '.quick-tag-popover-portal',
-      '.tour-overlay',
-      '.release-notes-overlay',
-      '.lock-screen',
-      '[role="dialog"]',
-    ].join(', ');
-
     const handleKeyDown = (e) => {
       if (e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing) return;
-      if (typeof document !== 'undefined' && document.querySelector(ACTIVE_MODAL_SELECTOR)) return;
+      if (hasActiveModalOverlay()) return;
 
       const target = e.target instanceof Element ? e.target : null;
-      const tag = target?.tagName;
+      if (isEditableElement(e.target)) return;
 
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
-
-      const PANEL_SELECTOR = '.polymorphic-panel, .workbench-panel';
+      const PANEL_SELECTOR = '.polymorphic-panel';
       if (target?.closest(PANEL_SELECTOR) || document.activeElement?.closest?.(PANEL_SELECTOR)) return;
 
       const isDownKey = e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'));

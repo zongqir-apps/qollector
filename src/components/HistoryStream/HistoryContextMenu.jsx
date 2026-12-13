@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveMatchingTransforms } from '../../utils/transforms/index.js';
+import { detectClientPlatform } from '../../store/modules/platformSupport';
 
 const MENU_WIDTH = 220;
 const VIEWPORT_PADDING = 8;
@@ -47,14 +48,7 @@ function estimateMenuHeight(entries) {
 }
 
 function getModifierKeyLabel() {
-  if (typeof navigator === 'undefined') return 'Ctrl';
-  const platform = (
-    navigator.userAgentData?.platform
-    || navigator.platform
-    || navigator.userAgent
-    || ''
-  ).toLowerCase();
-  return platform.includes('mac') ? '⌘' : 'Ctrl';
+  return detectClientPlatform() === 'macos' ? '⌘' : 'Ctrl';
 }
 
 function HistoryContextMenu({

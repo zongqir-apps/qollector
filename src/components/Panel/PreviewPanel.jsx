@@ -2,17 +2,15 @@ import { useState, useCallback, useMemo, useEffect, useRef, lazy, Suspense } fro
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  ArrowLeft, Inbox, Star, Sparkles, Search, StickyNote,
-  ExternalLink, Check, FileText, Copy, Download, Trash2, FolderOpen, Braces, Share2, Edit2, Clock3, Palette, Bot, MoreHorizontal, Maximize2, Languages, Mail, RefreshCw, ScanText, X
+  ArrowLeft, Inbox, Star, Sparkles, StickyNote,
+  ExternalLink, Check, FileText, Copy, Download, Trash2, FolderOpen, Share2, Edit2, Palette, Bot, MoreHorizontal, Maximize2, Languages, Mail, RefreshCw, ScanText, X
 } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
-import { buildItemDerivations } from '../../store/modules/itemsIndex';
 import { hydrateItemIfNeeded } from '../../store/modules/itemHydration';
 import {
   isContentOverRenderThreshold,
   getRenderTruncatedContent,
   getFileList,
-  getFileName,
   formatDate,
   extractOpenableUrls,
   extractOpenableFilePaths,
@@ -21,6 +19,7 @@ import {
   isDateTimeCandidate,
   parsePureColorText,
 } from '../../utils/formatters';
+import { hasActiveModalOverlay, isEditableElement } from '../../utils/domHelpers';
 import { getImageOriginal } from '../../utils/imageHelpers';
 import { getTags, getSourceApp } from '../../utils/tagHelpers';
 import { getUserTags as getUserTagsSvc } from '../../services/clipboardService';
@@ -140,7 +139,6 @@ function PreviewPanelContent({ item }) {
   const panelRef = useRef(null);
   const contentSelectableRef = useRef(null);
 
-  const switchToWorkbench = useAppStore(s => s.switchToWorkbench);
   const backFromPreview = useAppStore(s => s.backFromPreview);
   const toggleFavorite = useAppStore(s => s.toggleFavorite);
   const generateAITags = useAppStore(s => s.generateAITags);
@@ -151,13 +149,15 @@ function PreviewPanelContent({ item }) {
   const handleSaveImageAs = useAppStore(s => s.handleSaveImageAs);
   const handleCopy = useAppStore(s => s.handleCopy);
   const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
+  const updateItemContent = useAppStore(s => s.updateItemContent);
+  const patchPreviewItem = useAppStore(s => s.patchPreviewItem);
+  const patchItemInStore = useAppStore(s => s.patchItemInStore);
   const deleteItem = useAppStore(s => s.deleteItem);
   const copiedItemId = useAppStore(s => s.copiedItemId);
   const copyFeedbackSource = useAppStore(s => s.copyFeedbackSource);
   const generatingAI = useAppStore(s => s.generatingAI);
   const aiEnabled = useAppStore(s => s.aiEnabled);
   const ocrProcessing = useAppStore(s => s.ocrProcessing);
-  const ocrEnabled = useAppStore(s => s.ocrEnabled);
   const itemsRevision = useAppStore(s => s.itemsRevision);
   const openShareModal = useAppStore(s => s.openShareModal);
   const historyTagShortcutEnabled = useAppStore(s => s.historyTagShortcutEnabled);
@@ -184,7 +184,6 @@ function PreviewPanelContent({ item }) {
   const cancelAddTag = useAppStore(s => s.cancelAddTag);
   const addTagToItem = useAppStore(s => s.addTagToItem);
   const handleTagClick = useAppStore(s => s.handleTagClick);
-  const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
 
   const isCopied = copiedItemId === item.id && copyFeedbackSource === 'preview';
   const tags = getTags(item.tags);
@@ -274,51 +273,44 @@ function PreviewPanelContent({ item }) {
     return true;
   }, []);
 
-  // Check if toolbar needs compact mode (when buttons would wrap to multiple lines)
+  // Non-destructive toolbar overflow detection (no DOM cloning / layout thrashing)
+  const expandedToolbarWidthRef = useRef(0);
   useEffect(() => {
     const toolbarEl = toolbarRef.current;
     if (!toolbarEl) return undefined;
 
-    let timeoutId = null;
-
+    let rafId = 0;
     const checkToolbarWidth = () => {
-      if (timeoutId) clearTimeout(timeoutId);
-
-      timeoutId = setTimeout(() => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
         const toolbar = toolbarRef.current;
-        const parentEl = toolbar?.parentElement;
-        if (!toolbar || !parentEl) return;
+        if (!toolbar) return;
 
-        // Create a temporary clone to measure full width
-        const clone = toolbar.cloneNode(true);
-        clone.style.position = 'absolute';
-        clone.style.visibility = 'hidden';
-        clone.style.width = 'auto';
-        clone.style.display = 'flex';
-        clone.style.flexWrap = 'nowrap';
-        clone.classList.remove('compact');
-
-        parentEl.appendChild(clone);
-
-        // Measure the natural width needed
-        const naturalWidth = clone.scrollWidth;
         const availableWidth = toolbar.clientWidth;
-
-        // Clean up
-        parentEl.removeChild(clone);
-
-        // Add buffer for safety
-        const needsCompact = naturalWidth > (availableWidth - 10);
-
-        setIsToolbarCompact(needsCompact);
-      }, 150);
+        if (!toolbar.classList.contains('compact')) {
+          const children = Array.from(toolbar.children);
+          const contentWidth = children.reduce((sum, el) => (
+            sum + (el instanceof HTMLElement ? el.offsetWidth : 0)
+          ), 0) + Math.max(0, children.length - 1) * 6 + 24;
+          expandedToolbarWidthRef.current = Math.max(toolbar.scrollWidth, contentWidth);
+          const needsCompact = expandedToolbarWidthRef.current > (availableWidth - 10);
+          setIsToolbarCompact(needsCompact);
+        } else {
+          const requiredWidth = expandedToolbarWidthRef.current || 460;
+          if (availableWidth > requiredWidth + 24) {
+            setIsToolbarCompact(false);
+          }
+        }
+      });
     };
 
+    expandedToolbarWidthRef.current = 0;
     checkToolbarWidth();
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', checkToolbarWidth);
       return () => {
-        if (timeoutId) clearTimeout(timeoutId);
+        if (rafId) cancelAnimationFrame(rafId);
         window.removeEventListener('resize', checkToolbarWidth);
       };
     }
@@ -327,20 +319,12 @@ function PreviewPanelContent({ item }) {
     resizeObserver.observe(toolbarEl);
 
     return () => {
-      if (timeoutId) clearTimeout(timeoutId);
+      if (rafId) cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
     };
   }, [item.id, isEditingContent]);
 
   useEffect(() => {
-    const isEditableElement = (target) => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tagName = target.tagName;
-      if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return true;
-      if (target.isContentEditable) return true;
-      return Boolean(target.closest('[contenteditable="true"]'));
-    };
-
     const handleGlobalSelectAll = (e) => {
       if (isEditingContent) return;
       if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'a') return;
@@ -446,11 +430,7 @@ function PreviewPanelContent({ item }) {
         const hydrated = await hydrateItemIfNeeded(targetItem);
         if (hydrated?.id === targetItem.id) {
           targetItem = hydrated;
-          useAppStore.setState((state) => ({
-            previewItem: state.previewItem?.id === hydrated.id
-              ? { ...state.previewItem, ...hydrated }
-              : state.previewItem,
-          }));
+          patchPreviewItem(hydrated);
         }
       } catch (error) {
         console.error('加载完整内容失败:', error);
@@ -475,7 +455,7 @@ function PreviewPanelContent({ item }) {
     }
   };
 
-  // 鍐呭鍖哄弻鍑昏涓?
+  // 内容区双击行为
   const handleContentDoubleClick = async () => {
     if (item.type_ === 'file') {
       // file open
@@ -573,44 +553,7 @@ function PreviewPanelContent({ item }) {
       return;
     }
     try {
-      const updatedAt = Math.floor(Date.now() / 1000);
-      const updatedItem = {
-        ...item,
-        content: editContent,
-        content_updated: true,
-        content_truncated: false,
-        updated_at: updatedAt,
-      };
-      await invoke('update_item', { item: updatedItem });
-      useAppStore.setState((state) => {
-        const patchItem = (candidate) => (
-          candidate.id === updatedItem.id
-            ? {
-              ...candidate,
-              content: updatedItem.content,
-              content_updated: updatedItem.content_updated,
-              content_truncated: false,
-              updated_at: updatedAt,
-            }
-            : candidate
-        );
-        const nextItems = state.items.map(patchItem);
-        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-          ? state.compareSourceItems.map(patchItem)
-          : state.compareSourceItems;
-        return {
-          items: nextItems,
-          compareSourceItems: nextCompareSourceItems,
-          ...buildItemDerivations(nextItems),
-          previewItem: state.previewItem?.id === updatedItem.id
-            ? {
-              ...state.previewItem,
-              ...updatedItem,
-            }
-            : state.previewItem,
-          itemsRevision: state.itemsRevision + 1,
-        };
-      });
+      await updateItemContent(item.id, editContent);
       await useAppStore.getState().loadItems();
       setIsEditingContent(false);
     } catch (error) {
@@ -685,14 +628,6 @@ function PreviewPanelContent({ item }) {
   };
 
   useEffect(() => {
-    const isEditableElement = (target) => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tagName = target.tagName;
-      if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return true;
-      if (target.isContentEditable) return true;
-      return Boolean(target.closest('[contenteditable="true"]'));
-    };
-
     const handleQuickTagShortcut = (e) => {
       if (!historyTagShortcutEnabled || isEditingContent) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 't') return;
@@ -745,24 +680,9 @@ function PreviewPanelContent({ item }) {
   ]);
 
   useEffect(() => {
-    const ACTIVE_OVERLAY_SELECTOR = [
-      '.settings-overlay',
-      '.edit-modal-overlay',
-      '.edit-modal-mini-fullscreen',
-      '.share-modal-overlay',
-      '.shortcut-help-overlay',
-      '.quick-note-popover-portal',
-      '.quick-tag-popover-portal',
-      '.quick-note-overlay',
-      '.tour-overlay',
-      '.release-notes-overlay',
-      '.lock-screen',
-      '[role="dialog"]',
-    ].join(', ');
-
     const handleGlobalEscape = (e) => {
       if (e.defaultPrevented || e.key !== 'Escape') return;
-      if (typeof document !== 'undefined' && document.querySelector(ACTIVE_OVERLAY_SELECTOR)) return;
+      if (hasActiveModalOverlay()) return;
       if (lightboxSrc) return;
       if (isEditingContent) return;
       if (editingNoteId) return;
@@ -849,7 +769,7 @@ function PreviewPanelContent({ item }) {
           onChange={(e) => setEditContent(e.target.value)}
           wrap="soft"
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && e.ctrlKey) {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               e.stopPropagation();
               handleSaveContent();
             }
@@ -892,12 +812,12 @@ function PreviewPanelContent({ item }) {
     const renderTranslationCard = () => {
       if (!translation?.text) return null;
       return (
-        <div className="preview-translation-card" style={{ marginTop: '12px', padding: '12px 14px', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, color: 'var(--primary-color)' }}>
+        <div className="preview-translation-card">
+          <div className="preview-translation-header">
+            <div className="preview-translation-title">
               <Languages size={14} />
               <span>{t('item.translatedText')}</span>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>({translation.source_lang} ➔ {translation.target_lang})</span>
+              <span className="preview-translation-langs">({translation.source_lang} ➔ {translation.target_lang})</span>
             </div>
             <button
               type="button"
@@ -906,12 +826,11 @@ function PreviewPanelContent({ item }) {
                 void handleCopyPlainText(translation.text, 'preview');
                 showPreviewToast(t('item.translationCopied'), 1500);
               }}
-              style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-primary)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
             >
               <Copy size={11} /> {t('item.copyTranslation')}
             </button>
           </div>
-          <div style={{ fontSize: '13px', lineHeight: '1.6', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-primary)' }}>
+          <div className="preview-translation-body">
             {translation.text}
           </div>
         </div>
@@ -1238,19 +1157,7 @@ function PreviewPanelContent({ item }) {
             sourceType={item.type_}
             onClose={() => setShowAIAssistant(false)}
             onItemUpdated={(updatedItem) => {
-              useAppStore.setState((state) => {
-                const nextItems = state.items.map((candidate) => (
-                  candidate.id === updatedItem.id ? { ...candidate, ...updatedItem } : candidate
-                ));
-                return {
-                  items: nextItems,
-                  ...buildItemDerivations(nextItems),
-                  previewItem: state.previewItem?.id === updatedItem.id
-                    ? { ...state.previewItem, ...updatedItem }
-                    : state.previewItem,
-                  itemsRevision: state.itemsRevision + 1,
-                };
-              });
+              patchItemInStore(updatedItem);
             }}
             onFeedback={showPreviewToast}
           />
@@ -1317,7 +1224,7 @@ function PreviewPanelContent({ item }) {
         </div>
       </div>
 
-      {/* 鏍囩鍖?*/}
+      {/* 标签区 */}
         <div className="preview-tags-section">
           <ItemTags
             item={item}

@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useTranslation } from 'react-i18next';
-import useAppStore from './store/useAppStore';
 import { INTERNAL_DRAG_MIME } from './constants/dragDrop';
 import './DragDrop.css';
 
@@ -178,7 +177,6 @@ function DragDrop({ onItemAdded }) {
               dedupeByHash: true,
               autoFavorite: true,
             });
-            onItemAddedRef.current?.();
             insertedCount += 1;
           } catch (error) {
             console.error('failed to add dropped image file:', error);
@@ -193,11 +191,14 @@ function DragDrop({ onItemAdded }) {
             autoFavorite: true,
             dedupeByHash: true,
           });
-          onItemAddedRef.current?.();
           insertedCount += 1;
         } catch (error) {
           console.error('failed to add dropped file path:', error);
         }
+      }
+
+      if (insertedCount > 0) {
+        onItemAddedRef.current?.();
       }
 
       return insertedCount;

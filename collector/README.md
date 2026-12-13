@@ -22,8 +22,11 @@
 ```bash
 cp .env.example .env
 # 编辑 .env，至少替换 QOLLECT_TOKEN
+mkdir -p data && chown 1000:1000 data
 docker compose up -d
 ```
+
+容器默认以非 root 用户 `1000:1000` 运行（可通过 `.env` 中 `QOLLECT_UID`/`QOLLECT_GID` 对齐宿主机 `./data` 属主）。
 
 默认 Compose 只启动 Collector，并绑定到 `127.0.0.1:18080`，适合复用服务器已有的 Caddy/Nginx。现有反向代理转发到 `http://127.0.0.1:18080` 即可。
 

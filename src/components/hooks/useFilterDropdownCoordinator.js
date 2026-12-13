@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from 'react';
 
 function useFilterDropdownCoordinator(dropdowns) {
-  const normalizedDropdowns = dropdowns || {};
+  const normalizedDropdowns = useMemo(() => dropdowns || {}, [dropdowns]);
 
   const closeOthers = useCallback((activeKey) => {
     Object.entries(normalizedDropdowns).forEach(([key, dropdown]) => {
@@ -40,7 +40,7 @@ function useFilterDropdownCoordinator(dropdowns) {
   }, [normalizedDropdowns]);
 
   const hasOpenDropdown = useMemo(
-    () => Object.values(normalizedDropdowns).some(dropdown => Boolean(dropdown?.isOpen)),
+    () => Object.values(normalizedDropdowns).some((dropdown) => Boolean(dropdown?.isOpen)),
     [normalizedDropdowns],
   );
 

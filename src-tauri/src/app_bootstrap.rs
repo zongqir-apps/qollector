@@ -459,23 +459,29 @@ pub fn run() {
                     crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("ocr_config: {}", e));
                     None
                 });
-                let mcp_config_opt = mcp_config_res.unwrap_or_else(|e| {
-                    eprintln!("[Startup] load_mcp_config failed, using default: {}", e);
-                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("mcp_config: {}", e));
-                    None
-                });
-                let general_config_opt = general_config_res.unwrap_or_else(|e| {
-                    eprintln!("[Startup] load_general_config failed, using default: {}", e);
-                    crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("general_config: {}", e));
-                    None
-                });
+                let (mcp_config_opt, mcp_config_load_failed) = match mcp_config_res {
+                    Ok(opt) => (opt, false),
+                    Err(e) => {
+                        eprintln!("[Startup] load_mcp_config failed, using default without overwriting DB: {}", e);
+                        crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("mcp_config: {}", e));
+                        (None, true)
+                    }
+                };
+                let (general_config_opt, general_config_load_failed) = match general_config_res {
+                    Ok(opt) => (opt, false),
+                    Err(e) => {
+                        eprintln!("[Startup] load_general_config failed, failing closed without overwriting DB: {}", e);
+                        crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("general_config: {}", e));
+                        (None, true)
+                    }
+                };
                 let email_config_opt = email_config_res.unwrap_or_else(|e| {
                     eprintln!("[Startup] load_email_relay_config failed, using default: {}", e);
                     crash_log::record_lifecycle_event("STARTUP_CONFIG_WARN", &format!("email_config: {}", e));
                     None
                 });
                 init_meter.mark("load_startup_configs");
-                let is_first_run_general_config = general_config_opt.is_none();
+                let is_first_run_general_config = !general_config_load_failed && general_config_opt.is_none();
                 let general_config = general_config_opt.unwrap_or_default();
                 if is_first_run_general_config {
                     if let Err(error) = config_repo.save_general_config(&general_config).await {
@@ -509,17 +515,20 @@ pub fn run() {
                     config_repo: config_repo.clone(),
                 };
 
+                // Fail closed if general_config failed to load so a transient DB/decode error
+                // can never bypass an existing lock password.
                 let app_lock_state = Arc::new(core::app_lock::AppLockState::new(
-                    general_config.lock_password_hash.is_some(),
+                    general_config_load_failed || general_config.lock_password_hash.is_some(),
                 ));
                 platform::clipboard_trait::set_ignore_sensitive_clipboard(
                     general_config.ignore_sensitive_clipboard_enabled,
                 );
 
                 // MCP config.
+                let is_first_run_mcp_config = !mcp_config_load_failed && mcp_config_opt.is_none();
                 let mut mcp_config = mcp_config_opt.unwrap_or_default();
                 let generated_mcp_token = mcp_config.ensure_auth_token();
-                if generated_mcp_token {
+                if !mcp_config_load_failed && (is_first_run_mcp_config || generated_mcp_token) {
                     if let Err(error) = config_repo.save_mcp_config(&mcp_config).await {
                         eprintln!(
                             "[MCP] failed to persist auto-generated auth token: {}",
@@ -542,6 +551,7 @@ pub fn run() {
                     ai_config_arc,
                     ocr_service_arc,
                     app.app_handle().clone(),
+                    app_lock_state.clone(),
                 ));
 
                 let drag_out_backend = platform::drag_out::create_drag_out_backend();
@@ -605,7 +615,7 @@ pub fn run() {
                 }
 
                 app.manage(manager.clone());
-                app.manage(app_lock_state);
+                app.manage(app_lock_state.clone());
                 let input_capture_state = Arc::new(InputCaptureState::new(
                     general_config.input_capture_enabled,
                 ));
@@ -620,6 +630,8 @@ pub fn run() {
                     general_config.copy_on_select_double_click_enabled,
                     general_config.copy_on_select_smart_replace_enabled,
                     general_config.copy_on_select_key_fallback_enabled,
+                    manager.paused.clone(),
+                    app_lock_state.clone(),
                 ));
                 app.manage(copy_on_select_state.clone());
                 app.manage(drag_out_backend);

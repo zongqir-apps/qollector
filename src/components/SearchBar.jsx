@@ -23,6 +23,7 @@ function SearchBar({
   isMiniMode,
   selectedTags, onClearTags,
   showTagFilter, onToggleTagFilter, onCloseTagFilter,
+  hasAvailableTags = false,
   allTags, filteredTagsList,
   tagSearchQuery, onTagSearchChange,
   onToggleTag,
@@ -583,7 +584,7 @@ function SearchBar({
           <Star size={15} fill={showFavoritesOnly ? 'currentColor' : 'none'} />
         </button>
 
-      {allTags.length > 0 && (
+      {(hasAvailableTags || allTags.length > 0) && (
           <TagFilterControl
             wrapperRef={tagWrapperRef}
             isOpen={showTagFilter}

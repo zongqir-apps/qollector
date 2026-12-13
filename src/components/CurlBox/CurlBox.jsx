@@ -14,7 +14,6 @@ import {
   Plus,
   Trash2,
   Terminal,
-  ExternalLink,
   AlertCircle,
   Sliders,
   Cookie

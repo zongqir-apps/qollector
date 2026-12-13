@@ -1,9 +1,10 @@
 services:
   collector:
-    image: ${QOLLECT_IMAGE:-ghcr.io/zongqir/qollect-collector:latest}
+    image: ${QOLLECT_IMAGE:-ghcr.io/zongqir-apps/qollect-collector:latest}
     build:
       context: .
     restart: unless-stopped
+    user: "${QOLLECT_UID:-1000}:${QOLLECT_GID:-1000}"
     ports:
       - "127.0.0.1:${QOLLECT_PORT:-18080}:8080"
     environment:

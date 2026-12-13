@@ -86,6 +86,7 @@ pub async fn fetch_link_title(url: &str) -> Option<String> {
         }
 
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
@@ -162,6 +163,7 @@ pub async fn fetch_link_title(url: &str) -> Option<String> {
 pub fn is_local_or_private_ipv4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
     let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    let is_ietf_protocol = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
     let is_benchmarking = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
     let is_this_network = octets[0] == 0;
     let is_future_reserved = octets[0] >= 240;
@@ -174,6 +176,7 @@ pub fn is_local_or_private_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         || is_cgnat
+        || is_ietf_protocol
         || is_benchmarking
         || is_this_network
         || is_future_reserved
@@ -183,14 +186,45 @@ pub fn is_local_or_private_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unique_local() || ip.is_unspecified() || ip.is_multicast() {
         return true;
     }
-    if let Some(v4) = ip.to_ipv4_mapped() {
+    // Covers both IPv4-mapped (::ffff:0:0/96) and legacy IPv4-compatible (::/96) addresses
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
         return is_local_or_private_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    let seg0 = segs[0];
     let is_link_local = (seg0 & 0xffc0) == 0xfe80;
     let is_site_local = (seg0 & 0xffc0) == 0xfec0;
+    // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+    let is_nat64 = seg0 == 0x0064 && segs[1] == 0xff9b;
+    // IPv4-translated (::ffff:0:0:0/96)
+    let is_ipv4_translated =
+        seg0 == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0xffff && segs[4] == 0 && segs[5] == 0;
+    // 6to4 (2002::/16) embeds an IPv4 address in segments 1..=2
+    if seg0 == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (segs[1] >> 8) as u8,
+            (segs[1] & 0xff) as u8,
+            (segs[2] >> 8) as u8,
+            (segs[2] & 0xff) as u8,
+        );
+        if is_local_or_private_ipv4(embedded) {
+            return true;
+        }
+    }
+    // Teredo (2001:0::/32), benchmarking (2001:2::/48), documentation (2001:db8::/32), discard (100::/64)
+    let is_teredo = seg0 == 0x2001 && segs[1] == 0x0000;
+    let is_benchmarking = seg0 == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+    let is_documentation = seg0 == 0x2001 && segs[1] == 0x0db8;
+    let is_discard = seg0 == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
 
-    is_link_local || is_site_local
+    is_link_local
+        || is_site_local
+        || is_nat64
+        || is_ipv4_translated
+        || is_teredo
+        || is_benchmarking
+        || is_documentation
+        || is_discard
 }
 
 pub fn is_local_or_private_ip(ip: IpAddr) -> bool {

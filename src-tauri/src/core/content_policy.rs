@@ -112,9 +112,7 @@ pub fn should_apply_ai_title(content: &str) -> bool {
         return false;
     }
 
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("file://")
+    if trimmed.contains("://")
         || trimmed.starts_with('/')
         || (trimmed.len() > 3
             && trimmed.as_bytes()[1] == b':'
@@ -216,9 +214,50 @@ fn contains_aws_access_key(content: &str) -> bool {
     false
 }
 
-fn contains_auth_header_secret(content: &str, scheme: &str, min_token_len: usize) -> bool {
+fn contains_auth_header_secret(content: &str, scheme_lower: &str, min_token_len: usize) -> bool {
+    let bytes = content.as_bytes();
+    let scheme_bytes = scheme_lower.as_bytes();
+    if bytes.len() <= scheme_bytes.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i + scheme_bytes.len() < bytes.len() {
+        if bytes[i..i + scheme_bytes.len()].eq_ignore_ascii_case(scheme_bytes) {
+            let next_byte = bytes[i + scheme_bytes.len()];
+            let sep_ok = matches!(next_byte, b' ' | b'\t');
+            let prev_ok = if i == 0 {
+                true
+            } else {
+                content[..i]
+                    .chars()
+                    .next_back()
+                    .map(|c| !c.is_ascii_alphanumeric())
+                    .unwrap_or(true)
+            };
+            if sep_ok && prev_ok {
+                let after_scheme =
+                    content[i + scheme_bytes.len()..].trim_start_matches([' ', '\t']);
+                let token_len = after_scheme
+                    .chars()
+                    .take_while(|&c| is_secret_token_char(c))
+                    .count();
+                if token_len >= min_token_len {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_base64url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=')
+}
+
+fn contains_jwt_token(content: &str) -> bool {
     let mut search_start = 0usize;
-    while let Some(rel) = content[search_start..].find(scheme) {
+    while let Some(rel) = content[search_start..].find("eyJ") {
         let start = search_start + rel;
         let prev_ok = content[..start]
             .chars()
@@ -226,16 +265,43 @@ fn contains_auth_header_secret(content: &str, scheme: &str, min_token_len: usize
             .map(|c| !c.is_ascii_alphanumeric())
             .unwrap_or(true);
         if prev_ok {
-            let after_scheme = content[start + scheme.len()..].trim_start_matches([' ', '\t']);
-            let token_len = after_scheme
+            let candidate: String = content[start..]
                 .chars()
-                .take_while(|&c| is_secret_token_char(c))
-                .count();
-            if token_len >= min_token_len {
+                .take_while(|&c| is_base64url_char(c) || c == '.')
+                .collect();
+            let parts: Vec<&str> = candidate.split('.').collect();
+            if parts.len() == 3
+                && parts[0].len() >= 10
+                && parts[1].starts_with("eyJ")
+                && parts[1].len() >= 10
+                && parts[2].len() >= 10
+            {
                 return true;
             }
         }
-        search_start = start + scheme.len();
+        search_start = start + 3;
+    }
+    false
+}
+
+fn contains_credentialed_uri(content: &str) -> bool {
+    let mut search_start = 0usize;
+    while let Some(rel) = content[search_start..].find("://") {
+        let after = &content[search_start + rel + 3..];
+        let authority_end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#' | ' ' | '\t' | '\r' | '\n' | '"' | '\''))
+            .unwrap_or(after.len());
+        let authority = &after[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            if let Some(colon_pos) = userinfo.find(':') {
+                let password = &userinfo[colon_pos + 1..];
+                if !password.is_empty() {
+                    return true;
+                }
+            }
+        }
+        search_start += rel + 3;
     }
     false
 }
@@ -249,24 +315,35 @@ pub fn is_sensitive_credential_candidate(content: &str) -> bool {
     }
 
     // Whole-string legacy prefix checks
+    let lower_head = trimmed
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
     if trimmed.starts_with("-----BEGIN ")
         || trimmed.starts_with("eyJhbGciOi")
         || trimmed.starts_with("AKIA")
         || trimmed.starts_with("ghp_")
         || trimmed.starts_with("glpat-")
         || trimmed.starts_with("sk-")
-        || trimmed.starts_with("Bearer ")
+        || lower_head.starts_with("bearer ")
+        || lower_head.starts_with("bearer\t")
     {
         return true;
     }
 
-    // Embedded multi-line PEM private keys
-    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
+    // Embedded multi-line PEM or PGP private keys
+    if trimmed.contains("-----BEGIN ")
+        && (trimmed.contains("PRIVATE KEY-----") || trimmed.contains("PRIVATE KEY BLOCK-----"))
+    {
         return true;
     }
 
-    // Embedded AWS access keys
-    if contains_aws_access_key(trimmed) {
+    // Embedded AWS access keys, JWTs (any header field order), and credentialed DB/service URIs
+    if contains_aws_access_key(trimmed)
+        || contains_jwt_token(trimmed)
+        || contains_credentialed_uri(trimmed)
+    {
         return true;
     }
 
@@ -293,9 +370,9 @@ pub fn is_sensitive_credential_candidate(content: &str) -> bool {
         return true;
     }
 
-    // Embedded Authorization: Bearer/Basic secrets
-    if contains_auth_header_secret(trimmed, "Bearer ", 16)
-        || contains_auth_header_secret(trimmed, "Basic ", 16)
+    // Embedded Authorization: Bearer/Basic secrets (ASCII case-insensitive for HTTP/2 headers)
+    if contains_auth_header_secret(trimmed, "bearer", 16)
+        || contains_auth_header_secret(trimmed, "basic", 8)
     {
         return true;
     }

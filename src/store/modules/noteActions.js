@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { fetchItemByIdSafe } from './itemHydration';
 import { buildItemDerivations } from './itemsIndex';
 
 export const createNoteActions = (set, get) => ({
@@ -9,11 +10,16 @@ export const createNoteActions = (set, get) => ({
   saveNote: async (item) => {
     try {
       const { editNote, loadItems } = get();
-      const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const latestInStore = get().itemsById?.get(item.id)
+        || get().items?.find((i) => i.id === item.id)
+        || item;
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const latestItem = freshItem?.id === item.id ? freshItem : latestInStore;
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...latestItem,
         user_note: editNote,
+        content_updated: false,
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
@@ -54,12 +60,17 @@ export const createNoteActions = (set, get) => ({
 
   updateItemNote: async (item, note) => {
     try {
-      const latestItem = get().items?.find((i) => i.id === item.id) || item;
+      const latestInStore = get().itemsById?.get(item.id)
+        || get().items?.find((i) => i.id === item.id)
+        || item;
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const latestItem = freshItem?.id === item.id ? freshItem : latestInStore;
       const trimmed = typeof note === 'string' ? note.trim() : '';
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
         ...latestItem,
         user_note: trimmed,
+        content_updated: false,
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });

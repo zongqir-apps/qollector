@@ -8,12 +8,12 @@ import { getImageThumbnail } from './utils/imageHelpers';
 import './EditModal.css';
 
 const NOTE_COLORS = [
-  { id: 'default', bg: 'var(--edit-modal-bg)', dot: '#e2e2e2' },
-  { id: 'yellow',  bg: '#fef9e7', dot: '#fce588' },
-  { id: 'green',   bg: '#eafaf1', dot: '#82deb0' },
-  { id: 'blue',    bg: '#eaf2fa', dot: '#93c5f7' },
-  { id: 'pink',    bg: '#fdf2f8', dot: '#f5a6ce' },
-  { id: 'purple',  bg: '#f3eefa', dot: '#c4a8f0' },
+  { id: 'default', bg: 'var(--edit-modal-bg)', dot: 'var(--note-dot-default)' },
+  { id: 'yellow',  bg: 'var(--note-bg-yellow)', dot: 'var(--note-dot-yellow)' },
+  { id: 'green',   bg: 'var(--note-bg-green)', dot: 'var(--note-dot-green)' },
+  { id: 'blue',    bg: 'var(--note-bg-blue)', dot: 'var(--note-dot-blue)' },
+  { id: 'pink',    bg: 'var(--note-bg-pink)', dot: 'var(--note-dot-pink)' },
+  { id: 'purple',  bg: 'var(--note-bg-purple)', dot: 'var(--note-dot-purple)' },
 ];
 
 function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
@@ -70,10 +70,13 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   useEffect(() => {
     const handleMove = (e) => {
       if (!draggingRef.current) return;
-      setPos({
-        x: e.clientX - offsetRef.current.x,
-        y: e.clientY - offsetRef.current.y,
-      });
+      const panelWidth = dragRef.current?.offsetWidth || 260;
+      const panelHeight = dragRef.current?.offsetHeight || 180;
+      const maxX = Math.max(8, window.innerWidth - Math.min(panelWidth, window.innerWidth - 16) - 8);
+      const maxY = Math.max(8, window.innerHeight - Math.min(panelHeight, window.innerHeight - 16) - 8);
+      const nextX = Math.min(maxX, Math.max(8, e.clientX - offsetRef.current.x));
+      const nextY = Math.min(maxY, Math.max(8, e.clientY - offsetRef.current.y));
+      setPos({ x: nextX, y: nextY });
     };
     const handleUp = () => {
       draggingRef.current = false;
@@ -131,10 +134,12 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     }
   }, [mode, itemId, itemContent, itemContentTruncated, itemNote, itemTags]);
 
+  const itemType = item?.type_ ?? null;
+
   useEffect(() => {
     if (mode !== 'edit') return undefined;
     const timer = setTimeout(() => {
-      if (initialFocus === 'note' || (item && item.type_ === 'image')) {
+      if (initialFocus === 'note' || itemType === 'image') {
         noteEditorRef.current?.focus();
         noteFieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       } else {
@@ -142,7 +147,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       }
     }, 60);
     return () => clearTimeout(timer);
-  }, [mode, initialFocus, itemId]);
+  }, [mode, initialFocus, itemId, itemType]);
 
   const rankedUserTags = useMemo(() => {
     const statsByTag = new Map();
@@ -362,7 +367,6 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const isContentEditMode = !isNewMode && initialFocus === 'content';
   const isNoteEditMode = !isNewMode && (initialFocus === 'note' || (item && item.type_ === 'image'));
   const canEdit = isNewMode || (item && item.type_ !== 'image');
-  const contentPreview = (typeof content === 'string' ? content : '').trim();
 
   if (isNewMode) {
     const currentColor = NOTE_COLORS.find(c => c.id === noteColor) || NOTE_COLORS[0];
@@ -435,7 +439,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
 
     if (isPinned) {
       return (
-        <div className="edit-modal-mini-fullscreen" style={panelStyle}>
+        <div className="edit-modal-mini-fullscreen" data-modal-overlay="true" style={panelStyle}>
           {panelContent}
         </div>
       );
@@ -445,6 +449,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       <div
         ref={dragRef}
         className="quick-add-floating"
+        data-modal-overlay="true"
         style={{ left: pos.x, top: pos.y, ...panelStyle }}
       >
         {panelContent}
@@ -453,7 +458,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   }
 
   return (
-    <div className="edit-modal-overlay" onClick={onCancel}>
+    <div className="edit-modal-overlay" data-modal-overlay="true" onClick={onCancel}>
       <div
         className={`edit-modal ${isMiniMode ? 'is-mini' : ''} ${isNoteEditMode ? 'is-focus-note' : ''}`}
         onClick={(e) => e.stopPropagation()}

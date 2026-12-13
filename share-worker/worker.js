@@ -10,7 +10,16 @@
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Qollect-Client',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Qollect-Client, Authorization',
+};
+
+const VALID_SHARE_TYPES = new Set(['text', 'image', 'file']);
+const HTML_SECURITY_HEADERS = {
+  'Content-Type': 'text/html; charset=utf-8',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
 
 // 10 minutes retention in seconds
@@ -37,7 +46,7 @@ export default {
       if (match) {
         const id = match[1];
         const wantsJson = url.searchParams.get('format') === 'json' || request.headers.get('Accept')?.includes('application/json');
-        return handleShareView(id, env, wantsJson, url.origin);
+        return handleShareView(id, env, wantsJson, request.method === 'HEAD');
       }
     }
 
@@ -71,6 +80,19 @@ async function handleShareUpload(request, env) {
       });
     }
 
+    // Optional deployment-level Bearer token (configure SHARE_UPLOAD_TOKEN via `wrangler secret put`)
+    const requiredToken = typeof env.SHARE_UPLOAD_TOKEN === 'string' ? env.SHARE_UPLOAD_TOKEN.trim() : '';
+    if (requiredToken) {
+      const authHeader = request.headers.get('Authorization') || '';
+      const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!provided || !(await timingSafeEqualString(provided, requiredToken))) {
+        return new Response(JSON.stringify({ error: 'Unauthorized: invalid share token' }), {
+          status: 401,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
     const contentLength = parseInt(request.headers.get('Content-Length') || '0', 10);
     if (contentLength > MAX_PAYLOAD_BYTES) {
       return new Response(JSON.stringify({ error: 'Payload exceeds 2MB limit' }), {
@@ -80,7 +102,8 @@ async function handleShareUpload(request, env) {
     }
 
     const bodyText = await request.text();
-    if (bodyText.length > MAX_PAYLOAD_BYTES) {
+    const bodyByteLength = new TextEncoder().encode(bodyText).byteLength;
+    if (bodyByteLength > MAX_PAYLOAD_BYTES) {
       return new Response(JSON.stringify({ error: 'Payload exceeds 2MB limit' }), {
         status: 413,
         headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
@@ -97,20 +120,31 @@ async function handleShareUpload(request, env) {
       });
     }
 
-    if (!body || !body.ciphertext || !body.iv) {
-      return new Response(JSON.stringify({ error: 'Invalid payload: ciphertext and iv are required' }), {
+    if (
+      !body ||
+      typeof body.ciphertext !== 'string' ||
+      !body.ciphertext.trim() ||
+      typeof body.iv !== 'string' ||
+      !body.iv.trim()
+    ) {
+      return new Response(JSON.stringify({ error: 'Invalid payload: ciphertext and iv must be non-empty strings' }), {
         status: 400,
         headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
       });
     }
+
+    const shareType = typeof body.type === 'string' && VALID_SHARE_TYPES.has(body.type) ? body.type : 'text';
+    const safeFilename = typeof body.filename === 'string' && body.filename.trim()
+      ? body.filename.trim().slice(0, 255)
+      : null;
 
     // Generate collision-resistant 8-char nanoid
     const id = generateId(8);
     const payload = JSON.stringify({
       ciphertext: body.ciphertext,
       iv: body.iv,
-      type: body.type || 'text',
-      filename: body.filename || null,
+      type: shareType,
+      filename: safeFilename,
       created_at: Date.now(),
     });
 
@@ -143,36 +177,59 @@ async function handleShareUpload(request, env) {
   }
 }
 
-async function handleShareView(id, env, wantsJson, origin) {
+async function timingSafeEqualString(a, b) {
+  const enc = new TextEncoder();
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const ba = new Uint8Array(da);
+  const bb = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) {
+    diff |= ba[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+async function handleShareView(id, env, wantsJson, isHead = false) {
   if (!env.SHARE_KV) {
-    return new Response('Worker KV binding SHARE_KV is not configured', { status: 500 });
+    return new Response(isHead ? null : 'Worker KV binding SHARE_KV is not configured', { status: 500 });
   }
 
   const raw = await env.SHARE_KV.get(id);
   if (!raw) {
     if (wantsJson) {
-      return new Response(JSON.stringify({ error: 'Expired or not found' }), {
+      return new Response(isHead ? null : JSON.stringify({ error: 'Expired or not found' }), {
         status: 404,
         headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
       });
     }
-    return new Response(renderExpiredHtml(), {
+    return new Response(isHead ? null : renderExpiredHtml(), {
       status: 404,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      headers: HTML_SECURITY_HEADERS,
     });
   }
 
   if (wantsJson) {
-    return new Response(raw, {
+    return new Response(isHead ? null : raw, {
       status: 200,
       headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
     });
   }
 
-  const data = JSON.parse(raw);
-  return new Response(renderDecryptionHtml(id, data), {
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch (_) {
+    return new Response(isHead ? null : renderExpiredHtml(), {
+      status: 500,
+      headers: HTML_SECURITY_HEADERS,
+    });
+  }
+  return new Response(isHead ? null : renderDecryptionHtml(id, data), {
     status: 200,
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    headers: HTML_SECURITY_HEADERS,
   });
 }
 
@@ -565,7 +622,7 @@ function renderDecryptionHtml(id, data) {
         const textarea = document.getElementById('hiddenArea');
         textarea.value = decryptedText;
         textarea.select();
-        textarea.setSelectionRange(0, 99999);
+        textarea.setSelectionRange(0, textarea.value.length);
         try {
           copied = document.execCommand('copy');
         } catch (_) {}
@@ -768,7 +825,7 @@ function renderDocsHtml() {
         <div class="brand-icon">Q</div>
         <span>Qollect Share</span>
       </a>
-      <a href="https://github.com/zongqir/qollector" target="_blank" rel="noopener" class="github-link">
+      <a href="https://github.com/zongqir-apps/qollector" target="_blank" rel="noopener" class="github-link">
         GitHub 源码 ↗
       </a>
     </header>

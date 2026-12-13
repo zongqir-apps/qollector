@@ -54,6 +54,7 @@ export const createEditModalActions = (set, get) => ({
               ...newItem,
               user_note: data.note,
               tags: JSON.stringify(data.tags),
+              content_updated: false,
               updated_at: Math.floor(Date.now() / 1000),
             };
             await invoke('update_item', { item: updatedItem });
@@ -84,15 +85,19 @@ export const createEditModalActions = (set, get) => ({
         };
         await invoke('update_item', { item: updatedItem });
         set((state) => {
+          const persistedItem = {
+            ...updatedItem,
+            content_updated: false,
+          };
           const nextItems = state.items.map((candidate) => (
-            candidate.id === updatedItem.id
+            candidate.id === persistedItem.id
               ? {
                 ...candidate,
-                content: updatedItem.content,
-                content_updated: updatedItem.content_updated,
-                content_truncated: updatedItem.content_truncated,
-                user_note: updatedItem.user_note,
-                tags: updatedItem.tags,
+                content: persistedItem.content,
+                content_updated: false,
+                content_truncated: persistedItem.content_truncated,
+                user_note: persistedItem.user_note,
+                tags: persistedItem.tags,
                 updated_at: updatedAt,
               }
               : candidate
@@ -100,10 +105,10 @@ export const createEditModalActions = (set, get) => ({
           return {
             items: nextItems,
             ...buildItemDerivations(nextItems),
-            previewItem: state.previewItem?.id === updatedItem.id
+            previewItem: state.previewItem?.id === persistedItem.id
               ? {
                 ...state.previewItem,
-                ...updatedItem,
+                ...persistedItem,
               }
               : state.previewItem,
             itemsRevision: state.itemsRevision + 1,

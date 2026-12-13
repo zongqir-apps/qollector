@@ -104,6 +104,11 @@ fn read_master_key_file(key_path: &Path) -> Result<[u8; 32], String> {
 }
 
 fn write_key_file_atomically(key_path: &Path, encoded: &str) -> Result<(), std::io::Error> {
+    let parent = key_path
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid key path"))?;
+    let tmp_path = parent.join(format!("{}.{}.tmp", KEY_FILE_NAME, uuid::Uuid::new_v4().simple()));
+
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -111,10 +116,22 @@ fn write_key_file_atomically(key_path: &Path, encoded: &str) -> Result<(), std::
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(key_path)?;
-    file.write_all(encoded.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(encoded.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    // `hard_link` publishes the fully synced key file atomically and fails with AlreadyExists
+    // without clobbering a concurrent winner, preventing 0-byte truncated key files on crash.
+    let link_res = fs::hard_link(&tmp_path, key_path);
+    let _ = fs::remove_file(&tmp_path);
+    link_res
 }
 
 fn load_or_create_master_key() -> Result<[u8; 32], String> {

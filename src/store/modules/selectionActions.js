@@ -4,7 +4,7 @@ import { saveQuickNote } from '../../services/quickNoteService';
 import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
 import { getTags, hasReservedTagPrefix } from '../../utils/tagHelpers';
 import { pushCopyFeedback } from './copyFeedback';
-import { hydrateItemsIfNeeded } from './itemHydration';
+import { fetchItemByIdSafe, hydrateItemsIfNeeded } from './itemHydration';
 import { buildItemDerivations } from './itemsIndex';
 
 const sortItemsByChronologicalAscending = (items) => (
@@ -67,19 +67,22 @@ export const createSelectionActions = (set, get) => ({
 
     const updatedAt = Math.floor(Date.now() / 1000);
     const settledResults = await Promise.allSettled(selectedItems.map(async (item) => {
-      const existingTags = getTags(item.tags);
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const baseItem = freshItem?.id === item.id ? freshItem : item;
+      const existingTags = getTags(baseItem.tags);
       if (existingTags.includes(normalizedTag)) {
-        return { id: item.id, changed: false };
+        return { id: baseItem.id, changed: false };
       }
 
       const tags = JSON.stringify([...existingTags, normalizedTag]);
       const updatedItem = {
-        ...item,
+        ...baseItem,
         tags,
+        content_updated: false,
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
-      return { id: item.id, changed: true, tags, updated_at: updatedAt };
+      return { id: baseItem.id, changed: true, tags, updated_at: updatedAt };
     }));
 
     const updates = [];
@@ -167,6 +170,7 @@ export const createSelectionActions = (set, get) => ({
             items: nextItems,
             ...buildItemDerivations(nextItems),
             selectedItemIds: (state.selectedItemIds || []).filter((id) => !deletedIdSet.has(id)),
+            deletedItemIds: Array.from(new Set([...(state.deletedItemIds || []).slice(-199), ...deletedIds])),
             panelMode: (deletedActivePreview || compareCleared) ? 'idle' : state.panelMode,
             previewItem: deletedActivePreview ? null : state.previewItem,
             previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,

@@ -17,13 +17,21 @@ use crate::repository::config_repo::ConfigRepository;
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::AppHandle;
 use tauri::Emitter;
 use tokio::sync::Semaphore;
 
 const CLIPBOARD_ROLLBACK_SUPPRESSION_WINDOW_MS: u128 = 900;
+const MAX_PENDING_AI_TASKS: usize = 16;
+
+struct PendingAiTaskGuard(Arc<AtomicUsize>);
+impl Drop for PendingAiTaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Default)]
 struct ClipboardTransitionState {
@@ -45,11 +53,16 @@ pub struct ClipboardManager {
     ai_config: Arc<Mutex<AIConfig>>,
     ocr_config: Arc<Mutex<Option<OcrService>>>,
     ai_semaphore: Arc<Semaphore>, // AI request serialization control
+    ai_pending_tasks: Arc<AtomicUsize>, // Bound queued background AI tasks
     link_preview_semaphore: Arc<Semaphore>, // Bound concurrent background link-preview fetches
     ocr_semaphore: Arc<Semaphore>, // Bound concurrent background auto-OCR tasks
+    clipboard_event_lock: Arc<tokio::sync::Mutex<()>>, // Serialize handle_clipboard_change FIFO
+    collector_sync_lock: Arc<tokio::sync::Mutex<()>>, // Single-flight collector batch sync
     transition_state: Arc<Mutex<ClipboardTransitionState>>,
     app_handle: AppHandle,
+    app_lock: Arc<crate::core::app_lock::AppLockState>,
     pub paused: Arc<AtomicBool>,
+    shutting_down: Arc<AtomicBool>,
     last_cleanup_at: Arc<AtomicI64>,
     ui_search_generation: Arc<AtomicU64>,
     collection_search_generation: Arc<AtomicU64>,
@@ -65,6 +78,7 @@ impl ClipboardManager {
         ai_config: Arc<Mutex<AIConfig>>,
         ocr_config: Arc<Mutex<Option<OcrService>>>,
         app_handle: AppHandle,
+        app_lock: Arc<crate::core::app_lock::AppLockState>,
     ) -> Self {
         let image_dir = app_dir.join("images");
         if let Err(err) = std::fs::create_dir_all(&image_dir) {
@@ -84,11 +98,16 @@ impl ClipboardManager {
             ai_config,
             ocr_config,
             ai_semaphore: Arc::new(Semaphore::new(1)), // Allow only one AI request at a time.
+            ai_pending_tasks: Arc::new(AtomicUsize::new(0)),
             link_preview_semaphore: Arc::new(Semaphore::new(2)),
             ocr_semaphore: Arc::new(Semaphore::new(2)),
+            clipboard_event_lock: Arc::new(tokio::sync::Mutex::new(())),
+            collector_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             transition_state: Arc::new(Mutex::new(ClipboardTransitionState::default())),
             app_handle,
+            app_lock,
             paused: Arc::new(AtomicBool::new(false)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             last_cleanup_at: Arc::new(AtomicI64::new(0)),
             ui_search_generation: Arc::new(AtomicU64::new(0)),
             collection_search_generation: Arc::new(AtomicU64::new(0)),
@@ -108,6 +127,19 @@ impl ClipboardManager {
         self.paused.load(Ordering::Relaxed)
     }
 
+    pub fn is_locked(&self) -> bool {
+        self.app_lock.is_locked()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// True whenever background capture / sync must be suppressed (paused, locked, or shutting down).
+    pub fn is_capture_suppressed(&self) -> bool {
+        self.is_paused() || self.is_locked() || self.is_shutting_down()
+    }
+
     pub fn get_active_window_info(&self) -> Result<WindowMetadata, ClipboardError> {
         self.platform.get_active_window_info()
     }
@@ -116,8 +148,9 @@ impl ClipboardManager {
         &self.config_repo
     }
 
-    /// Pause capture, checkpoint WAL, and close all SQLite connections cleanly prior to exit.
+    /// Pause capture, signal background loops to stop, checkpoint WAL, and close SQLite connections.
     pub async fn prepare_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         self.pause();
         let repo = &self.repository;
         repo.close().await;
@@ -137,6 +170,9 @@ impl ClipboardManager {
         content: String,
         metadata: WindowMetadata,
     ) -> Result<String, sqlx::Error> {
+        if self.is_capture_suppressed() {
+            return Ok(String::new());
+        }
         let item = ClipboardItem::new_text(content, metadata);
         // Repeated text entered at different times is still meaningful input history.
         let item_id = item.id.clone();
@@ -152,6 +188,9 @@ impl ClipboardManager {
         content: String,
         metadata: WindowMetadata,
     ) -> Result<(), sqlx::Error> {
+        if self.is_capture_suppressed() || item_id.trim().is_empty() {
+            return Ok(());
+        }
         let content_hash = ClipboardItem::calculate_text_hash(&content);
         let metadata = serde_json::to_string(&metadata).unwrap_or_default();
         let repo = &self.repository;
@@ -184,6 +223,10 @@ impl ClipboardManager {
         {
             let repo = self.repository.clone();
             let config_repo = self.config_repo.clone();
+            let paused = self.paused.clone();
+            let app_lock = self.app_lock.clone();
+            let shutting_down = self.shutting_down.clone();
+            let collector_sync_lock = self.collector_sync_lock.clone();
             tokio::spawn(async move {
                 let collector_breaker = CircuitBreaker::new("collector_sync", 3, 300, 3600);
                 let interval_duration = std::time::Duration::from_secs(300);
@@ -193,6 +236,13 @@ impl ClipboardManager {
                 );
                 loop {
                     interval.tick().await;
+                    if shutting_down.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    // Never transmit clipboard history while locked or paused.
+                    if paused.load(Ordering::Relaxed) || app_lock.is_locked() {
+                        continue;
+                    }
                     let cfg_ready = match config_repo.load_collector_config().await {
                         Ok(Some(cfg)) if cfg.enabled && collector::is_ready(&cfg) => true,
                         _ => false,
@@ -204,7 +254,10 @@ impl ClipboardManager {
                     if !collector_breaker.allow_attempt() {
                         continue;
                     }
-                    match Self::sync_recent_collector_items(repo.clone(), config_repo.clone()).await
+                    let Ok(_sync_guard) = collector_sync_lock.try_lock() else {
+                        continue;
+                    };
+                    match Self::sync_recent_collector_items_locked(repo.clone(), config_repo.clone()).await
                     {
                         Ok(result) => {
                             if result.failed > 0 && result.uploaded == 0 {
@@ -214,7 +267,7 @@ impl ClipboardManager {
                                     .map(|r| r.message.as_str())
                                     .unwrap_or("all collector uploads failed");
                                 collector_breaker.record_failure(reason);
-                            } else {
+                            } else if result.uploaded > 0 || result.failed == 0 {
                                 collector_breaker.record_success();
                             }
                         }
@@ -233,11 +286,15 @@ impl ClipboardManager {
         let ai_config = self.ai_config.clone();
         let ocr_config = self.ocr_config.clone();
         let ai_semaphore = self.ai_semaphore.clone();
+        let ai_pending_tasks = self.ai_pending_tasks.clone();
         let link_preview_semaphore = self.link_preview_semaphore.clone();
         let ocr_semaphore = self.ocr_semaphore.clone();
+        let clipboard_event_lock = self.clipboard_event_lock.clone();
         let transition_state = self.transition_state.clone();
         let app_handle = self.app_handle.clone();
+        let app_lock = self.app_lock.clone();
         let paused = self.paused.clone();
+        let shutting_down = self.shutting_down.clone();
         let last_cleanup_at = self.last_cleanup_at.clone();
         let chunk_buffer = self.chunk_buffer.clone();
         let platform = self.platform.clone();
@@ -249,17 +306,27 @@ impl ClipboardManager {
             let ai_config = ai_config.clone();
             let ocr_config = ocr_config.clone();
             let ai_semaphore = ai_semaphore.clone();
+            let ai_pending_tasks = ai_pending_tasks.clone();
             let link_preview_semaphore = link_preview_semaphore.clone();
             let ocr_semaphore = ocr_semaphore.clone();
+            let clipboard_event_lock = clipboard_event_lock.clone();
             let transition_state = transition_state.clone();
             let app_handle = app_handle.clone();
+            let app_lock = app_lock.clone();
             let paused = paused.clone();
+            let shutting_down = shutting_down.clone();
             let last_cleanup_at = last_cleanup_at.clone();
             let chunk_buffer = chunk_buffer.clone();
             let platform = platform.clone();
 
             Box::pin(async move {
-                if paused.load(Ordering::Relaxed) {
+                if paused.load(Ordering::Relaxed) || shutting_down.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                // Serialize clipboard events so rapid copies cannot race find_by_hash/insert,
+                // invert transition_state, or interleave delete/insert_raw_formats.
+                let _event_guard = clipboard_event_lock.lock().await;
+                if paused.load(Ordering::Relaxed) || shutting_down.load(Ordering::SeqCst) {
                     return Ok(());
                 }
                 let app_handle_cleanup = app_handle.clone();
@@ -272,10 +339,12 @@ impl ClipboardManager {
                     ai_config,
                     ocr_config,
                     ai_semaphore,
+                    ai_pending_tasks,
                     link_preview_semaphore,
                     ocr_semaphore,
                     transition_state,
                     app_handle,
+                    app_lock,
                     chunk_buffer,
                     platform,
                 )
@@ -283,6 +352,7 @@ impl ClipboardManager {
                 {
                     eprintln!("Error handling clipboard change: {}", e);
                 }
+                drop(_event_guard);
 
                 // Debounced cleanup after each clipboard change
                 tokio::spawn(async move {
@@ -303,7 +373,9 @@ impl ClipboardManager {
     }
 
     pub async fn sync_collector_items(&self) -> Result<collector::CollectorSyncResult, String> {
-        Self::sync_recent_collector_items(self.repository.clone(), self.config_repo.clone()).await
+        let _sync_guard = self.collector_sync_lock.lock().await;
+        Self::sync_recent_collector_items_locked(self.repository.clone(), self.config_repo.clone())
+            .await
     }
 
     async fn collector_upload_status(
@@ -334,11 +406,11 @@ impl ClipboardManager {
         })
     }
 
-    async fn sync_recent_collector_items(
+    async fn sync_recent_collector_items_locked(
         repo: Arc<ClipboardRepository>,
         config_repo: Arc<ConfigRepository>,
     ) -> Result<collector::CollectorSyncResult, String> {
-        let mut config = match config_repo.load_collector_config().await {
+        let config = match config_repo.load_collector_config().await {
             Ok(Some(config)) if config.enabled => config,
             Ok(_) => return Err("请先启用自托管分析收集".to_string()),
             Err(error) => return Err(error.to_string()),
@@ -346,11 +418,10 @@ impl ClipboardManager {
         if !collector::is_ready(&config) {
             return Err("请填写服务器地址和访问密码".to_string());
         }
-        config.last_sync_at = Some(chrono::Utc::now().timestamp());
-        if let Err(error) = config_repo.save_collector_config(&config).await {
+        let now = chrono::Utc::now().timestamp();
+        if let Err(error) = config_repo.update_collector_last_sync_at(now).await {
             eprintln!("[Collector] failed to record sync time: {}", error);
         }
-        let now = chrono::Utc::now().timestamp();
         let since = now.saturating_sub(24 * 60 * 60);
         let items = match repo
             .get_recent_unuploaded_collector_items(since, 100)
@@ -362,12 +433,14 @@ impl ClipboardManager {
 
         let mut uploaded = 0;
         let mut failed = 0;
+        let mut consecutive_transient_failures = 0usize;
         let mut failure_counts: BTreeMap<String, i64> = BTreeMap::new();
 
         for item in items {
             let item_id = item.id.clone();
             match collector::upload_item(&config, Arc::new(item)).await {
-                Ok(()) => {
+                Ok(collector::CollectorUploadOutcome::Uploaded) => {
+                    consecutive_transient_failures = 0;
                     if let Err(error) = repo.mark_collector_uploaded(&item_id).await {
                         eprintln!("[Collector] failed to mark {} uploaded: {}", item_id, error);
                         failed += 1;
@@ -378,9 +451,10 @@ impl ClipboardManager {
                         uploaded += 1;
                     }
                 }
+                Ok(collector::CollectorUploadOutcome::Skipped) => {
+                    let _ = repo.mark_collector_uploaded(&item_id).await;
+                }
                 Err(error) => {
-                    // Permanent 4xx payload rejection (e.g. 400/413/415) should not retry forever
-                    // or trip the circuit breaker for healthy subsequent items.
                     let is_permanent_client_reject = error.contains("HTTP 400")
                         || error.contains("HTTP 413")
                         || error.contains("HTTP 415");
@@ -394,9 +468,13 @@ impl ClipboardManager {
                     }
                     eprintln!("[Collector] upload {} failed: {}", item_id, error);
                     failed += 1;
-                    let is_rate_limited = error.contains("HTTP 429");
+                    consecutive_transient_failures += 1;
+                    let should_abort_batch = error.contains("HTTP 429")
+                        || error.contains("HTTP 401")
+                        || error.contains("HTTP 403")
+                        || consecutive_transient_failures >= 3;
                     *failure_counts.entry(error).or_insert(0) += 1;
-                    if is_rate_limited {
+                    if should_abort_batch {
                         break;
                     }
                 }
@@ -459,10 +537,12 @@ impl ClipboardManager {
         ai_config: Arc<Mutex<AIConfig>>,
         ocr_config: Arc<Mutex<Option<OcrService>>>,
         ai_semaphore: Arc<Semaphore>,
+        ai_pending_tasks: Arc<AtomicUsize>,
         link_preview_semaphore: Arc<Semaphore>,
         ocr_semaphore: Arc<Semaphore>,
         transition_state: Arc<Mutex<ClipboardTransitionState>>,
         app_handle: AppHandle,
+        app_lock: Arc<crate::core::app_lock::AppLockState>,
         chunk_buffer: Arc<Mutex<std::collections::HashMap<String, ChunkSession>>>,
         _platform: Arc<dyn PlatformClipboard>,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1032,9 +1112,11 @@ impl ClipboardManager {
         let ai_config_clone = ai_config.clone();
         let ocr_config_clone = ocr_config.clone();
         let ai_semaphore_clone = ai_semaphore.clone();
+        let ai_pending_clone = ai_pending_tasks.clone();
         let link_preview_semaphore_clone = link_preview_semaphore.clone();
         let ocr_semaphore_clone = ocr_semaphore.clone();
         let app_handle_clone = app_handle.clone();
+        let app_lock_clone = app_lock.clone();
 
         if inserted_new_item {
             tokio::spawn(async move {
@@ -1101,11 +1183,30 @@ impl ClipboardManager {
                         if !ocr_text.is_empty()
                             && !Self::is_sensitive_credential_candidate(&ocr_text)
                         {
-                            let ai_config = ai_config_clone.lock().clone();
-                            if ai_config.enabled && !ai_config.get_current_api_key().is_empty() {
+                            let pre_enabled = {
+                                let cfg = ai_config_clone.lock();
+                                cfg.enabled && !cfg.get_current_api_key().is_empty()
+                            };
+                            if pre_enabled && !app_lock_clone.is_locked() {
+                                let prev = ai_pending_clone.fetch_add(1, Ordering::AcqRel);
+                                let _pending_guard = PendingAiTaskGuard(ai_pending_clone.clone());
+                                if prev >= MAX_PENDING_AI_TASKS {
+                                    println!("[AI] queue full ({}), skipping OCR enrichment for {}", prev, item_id);
+                                    return;
+                                }
                                 let Ok(_permit) = ai_semaphore_clone.acquire().await else {
                                     return;
                                 };
+                                // Re-read authoritative config AFTER acquiring semaphore so disabling AI,
+                                // rotating keys, or resetting data stops queued outbound calls.
+                                let ai_config = ai_config_clone.lock().clone();
+                                if !ai_config.enabled
+                                    || ai_config.get_current_api_key().is_empty()
+                                    || app_lock_clone.is_locked()
+                                    || repo_clone.find_by_id(&item_id).await.ok().flatten().is_none()
+                                {
+                                    return;
+                                }
                                 println!(
                                     "[AI] lock acquired for OCR text tags: item_id={}",
                                     item_id
@@ -1181,9 +1282,9 @@ impl ClipboardManager {
                                 println!("[AI] lock released");
                             } else {
                                 println!(
-                                    "[AI] skipped OCR text tags: enabled={}, has_api_key={}",
-                                    ai_config.enabled,
-                                    !ai_config.get_current_api_key().is_empty()
+                                    "[AI] skipped OCR text tags: pre_enabled={}, locked={}",
+                                    pre_enabled,
+                                    app_lock_clone.is_locked()
                                 );
                             }
                         } else {
@@ -1191,11 +1292,28 @@ impl ClipboardManager {
                         }
                     }
                 } else if let Some(content) = item_content.as_ref() {
-                    let ai_config = ai_config_clone.lock().clone();
-                    if ai_config.enabled && !ai_config.get_current_api_key().is_empty() {
+                    let pre_enabled = {
+                        let cfg = ai_config_clone.lock();
+                        cfg.enabled && !cfg.get_current_api_key().is_empty()
+                    };
+                    if pre_enabled && !app_lock_clone.is_locked() {
+                        let prev = ai_pending_clone.fetch_add(1, Ordering::AcqRel);
+                        let _pending_guard = PendingAiTaskGuard(ai_pending_clone.clone());
+                        if prev >= MAX_PENDING_AI_TASKS {
+                            println!("[AI] queue full ({}), skipping text enrichment for {}", prev, item_id);
+                            return;
+                        }
                         let Ok(_permit) = ai_semaphore_clone.acquire().await else {
                             return;
                         };
+                        let ai_config = ai_config_clone.lock().clone();
+                        if !ai_config.enabled
+                            || ai_config.get_current_api_key().is_empty()
+                            || app_lock_clone.is_locked()
+                            || repo_clone.find_by_id(&item_id).await.ok().flatten().is_none()
+                        {
+                            return;
+                        }
                         println!(
                             "[AI] lock acquired for content tags: item_id={}, type={}",
                             item_id, item_type
@@ -1352,9 +1470,9 @@ impl ClipboardManager {
                         println!("[AI] lock released");
                     } else {
                         println!(
-                            "[AI] skipped content tags: enabled={}, has_api_key={}",
-                            ai_config.enabled,
-                            !ai_config.get_current_api_key().is_empty()
+                            "[AI] skipped content tags: pre_enabled={}, locked={}",
+                            pre_enabled,
+                            app_lock_clone.is_locked()
                         );
                     }
                 }
@@ -1518,11 +1636,16 @@ impl ClipboardManager {
         app_handle: AppHandle,
     ) -> usize {
         let now = chrono::Utc::now().timestamp();
-        let last = last_cleanup_at.load(Ordering::Relaxed);
+        let last = last_cleanup_at.load(Ordering::Acquire);
         if now - last < 60 {
             return 0;
         }
-        last_cleanup_at.store(now, Ordering::Relaxed);
+        if last_cleanup_at
+            .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return 0;
+        }
 
         let config = config_repo
             .load_general_config()
@@ -1552,11 +1675,14 @@ impl ClipboardManager {
             return 0;
         }
 
-        // Delete image files for image-type items
-        for target in &targets {
-            Self::cleanup_image_files(&image_dir, &target.type_, target.image_paths.as_deref());
-            // file type: never touch disk files
-        }
+        // Delete image files off the Tokio async worker threads.
+        let _ = tokio::task::spawn_blocking(move || {
+            for target in &targets {
+                Self::cleanup_image_files(&image_dir, &target.type_, target.image_paths.as_deref());
+                // file type: never touch disk files
+            }
+        })
+        .await;
 
         println!("[Cleanup] deleted {} expired items", count);
         let _ = app_handle.emit("clipboard-changed", ());
@@ -2254,8 +2380,12 @@ impl ClipboardManager {
         Ok(true)
     }
 
-    pub async fn import_workbench(&self, wb: &Workbench) -> Result<(), sqlx::Error> {
+    pub async fn import_workbench(&self, wb: &Workbench) -> Result<String, sqlx::Error> {
         self.repository.upsert_imported_workbench(wb).await
+    }
+
+    pub async fn ensure_default_workbench_id(&self) -> Result<String, sqlx::Error> {
+        self.repository.ensure_default_workbench().await
     }
 
     fn populate_local_code_language(item: &mut ClipboardItem) {
@@ -2554,11 +2684,12 @@ impl ClipboardManager {
             .await
             .map_err(|e| format!("Failed to commit clear transaction: {}", e))?;
 
-        // Reclaim freed pages & truncate WAL so cleared plaintext cannot linger in SQLite files.
+        // Run VACUUM first so rebuilt pages are written, then checkpoint/truncate the WAL
+        // so cleared plaintext cannot linger in qollect.db on disk.
+        let _ = sqlx::query("VACUUM").execute(&pool).await;
         let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&pool)
             .await;
-        let _ = sqlx::query("VACUUM").execute(&pool).await;
 
         // Delete all saved image files and pre-migration DB backups off the async worker.
         // Use best-effort per-file deletion after DB commit so a single Windows locked thumbnail

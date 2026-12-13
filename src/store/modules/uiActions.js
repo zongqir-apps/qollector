@@ -1,5 +1,23 @@
 import { normalizeCopyFeedbackSource } from './copyFeedback';
+import { buildItemDerivations } from './itemsIndex';
 import { TOUR_COMPLETED_STORAGE_KEY } from '../../constants/storageKeys';
+
+const GENERAL_SETTING_KEYS = new Set([
+  'startupFavoritesViewEnabled',
+  'autoCleanupEnabled',
+  'cleanupMaxAgeDays',
+  'cleanupMaxItems',
+  'autoPasteOnDoubleClick',
+  'copyOnSelectEnabled',
+  'copyOnSelectDoubleClickEnabled',
+  'copyOnSelectSmartReplaceEnabled',
+  'copyOnSelectKeyFallbackEnabled',
+  'copyQollectSourceItems',
+  'filterNoiseDigitsEnabled',
+  'ignoreSensitiveClipboardEnabled',
+  'collapseDuplicateItemsEnabled',
+  'textChunkSplitterEnabled',
+]);
 
 export const createUiActions = (set) => ({
   setShowSettings: (v, tab = null) => set({ showSettings: v, settingsInitialTab: v ? tab : null }),
@@ -7,10 +25,56 @@ export const createUiActions = (set) => ({
   toggleOrderLocked: () => set((state) => ({ isOrderLocked: !state.isOrderLocked })),
   setIsOrderLocked: (v) => set({ isOrderLocked: Boolean(v) }),
   setIsMiniMode: (v) => set({ isMiniMode: v }),
-  setPinBeforeMini: (v) => set({ pinBeforeMini: v }),
   setWorkbenchPanelBeforeMini: (v) => set({ workbenchPanelBeforeMini: v }),
   setIsLocked: (v) => set({ isLocked: v }),
   setHasPassword: (v) => set({ hasPassword: Boolean(v) }),
+  lockAppState: () => set({
+    showSettings: false,
+    isLocked: true,
+    hasPassword: true,
+    lockStatusLoaded: true,
+  }),
+  patchGeneralSettings: (patch) => {
+    if (!patch || typeof patch !== 'object') return;
+    const safePatch = {};
+    Object.entries(patch).forEach(([key, value]) => {
+      if (GENERAL_SETTING_KEYS.has(key)) {
+        safePatch[key] = value;
+      }
+    });
+    if (Object.keys(safePatch).length > 0) {
+      set(safePatch);
+    }
+  },
+  patchItemInStore: (updatedItem) => {
+    if (!updatedItem?.id) return;
+    set((state) => {
+      const patchCandidate = (candidate) => (
+        candidate?.id === updatedItem.id ? { ...candidate, ...updatedItem } : candidate
+      );
+      const nextItems = (state.items || []).map(patchCandidate);
+      const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+        ? state.compareSourceItems.map(patchCandidate)
+        : state.compareSourceItems;
+      return {
+        items: nextItems,
+        ...buildItemDerivations(nextItems),
+        compareSourceItems: nextCompareSourceItems,
+        previewItem: state.previewItem?.id === updatedItem.id
+          ? { ...state.previewItem, ...updatedItem }
+          : state.previewItem,
+        itemsRevision: state.itemsRevision + 1,
+      };
+    });
+  },
+  patchPreviewItem: (updatedItem) => {
+    if (!updatedItem?.id) return;
+    set((state) => ({
+      previewItem: state.previewItem?.id === updatedItem.id
+        ? { ...state.previewItem, ...updatedItem }
+        : state.previewItem,
+    }));
+  },
   setThemeMode: (v) => set({ themeMode: v }),
   setEditNote: (v) => set({ editNote: v }),
   setNewTagInput: (v) => set({ newTagInput: v }),

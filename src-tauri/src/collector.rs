@@ -8,6 +8,12 @@ use std::time::Duration;
 
 const MAX_UPLOAD_AGE_SECS: i64 = 24 * 60 * 60;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectorUploadOutcome {
+    Uploaded,
+    Skipped,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CollectorUploadStatus {
     pub today_uploaded: i64,
@@ -83,62 +89,128 @@ pub fn event_url(config: &CollectorConfig) -> String {
 
 pub fn is_allowed_collector_endpoint(endpoint: &str) -> bool {
     let trimmed = endpoint.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
     let Ok(parsed) = url::Url::parse(trimmed) else {
         return false;
     };
-    match parsed.scheme() {
-        "https" => parsed.host().is_some(),
-        "http" => match parsed.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(url::Host::Domain(domain)) => {
-                let lower = domain.trim_end_matches('.').to_ascii_lowercase();
-                lower == "localhost" || lower.ends_with(".localhost")
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let port = parsed.port_or_known_default();
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            if ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() {
+                return false;
             }
-            None => false,
-        },
-        _ => false,
+            if ip.is_loopback() && matches!(port, Some(38470..=38475)) {
+                return false;
+            }
+            match parsed.scheme() {
+                "https" => true,
+                "http" => ip.is_loopback(),
+                _ => false,
+            }
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            let seg0 = ip.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            if is_link_local || ip.is_unspecified() || ip.is_multicast() {
+                return false;
+            }
+            if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+                if v4.is_link_local() || v4.is_unspecified() {
+                    return false;
+                }
+            }
+            if ip.is_loopback() && matches!(port, Some(38470..=38475)) {
+                return false;
+            }
+            match parsed.scheme() {
+                "https" => true,
+                "http" => ip.is_loopback(),
+                _ => false,
+            }
+        }
+        Some(url::Host::Domain(domain)) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "metadata.google.internal"
+                    | "metadata.goog"
+                    | "metadata.azure.internal"
+                    | "metadata"
+                    | "instance-data"
+            ) {
+                return false;
+            }
+            let is_loopback_domain = lower == "localhost" || lower.ends_with(".localhost");
+            if is_loopback_domain && matches!(port, Some(38470..=38475)) {
+                return false;
+            }
+            match parsed.scheme() {
+                "https" => true,
+                "http" => is_loopback_domain,
+                _ => false,
+            }
+        }
+        None => false,
     }
 }
 
 pub async fn test_connection(config: &CollectorConfig) -> Result<(), String> {
     if !is_allowed_collector_endpoint(&config.endpoint) {
-        return Err("远程 Collector 端点必须使用 HTTPS（仅本机 loopback 允许 HTTP）".to_string());
+        return Err("远程 Collector 端点必须使用 HTTPS（仅本机 loopback 允许 HTTP，且禁止元数据/查询参数）".to_string());
     }
     let endpoint = format!("{}/healthz", config.endpoint.trim_end_matches('/'));
-    let response = http_client::client()
+    let mut req = http_client::client()
         .get(endpoint)
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(8));
+    if !config.token.trim().is_empty() {
+        req = req.bearer_auth(config.token.trim());
+    }
+    let response = req
         .send()
         .await
         .map_err(|e| format!("连接失败: {}", e))?;
 
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("访问密码（Token）认证失败（HTTP 401）".to_string());
+    }
     if !response.status().is_success() {
         return Err(format!("服务器返回 HTTP {}", response.status()));
     }
     Ok(())
 }
 
-pub async fn upload_item(config: &CollectorConfig, item: Arc<ClipboardItem>) -> Result<(), String> {
+pub async fn upload_item(
+    config: &CollectorConfig,
+    item: Arc<ClipboardItem>,
+) -> Result<CollectorUploadOutcome, String> {
     if !is_ready(config) || !is_recent(&item, Utc::now().timestamp()) {
-        return Ok(());
+        return Ok(CollectorUploadOutcome::Skipped);
     }
     if !is_allowed_collector_endpoint(&config.endpoint) {
         return Err("远程 Collector 端点必须使用 HTTPS（仅本机 loopback 允许 HTTP）".to_string());
     }
     if item.type_ != "text" && item.type_ != "link" {
-        return Ok(());
+        return Ok(CollectorUploadOutcome::Skipped);
     }
     let Some(raw_content) = item.content.as_deref() else {
-        return Ok(());
+        return Ok(CollectorUploadOutcome::Skipped);
     };
     let trimmed_content = raw_content.trim();
     if trimmed_content.is_empty() {
-        return Ok(());
+        return Ok(CollectorUploadOutcome::Skipped);
     }
     // Never upload detected API keys, JWTs, private keys, or Authorization tokens.
     if crate::core::content_policy::is_sensitive_credential_candidate(trimmed_content) {
-        return Ok(());
+        return Ok(CollectorUploadOutcome::Skipped);
     }
 
     // Pre-truncate safely well below Go Collector's 256 KB request body limit (server stores <= 2000 chars)
@@ -182,7 +254,7 @@ pub async fn upload_item(config: &CollectorConfig, item: Arc<ClipboardItem>) -> 
     if !status.is_success() {
         return Err(format!("服务器返回 HTTP {}", status));
     }
-    Ok(())
+    Ok(CollectorUploadOutcome::Uploaded)
 }
 
 #[cfg(test)]

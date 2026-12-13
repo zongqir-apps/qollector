@@ -233,7 +233,11 @@ pub fn start_input_capture_monitor(
         loop {
             tokio::time::sleep(CAPTURE_POLL_INTERVAL).await;
 
-            if !state.is_enabled() {
+            if manager.is_shutting_down() {
+                break;
+            }
+
+            if !state.is_enabled() || manager.is_capture_suppressed() {
                 pending = None;
                 uia_breaker.reset();
                 store_breaker.reset();

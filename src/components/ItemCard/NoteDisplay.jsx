@@ -7,7 +7,7 @@ function NoteDisplay({
   onStartEditNote, onSaveNote, onCancelNoteEdit,
   variant = 'default',
   focusMode = false,
-  onPreviewStateChange,
+  onPreviewStateChange = undefined,
 }) {
   const { t } = useTranslation();
   const noteTextRef = useRef(null);

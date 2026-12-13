@@ -1,68 +1,22 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Virtuoso } from 'react-virtuoso';
 import {
   ArrowUpDown,
   Check,
-  Code,
-  FileText,
-  Folder,
-  GripVertical,
-  Image,
-  Link,
-  Palette,
   Plus,
   Search,
-  Star,
-  Type,
   X,
-  Copy,
-  Languages,
-  Terminal,
-  Clock3,
 } from 'lucide-react';
-import {
-  formatHistoryCardTime,
-  getContentPreview,
-  getFileList,
-  getFileName,
-  getLinkPreviewTitle,
-  parseUrl,
-  isDateTimeCandidate,
-} from '../../utils/formatters';
-import { isCurlCommand } from '../../utils/curlParser';
-import { getImageThumbnail } from '../../utils/imageHelpers';
 import {
   getCollectionFavoriteItems,
   getUserTags as getUserTagsSvc,
   reorderCollectionFavoriteItems,
   searchItemIds,
 } from '../../services/clipboardService';
-import { getTranslationFromMetadata } from '../../utils/translationHelpers';
 import useAppStore from '../../store/useAppStore';
-import { getSourceApp, getTags } from '../../utils/tagHelpers';
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  rectSortingStrategy,
-  arrayMove,
-  useSortable,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-import {
-  CARD_BACKGROUND_DEFAULT_ID,
-  CARD_BACKGROUND_PRESETS,
-  getCardBackgroundIdFromMetadata,
-  getCardBackgroundPreset,
-  withCardBackgroundInMetadata,
-} from '../../utils/cardBackgrounds';
+import { getTags } from '../../utils/tagHelpers';
+import { withCardBackgroundInMetadata } from '../../utils/cardBackgrounds';
 import {
   PREVIEW_CLICK_DELAY_MS,
   SORT_MODE_LONG_PRESS_MOVE_PX,
@@ -72,90 +26,36 @@ import {
 } from '../../utils/previewInteractionPolicy';
 import { getCardTagPreviewLimit } from '../../utils/cardDensity';
 import {
-  PanelSummaryActionButton,
   PanelSummaryBadge,
   PanelSummaryFeedback,
   PanelSummaryRow,
   PanelSummaryText,
 } from '../shared/PanelSummaryRow';
+import CollectionCard from './CollectionCard';
+
+const CollectionSortableGrid = lazy(() => import('./CollectionSortableGrid'));
 
 const normalizeTag = (value) => (typeof value === 'string' ? value.trim() : '');
-
-const getUserTags = (item) => getTags(item?.tags).filter(tag => !tag.startsWith('AI:'));
+const getUserTags = (item) => getTags(item?.tags).filter((tag) => !tag.startsWith('AI:'));
 const COLLECTION_QUERY_PAGE_SIZE = 200;
 const COLLECTION_SEARCH_DEBOUNCE_MS = 150;
 const OPEN_ENDED_DATE_MAX_TS = 253402300799;
+const VIRTUOSO_INCREASE_VIEWPORT = { top: 200, bottom: 400 };
 
-// Keep same file visual language as Workbench to reduce cognitive switching cost.
-const FileIconLazy = lazy(() =>
-  import('react-file-icon').then(module => ({
-    default: ({ extension, ...props }) => {
-      const { FileIcon, defaultStyles } = module;
-      return <FileIcon extension={extension} {...(defaultStyles[extension] || {})} {...props} />;
-    }
-  }))
+const moveItemInArray = (list, fromIndex, toIndex) => {
+  const next = list.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+};
+
+const CollectionVirtuosoScroller = forwardRef(
+  /** @param {any} props @param {any} ref */
+  function CollectionVirtuosoScroller(props, ref) {
+    const { className = '', ...rest } = props;
+    return <div ref={ref} className={`collection-grid list-mode ${className}`.trim()} {...rest} />;
+  },
 );
-const CodeBlock = lazy(() => import('../CodeBlock/CodeBlock'));
-
-const getExt = (filename) => {
-  const parts = String(filename || '').split('.');
-  return parts.length > 1 ? parts.pop().toLowerCase() : '';
-};
-
-const isFolderPath = (path) => {
-  const raw = String(path || '');
-  if (!raw) return false;
-  if (raw.endsWith('/') || raw.endsWith('\\')) return true;
-  const name = raw.split(/[/\\]/).pop() || '';
-  return !name.includes('.');
-};
-
-const CardTypeIcon = ({ type, hasCodeLanguage, isCurl, isDateTime, hasTranslation }) => {
-  const size = 11;
-  if (isCurl) return <Terminal size={size} />;
-  if (hasCodeLanguage) return <Code size={size} />;
-  if (isDateTime && (type === 'text' || !type)) return <Clock3 size={size} />;
-  if (hasTranslation && (type === 'text' || !type)) return <Languages size={size} />;
-  switch (type) {
-    case 'image': return <Image size={size} />;
-    case 'file': return <FileText size={size} />;
-    case 'link': return <Link size={size} />;
-    default: return <Type size={size} />;
-  }
-};
-
-function SortableCollectionItem({ id, disabled, className, children }) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id, disabled });
-
-  const sortableAttributes = { ...attributes };
-  delete sortableAttributes.role;
-  delete sortableAttributes.tabIndex;
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.6 : 1,
-    zIndex: isDragging ? 200 : 'auto',
-    touchAction: 'none',
-  };
-
-  return (
-    <div ref={setNodeRef} className={className} style={style} {...sortableAttributes} {...listeners}>
-      {children}
-    </div>
-  );
-}
-
-function StaticCollectionItem({ className, children }) {
-  return <div className={className}>{children}</div>;
-}
 
 function CollectionBoard({
   searchQuery,
@@ -183,9 +83,8 @@ function CollectionBoard({
   onFilterStatusChange,
 }) {
   const { t, i18n } = useTranslation();
+  const deletedItemIds = useAppStore((s) => s.deletedItemIds);
   const [selectedCollectionTags, setSelectedCollectionTags] = useState([]);
-  const [translatedItemIds, setTranslatedItemIds] = useState(() => new Set());
-  const [copiedTranslationItemId, setCopiedTranslationItemId] = useState(null);
   const [activeItemId, setActiveItemId] = useState(null);
   const [collectionTagQuery, setCollectionTagQuery] = useState('');
   const [debouncedCollectionTagQuery, setDebouncedCollectionTagQuery] = useState('');
@@ -207,9 +106,12 @@ function CollectionBoard({
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [backendFilteredFavoriteIds, setBackendFilteredFavoriteIds] = useState(null);
   const [showSortEntryToast, setShowSortEntryToast] = useState(false);
+
   const colorPickerRef = useRef(null);
   const collectionGridRef = useRef(null);
+  const virtuosoRef = useRef(null);
   const collectionCardRefsRef = useRef(new Map());
+  const sessionUnfavoritedMapRef = useRef(new Map());
   const collectionSortAnchorRef = useRef(null);
   const collectionSortLongPressTimerRef = useRef(null);
   const collectionSortEntryToastTimerRef = useRef(null);
@@ -220,16 +122,32 @@ function CollectionBoard({
   const suppressNextCardClickRef = useRef(false);
   const reorderSeqRef = useRef(0);
   const isMountedRef = useRef(true);
-  const copiedTranslationTimerRef = useRef(null);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (copiedTranslationTimerRef.current) {
-        clearTimeout(copiedTranslationTimerRef.current);
-      }
     };
   }, []);
+
+  // Purge session-retained unfavorited cards if they are explicitly deleted.
+  useEffect(() => {
+    if (!Array.isArray(deletedItemIds) || deletedItemIds.length === 0) return;
+    if (sessionUnfavoritedMapRef.current.size === 0) return;
+    const deletedSet = new Set(deletedItemIds);
+    let removedAny = false;
+    deletedSet.forEach((id) => {
+      if (sessionUnfavoritedMapRef.current.delete(id)) {
+        removedAny = true;
+      }
+    });
+    if (removedAny) {
+      setBackendItems((current) => current.filter((item) => !deletedSet.has(item.id)));
+    }
+  }, [deletedItemIds]);
+
+  const isBackendBusy = backendLoading || backendFiltering;
+  const backendStateError = backendFilterError || backendError;
   const isCollectionSortMode = !isMiniMode && collectionSortMode;
   const shouldUseDndLayout = !isMiniMode && isCollectionSortMode;
   const effectiveSelectedCollectionTags = useMemo(
@@ -282,7 +200,26 @@ function CollectionBoard({
     getCollectionFavoriteItems()
       .then((results) => {
         if (cancelled) return;
-        setBackendItems(Array.isArray(results) ? results : []);
+        const freshList = Array.isArray(results) ? results : [];
+        const deletedSet = new Set(useAppStore.getState().deletedItemIds || []);
+        const freshIds = new Set(freshList.map((item) => item.id));
+        const retainedMap = sessionUnfavoritedMapRef.current;
+
+        // Reconcile any cards unfavorited during this session so they remain
+        // visible in-place with an outline star until leaving Collection view.
+        if (retainedMap.size > 0) {
+          freshIds.forEach((id) => retainedMap.delete(id));
+          deletedSet.forEach((id) => retainedMap.delete(id));
+          const merged = [...freshList];
+          const entries = Array.from(retainedMap.values()).sort((a, b) => a.index - b.index);
+          entries.forEach(({ item, index }) => {
+            const insertAt = Math.min(Math.max(0, index), merged.length);
+            merged.splice(insertAt, 0, { ...item, is_favorite: false });
+          });
+          setBackendItems(merged);
+        } else {
+          setBackendItems(freshList);
+        }
         setBackendError('');
       })
       .catch((error) => {
@@ -300,6 +237,8 @@ function CollectionBoard({
     };
   }, [itemsRevision, collectionRefreshNonce]);
 
+  // Only re-query user tags when tag query, data revision, or explicit refresh changes —
+  // NOT when local card background patches or drag reorders create a new backendItems array.
   useEffect(() => {
     let cancelled = false;
     getUserTagsSvc(debouncedCollectionTagQuery, 200, { onlyFavorite: true })
@@ -310,7 +249,7 @@ function CollectionBoard({
           return;
         }
         setBackendCollectionUserTags(
-          tags.filter(tag => typeof tag === 'string' && tag.trim() && !tag.startsWith('AI:')),
+          tags.filter((tag) => typeof tag === 'string' && tag.trim() && !tag.startsWith('AI:')),
         );
       })
       .catch((error) => {
@@ -320,7 +259,7 @@ function CollectionBoard({
     return () => {
       cancelled = true;
     };
-  }, [debouncedCollectionTagQuery, backendItems]);
+  }, [debouncedCollectionTagQuery, itemsRevision, collectionRefreshNonce]);
 
   const collectionBackendFilterRequest = useMemo(() => {
     const query = debouncedSearchQuery.trim();
@@ -412,7 +351,7 @@ function CollectionBoard({
   ]);
 
   const orderedFavoriteItems = useMemo(
-    () => backendItems.filter(item => item.is_favorite !== false),
+    () => backendItems.filter((item) => item.is_favorite !== false || sessionUnfavoritedMapRef.current.has(item.id)),
     [backendItems],
   );
 
@@ -494,7 +433,7 @@ function CollectionBoard({
 
   const visibleCollectionTags = useMemo(() => {
     if (!normalizedTagQuery) return allCollectionTags;
-    return allCollectionTags.filter(tag => tag.toLowerCase().includes(normalizedTagQuery));
+    return allCollectionTags.filter((tag) => tag.toLowerCase().includes(normalizedTagQuery));
   }, [allCollectionTags, normalizedTagQuery]);
 
   useEffect(() => {
@@ -510,11 +449,10 @@ function CollectionBoard({
     setSelectedCollectionTags((current) => {
       if (current.length === 0) return current;
       const allowed = new Set(collectionAvailableTags);
-      const next = current.filter(tag => allowed.has(tag));
+      const next = current.filter((tag) => allowed.has(tag));
       return next.length === current.length ? current : next;
     });
   }, [collectionAvailableTags]);
-
 
   useEffect(() => {
     if (!openColorPickerItemId) return undefined;
@@ -547,9 +485,13 @@ function CollectionBoard({
     const targetItem = collectionItems[focusedIndex];
     if (!targetItem?.id) return;
     setActiveItemId(targetItem.id);
+    if (!shouldUseDndLayout && virtuosoRef.current?.scrollToIndex) {
+      virtuosoRef.current.scrollToIndex({ index: focusedIndex, align: 'auto', behavior: 'auto' });
+      return;
+    }
     const node = collectionCardRefsRef.current.get(targetItem.id);
     node?.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
-  }, [focusedIndex, collectionItems]);
+  }, [focusedIndex, collectionItems, shouldUseDndLayout]);
 
   const activeItem = activeItemId ? itemsById.get(activeItemId) : null;
   const truncatedCollectionQuery = useMemo(() => {
@@ -587,65 +529,6 @@ function CollectionBoard({
     isListMode: true,
   });
 
-  const renderCollectionCardFooter = (item, itemTags) => {
-    const userNote = typeof item?.user_note === 'string' ? item.user_note.trim() : '';
-    const translation = getTranslationFromMetadata(item?.metadata);
-    const isPlainTextBody = !(item?.type_ === 'image' && item?.image_paths)
-      && item?.type_ !== 'link'
-      && item?.type_ !== 'file'
-      && !(item?.code_language && item?.content)
-      && !(translatedItemIds.has(item?.id) && translation?.text);
-    // Plain-text body already renders `.compact-card-alias-header`; avoid rendering userNote twice.
-    const showFooterNote = Boolean(userNote) && !isPlainTextBody;
-    const visibleTags = itemTags.slice(0, collectionTagPreviewLimit);
-    const hiddenTagsCount = Math.max(itemTags.length - collectionTagPreviewLimit, 0);
-    if (!showFooterNote && (isMiniMode || itemTags.length === 0)) return null;
-
-    return (
-      <div className="collection-card-footer panel-card-footer">
-        {showFooterNote && (
-          <div
-            className="collection-card-note panel-card-note"
-            title={`${userNote} (${t('item.editNote')} F2)`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onDragStart={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenQuickNote?.(item);
-            }}
-          >
-            {userNote}
-          </div>
-        )}
-        {!isMiniMode && visibleTags.length > 0 && (
-          <div className="collection-card-tags panel-card-tags">
-            {visibleTags.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className={`collection-card-tag panel-card-tag ${selectedCollectionTagSet.has(tag) ? 'active' : ''}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  toggleRailTag(tag);
-                }}
-              >
-                {tag}
-              </button>
-            ))}
-            {hiddenTagsCount > 0 && (
-              <span className="collection-card-tag panel-card-tag more">+{hiddenTagsCount}</span>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
-
   const setCollectionCardRef = useCallback((id, node) => {
     if (!id) return;
     if (node) {
@@ -660,26 +543,30 @@ function CollectionBoard({
     if (!normalized) return;
     setSelectedCollectionTags((current) => {
       if (current.includes(normalized)) {
-        return current.filter(candidate => candidate !== normalized);
+        return current.filter((candidate) => candidate !== normalized);
       }
       return [...current, normalized];
     });
   }, []);
 
-  const isBackendBusy = backendLoading || backendFiltering;
-  const backendStateError = backendFilterError || backendError;
   const shouldShowCollectionMetaRow = isBackendBusy
     || hasCollectionFilterSummary
     || Boolean(tagEditorFeedback)
     || Boolean(backendStateError);
   const canLoadMore = !isBackendBusy && allFavoriteItems.length > collectionItems.length;
+
+  const handleLoadMore = useCallback(() => {
+    if (!canLoadMore) return;
+    setBackendLimit((current) => current + COLLECTION_QUERY_PAGE_SIZE);
+  }, [canLoadMore]);
+
   const handleCollectionGridScroll = useCallback((event) => {
     if (!canLoadMore) return;
     const target = event.currentTarget;
     const remaining = target.scrollHeight - (target.scrollTop + target.clientHeight);
     if (remaining > 120) return;
-    setBackendLimit(current => current + COLLECTION_QUERY_PAGE_SIZE);
-  }, [canLoadMore]);
+    handleLoadMore();
+  }, [canLoadMore, handleLoadMore]);
 
   const handleCollectionTagRailWheel = useCallback((event) => {
     const target = event.currentTarget;
@@ -696,25 +583,21 @@ function CollectionBoard({
   }, []);
 
   const collectionDragEnabled = collectionItems.length > 1 && shouldUseDndLayout;
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
 
   const handleCollectionDragEnd = useCallback((event) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
 
-    const oldIndex = backendItems.findIndex(item => item.id === active.id);
-    const newIndex = backendItems.findIndex(item => item.id === over.id);
+    const oldIndex = backendItems.findIndex((item) => item.id === active.id);
+    const newIndex = backendItems.findIndex((item) => item.id === over.id);
     if (oldIndex < 0 || newIndex < 0) return;
 
-    const nextOrderedItems = arrayMove(backendItems, oldIndex, newIndex);
+    const nextOrderedItems = moveItemInArray(backendItems, oldIndex, newIndex);
     const seq = ++reorderSeqRef.current;
     setBackendItems(nextOrderedItems);
     const orderedIds = nextOrderedItems
-      .filter(item => item.is_favorite !== false)
-      .map(item => item.id);
+      .filter((item) => item.is_favorite !== false)
+      .map((item) => item.id);
     reorderCollectionFavoriteItems(orderedIds).catch(async (error) => {
       console.error('[CollectionBoard] persist favorite order failed:', error);
       if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
@@ -793,22 +676,30 @@ function CollectionBoard({
   }, []);
 
   const handleToggleFavorite = useCallback(async (item) => {
-    if (!item?.id) return;
+    if (!item?.id) return item?.is_favorite;
+    const currentIndex = backendItems.findIndex((candidate) => candidate.id === item.id);
     let nextFavoriteState = !item.is_favorite;
     try {
       const result = await onToggleFavorite?.(item);
       if (typeof result === 'boolean') {
         nextFavoriteState = result;
       }
-      // Keep the card visible in current collection session even after un-favorite,
-      // and only update star state immediately.
+      if (!nextFavoriteState) {
+        // Retain unfavorited card in-place during this collection session so user can undo immediately.
+        sessionUnfavoritedMapRef.current.set(item.id, {
+          item: { ...item, is_favorite: false },
+          index: currentIndex >= 0 ? currentIndex : 0,
+        });
+      } else {
+        sessionUnfavoritedMapRef.current.delete(item.id);
+      }
       patchCollectionItem(item.id, { is_favorite: nextFavoriteState });
       return nextFavoriteState;
     } catch (error) {
       console.error('[CollectionBoard] toggle favorite failed:', error);
       return item.is_favorite;
     }
-  }, [onToggleFavorite, patchCollectionItem]);
+  }, [backendItems, onToggleFavorite, patchCollectionItem]);
 
   const handleSetCardBackground = useCallback(async (item, backgroundId) => {
     if (!item?.id) return;
@@ -831,6 +722,20 @@ function CollectionBoard({
     void handleSetCardBackground(item, backgroundId);
   }, [handleSetCardBackground]);
 
+  const handleToggleColorPicker = useCallback((itemId) => {
+    setOpenColorPickerItemId((current) => (current === itemId ? null : itemId));
+  }, []);
+
+  const handleCopyTranslation = useCallback(async (text) => {
+    if (!text) return false;
+    if (onCopyPlainText) {
+      const ok = await onCopyPlainText(text, 'collection');
+      return ok !== false;
+    }
+    const ok = await useAppStore.getState().handleCopyPlainText(text, 'collection');
+    return ok !== false;
+  }, [onCopyPlainText]);
+
   const handleOpenContextMenuFromKeyboard = useCallback((item, index, keyboardEvent) => {
     if (!item || !onOpenContextMenu) return;
     const rect = keyboardEvent.currentTarget?.getBoundingClientRect?.();
@@ -843,7 +748,6 @@ function CollectionBoard({
       clientY,
     }, 'collection');
   }, [onOpenContextMenu]);
-
 
   const clearCollectionSortLongPressTimer = useCallback(() => {
     if (collectionSortLongPressTimerRef.current) {
@@ -1112,26 +1016,20 @@ function CollectionBoard({
     onOpenQuickNote,
   ]);
 
-  useEffect(() => (
-    () => {
-      clearCollectionSortLongPressTimer();
-    }
-  ), [clearCollectionSortLongPressTimer]);
+  useEffect(() => () => {
+    clearCollectionSortLongPressTimer();
+  }, [clearCollectionSortLongPressTimer]);
 
-  useEffect(() => (
-    () => {
-      clearCollectionCardClickTimer();
-    }
-  ), [clearCollectionCardClickTimer]);
+  useEffect(() => () => {
+    clearCollectionCardClickTimer();
+  }, [clearCollectionCardClickTimer]);
 
-  useEffect(() => (
-    () => {
-      if (collectionSortEntryToastTimerRef.current) {
-        clearTimeout(collectionSortEntryToastTimerRef.current);
-        collectionSortEntryToastTimerRef.current = null;
-      }
+  useEffect(() => () => {
+    if (collectionSortEntryToastTimerRef.current) {
+      clearTimeout(collectionSortEntryToastTimerRef.current);
+      collectionSortEntryToastTimerRef.current = null;
     }
-  ), []);
+  }, []);
 
   useEffect(() => {
     if (!isCollectionSortMode) return undefined;
@@ -1143,54 +1041,6 @@ function CollectionBoard({
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
   }, [handleFinishCollectionSortMode, isCollectionSortMode]);
-
-  const handleCollectionCardPointerDownCapture = useCallback((event) => {
-    if (shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)) {
-      event.stopPropagation();
-    }
-  }, []);
-
-  const handleCollectionCardPointerHandlers = useMemo(() => ({
-    onPointerDown: (event, item) => handleCollectionCardPointerDown(item, event),
-    onPointerMove: handleCollectionCardPointerMove,
-    onPointerUp: handleCollectionCardPointerUp,
-    onPointerCancel: handleCollectionCardPointerUp,
-    onPointerLeave: handleCollectionCardPointerUp,
-  }), [handleCollectionCardPointerDown, handleCollectionCardPointerMove, handleCollectionCardPointerUp]);
-
-  const handleCollectionCardCommonEvents = useMemo(() => ({
-    onContextMenu: (item, index, event) => handleCollectionCardContextMenu(item, index, event),
-    onKeyDown: (item, index, event) => handleCollectionCardKeyDown(item, index, event),
-  }), [handleCollectionCardContextMenu, handleCollectionCardKeyDown]);
-
-  const handleCollectionCardClickEvent = useCallback((item, event) => {
-    handleCollectionCardClick(item, event);
-  }, [handleCollectionCardClick]);
-
-  const isCollectionListMode = true;
-
-  const getCardPointerProps = useCallback((item) => ({
-    onPointerDown: (event) => handleCollectionCardPointerHandlers.onPointerDown(event, item),
-    onPointerMove: handleCollectionCardPointerHandlers.onPointerMove,
-    onPointerUp: handleCollectionCardPointerHandlers.onPointerUp,
-    onPointerCancel: handleCollectionCardPointerHandlers.onPointerCancel,
-    onPointerLeave: handleCollectionCardPointerHandlers.onPointerLeave,
-  }), [handleCollectionCardPointerHandlers]);
-
-  const getCardCommonProps = useCallback((item, index) => ({
-    onClick: (event) => handleCollectionCardClickEvent(item, event),
-    onDoubleClick: (event) => handleCollectionCardDoubleClick(item, event),
-    onContextMenu: (event) => handleCollectionCardCommonEvents.onContextMenu(item, index, event),
-    onKeyDown: (event) => handleCollectionCardCommonEvents.onKeyDown(item, index, event),
-    onPointerDownCapture: handleCollectionCardPointerDownCapture,
-    ...getCardPointerProps(item),
-  }), [
-    getCardPointerProps,
-    handleCollectionCardClickEvent,
-    handleCollectionCardDoubleClick,
-    handleCollectionCardCommonEvents,
-    handleCollectionCardPointerDownCapture,
-  ]);
 
   useLayoutEffect(() => {
     if (!isCollectionSortMode) return;
@@ -1247,294 +1097,93 @@ function CollectionBoard({
     };
   }, [isCollectionSortMode]);
 
-  const renderCardBody = useCallback((item) => {
-    if (item.type_ === 'image' && item.image_paths) {
-      return (
-        <div className="collection-card-image panel-card-content-image">
-          <img className="panel-card-content-image-media" src={getImageThumbnail(item.image_paths)} alt="" loading="lazy" />
-          {item.ocr_text && (
-            <div className="collection-card-image-ocr panel-card-image-ocr">{getContentPreview(item.ocr_text, 140)}</div>
-          )}
-        </div>
-      );
-    }
+  const rowGap = isMiniMode ? 2 : 4;
 
-    if (item.type_ === 'link') {
-      const parsed = parseUrl(item.content || '');
-      if (parsed) {
-        const title = getLinkPreviewTitle(item) || parsed.domain;
-        return (
-          <div className="collection-card-link panel-card-content-link">
-            <div className="collection-card-link-title panel-card-link-title">{title}</div>
-            <div className="collection-card-link-meta panel-card-link-meta">{parsed.domain}{parsed.path || ''}</div>
-          </div>
-        );
-      }
-    }
-
-    if (item.type_ === 'file') {
-      const files = getFileList(item.content || '');
-      const visibleCount = isMiniMode ? 1 : 2;
-      const visibleFiles = files.slice(0, visibleCount);
-      return (
-        <div className="collection-card-files panel-card-content-files">
-          {visibleFiles.map((filePath, index) => {
-            const name = getFileName(filePath);
-            const isFolder = isFolderPath(filePath);
-            const ext = getExt(name);
-            return (
-              <div key={`${filePath}-${index}`} className="collection-card-file-item panel-card-file-item">
-                {isFolder ? (
-                  <Folder size={14} color="#f5c542" fill="#f5c542" className="file-icon panel-card-file-icon" />
-                ) : (
-                  <Suspense fallback={<FileText size={14} className="file-icon panel-card-file-icon" />}>
-                    <div className="file-icon panel-card-file-icon" style={{ width: 14 }}>
-                      <FileIconLazy extension={ext} />
-                    </div>
-                  </Suspense>
-                )}
-                <span className="file-name panel-card-file-name" title={name}>{name}</span>
-                {!isFolder && ext && <span className="file-ext panel-card-file-ext">{ext}</span>}
-              </div>
-            );
-          })}
-          {files.length > visibleFiles.length && (
-            <div className="collection-card-file-more panel-card-file-more">+{files.length - visibleFiles.length}</div>
-          )}
-        </div>
-      );
-    }
-
-    const translation = getTranslationFromMetadata(item.metadata);
-    if (translatedItemIds.has(item.id) && translation?.text) {
-      return (
-        <div className="collection-card-text panel-card-content-text collection-card-translated">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '4px', fontSize: '10px', color: 'var(--primary-color)', fontWeight: 500 }}>
-            <Languages size={10} />
-            <span>{t('item.translatedText')} ({translation.source_lang} ➔ {translation.target_lang})</span>
-          </div>
-          {getContentPreview(translation.text)}
-        </div>
-      );
-    }
-
-    if (item.code_language && item.content) {
-      return (
-        <Suspense fallback={<div className="collection-card-text panel-card-content-text">{getContentPreview(item.content || '')}</div>}>
-          <CodeBlock code={item.content} language={item.code_language} maxLines={isCollectionListMode ? 3 : 6} compact />
-        </Suspense>
-      );
-    }
-
-    const userNote = typeof item?.user_note === 'string' ? item.user_note.trim() : '';
-    return (
-      <div className="collection-card-text panel-card-content-text">
-        {userNote && (
-          <div
-            className="compact-card-alias-header"
-            title={`${userNote} (${t('item.editNote')} F2)`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onDragStart={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenQuickNote?.(item);
-            }}
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-            }}
-          >
-            <span className="compact-card-alias-tag">{userNote}</span>
-          </div>
-        )}
-        {getContentPreview(item.content || item.ocr_text || '')}
-      </div>
-    );
-  }, [isCollectionListMode, isMiniMode, onOpenQuickNote, translatedItemIds, t]);
-
-  const renderCollectionCard = (item, index) => {
-    const itemTags = getUserTags(item);
-    const sourceApp = getSourceApp(item.metadata);
-    const translation = getTranslationFromMetadata(item.metadata);
-    const isTranslated = translatedItemIds.has(item.id);
-    const cardBackground = getCardBackgroundPreset(getCardBackgroundIdFromMetadata(item.metadata));
-    const hasCustomCardBackground = cardBackground.id !== CARD_BACKGROUND_DEFAULT_ID;
-    const showColorPicker = openColorPickerItemId === item.id;
+  const renderCardElement = useCallback((item, index) => {
     const isSelected = selectedItemIdSet.has(item.id);
     const selectionClassName = isSelected
       ? (selectedItemIds.length > 1 ? 'multi-selected' : 'selected')
       : '';
-
-    const isCurl = item.type_ === 'text' && Boolean(item.content) && isCurlCommand(item.content);
-    const isDateTime = item.type_ === 'text' && Boolean(item.content) && isDateTimeCandidate(item.content);
-
     return (
-      <article
-        ref={(node) => setCollectionCardRef(item.id, node)}
-        data-item-id={item.id}
-        className={`
-          collection-card
-          panel-card-shell
-          list-mode
-          ${activeItemId === item.id ? 'active' : ''}
-          ${selectionClassName}
-          ${isCollectionSortMode ? 'sort-mode' : ''}
-          ${isCollectionSortMode && collectionSortAnchorItemId === item.id ? 'sort-anchor' : ''}
-          ${hasCustomCardBackground ? 'custom-bg' : ''}
-        `.trim()}
-        style={hasCustomCardBackground ? { '--collection-card-accent': cardBackground.accent } : undefined}
-        role="button"
-        tabIndex={0}
-        aria-label={t('collection.activeCardHint')}
-        aria-pressed={activeItemId === item.id || isSelected}
-        {...getCardCommonProps(item, index)}
-      >
-        <div className="collection-card-head panel-card-header">
-          <div className="collection-card-head-left panel-card-head-main">
-            {isCollectionSortMode && (
-              <span className="collection-sort-grip" aria-hidden="true" title={t('collection.dragHandle')}>
-                <GripVertical size={12} />
-              </span>
-            )}
-            <span className="collection-card-type-icon panel-card-type-icon" aria-hidden="true">
-              <CardTypeIcon
-                type={item.type_}
-                hasCodeLanguage={Boolean(item.code_language)}
-                isCurl={isCurl}
-                isDateTime={isDateTime}
-                hasTranslation={Boolean(translation)}
-              />
-            </span>
-            <div className="collection-card-meta panel-card-meta">
-              <span className="collection-card-time panel-card-time">
-                {formatHistoryCardTime(item.updated_at, i18n.language, timeTick, t('item.justNow'))}
-              </span>
-              {sourceApp && (
-                <span className="collection-card-source panel-card-source" title={sourceApp}>{sourceApp}</span>
-              )}
-            </div>
-          </div>
-          <div className="collection-card-actions panel-card-actions panel-card-actions--hover-reveal" ref={showColorPicker ? colorPickerRef : null}>
-            {translation && (
-              <button
-                type="button"
-                className={`panel-card-action-btn ${isTranslated ? 'is-active translate' : 'translate'}`}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setTranslatedItemIds((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(item.id)) next.delete(item.id);
-                    else next.add(item.id);
-                    return next;
-                  });
-                }}
-                title={isTranslated ? t('item.showOriginal') : t('item.showTranslation')}
-                aria-label={isTranslated ? t('item.showOriginal') : t('item.showTranslation')}
-              >
-                <Languages size={12} />
-              </button>
-            )}
-            {translation && (
-              <button
-                type="button"
-                className="panel-card-action-btn copy-trans"
-                onClick={async (event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const ok = onCopyPlainText
-                    ? await onCopyPlainText(translation.text, 'collection')
-                    : await useAppStore.getState().handleCopyPlainText(translation.text, 'collection');
-                  if (!ok) return;
-                  setCopiedTranslationItemId(item.id);
-                  if (copiedTranslationTimerRef.current) clearTimeout(copiedTranslationTimerRef.current);
-                  copiedTranslationTimerRef.current = setTimeout(() => setCopiedTranslationItemId(null), 1500);
-                }}
-                title={t('item.copyTranslation')}
-                aria-label={t('item.copyTranslation')}
-              >
-                {copiedTranslationItemId === item.id ? <Check size={12} /> : <Copy size={12} />}
-              </button>
-            )}
-            <button
-              type="button"
-              className={`panel-card-action-btn ${item.is_favorite ? 'is-active favorite' : 'favorite'}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                void handleToggleFavorite(item);
-              }}
-              title={item.is_favorite ? t('item.unfavorite') : t('item.favorite')}
-              aria-label={item.is_favorite ? t('item.unfavorite') : t('item.favorite')}
-            >
-              <Star size={12} fill={item.is_favorite ? 'currentColor' : 'none'} />
-            </button>
-            <button
-              type="button"
-              className={`panel-card-action-btn ${hasCustomCardBackground ? 'is-active color' : 'color'}`}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                setOpenColorPickerItemId((current) => (
-                  current === item.id ? null : item.id
-                ));
-              }}
-              title={t('item.cardBackground.button')}
-              aria-label={t('item.cardBackground.button')}
-            >
-              <Palette size={12} />
-            </button>
-            {showColorPicker && (
-              <div
-                className="compact-card-color-picker"
-                onPointerDown={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
-                onDragStart={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
-                onClick={(event) => event.stopPropagation()}
-              >
-                {CARD_BACKGROUND_PRESETS.map((preset) => {
-                  const isActive = preset.id === cardBackground.id;
-                  const isDefault = preset.id === CARD_BACKGROUND_DEFAULT_ID;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`compact-card-color-dot ${isActive ? 'active' : ''} ${isDefault ? 'default' : ''}`}
-                      style={!isDefault ? { '--card-color-dot': preset.dot } : undefined}
-                      title={t(preset.labelKey)}
-                      aria-label={t(preset.labelKey)}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        handleBackgroundSelect(item, preset.id);
-                      }}
-                    >
-                      {isDefault && <span className="compact-card-color-dot-reset"></span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-        <div className="collection-card-body panel-card-body">
-          {renderCardBody(item)}
-        </div>
-        {renderCollectionCardFooter(item, itemTags)}
-      </article>
+      <CollectionCard
+        item={item}
+        index={index}
+        isMiniMode={isMiniMode}
+        timeTick={timeTick}
+        isActive={activeItemId === item.id}
+        isSelected={isSelected}
+        selectionClassName={selectionClassName}
+        isSortMode={isCollectionSortMode}
+        isSortAnchor={collectionSortAnchorItemId === item.id}
+        isColorPickerOpen={openColorPickerItemId === item.id}
+        selectedCollectionTagSet={selectedCollectionTagSet}
+        collectionTagPreviewLimit={collectionTagPreviewLimit}
+        registerCardRef={setCollectionCardRef}
+        colorPickerRef={colorPickerRef}
+        onCardClick={handleCollectionCardClick}
+        onCardDoubleClick={handleCollectionCardDoubleClick}
+        onCardContextMenu={handleCollectionCardContextMenu}
+        onCardKeyDown={handleCollectionCardKeyDown}
+        onCardPointerDown={handleCollectionCardPointerDown}
+        onCardPointerMove={handleCollectionCardPointerMove}
+        onCardPointerUp={handleCollectionCardPointerUp}
+        onToggleFavorite={handleToggleFavorite}
+        onToggleColorPicker={handleToggleColorPicker}
+        onBackgroundSelect={handleBackgroundSelect}
+        onToggleRailTag={toggleRailTag}
+        onOpenQuickNote={onOpenQuickNote}
+        onCopyTranslation={handleCopyTranslation}
+      />
     );
-  };
+  }, [
+    selectedItemIdSet,
+    selectedItemIds.length,
+    isMiniMode,
+    timeTick,
+    activeItemId,
+    isCollectionSortMode,
+    collectionSortAnchorItemId,
+    openColorPickerItemId,
+    selectedCollectionTagSet,
+    collectionTagPreviewLimit,
+    setCollectionCardRef,
+    handleCollectionCardClick,
+    handleCollectionCardDoubleClick,
+    handleCollectionCardContextMenu,
+    handleCollectionCardKeyDown,
+    handleCollectionCardPointerDown,
+    handleCollectionCardPointerMove,
+    handleCollectionCardPointerUp,
+    handleToggleFavorite,
+    handleToggleColorPicker,
+    handleBackgroundSelect,
+    toggleRailTag,
+    onOpenQuickNote,
+    handleCopyTranslation,
+  ]);
+
+  const computeCollectionItemKey = useCallback(
+    (index) => collectionItems[index]?.id ?? index,
+    [collectionItems],
+  );
+
+  const renderVirtualCollectionItem = useCallback((index) => {
+    const item = collectionItems[index];
+    if (!item) return null;
+    return (
+      <div className="collection-grid-item" style={{ paddingBottom: `${rowGap}px` }}>
+        {renderCardElement(item, index)}
+      </div>
+    );
+  }, [collectionItems, rowGap, renderCardElement]);
+
+  const collectionVirtuosoComponents = useMemo(() => ({
+    Scroller: CollectionVirtuosoScroller,
+  }), []);
+
+  const handleCollectionScrollerRef = useCallback((el) => {
+    collectionGridRef.current = el;
+  }, []);
 
   return (
     <section
@@ -1641,43 +1290,43 @@ function CollectionBoard({
               )}
             </div>
           </div>
-        {isCollectionSortMode && (
-          <div className="collection-sort-banner" role="status" aria-live="polite">
-            <span className="collection-sort-banner-text">{t('collection.sortModeHint')}</span>
-            <span className="collection-sort-banner-key">Esc</span>
-            <button
-              type="button"
-              className="collection-sort-toggle active"
-              onClick={handleFinishCollectionSortMode}
-              title={t('collection.finishSortMode')}
-              aria-label={t('collection.finishSortMode')}
-              aria-pressed
-            >
-              <ArrowUpDown size={12} />
-              <span>{t('collection.finishSortMode')}</span>
-            </button>
-          </div>
-        )}
-        {shouldShowCollectionMetaRow && (
-          <PanelSummaryRow className="collection-tag-rail-meta">
-            {isBackendBusy && (
-              <PanelSummaryBadge className="is-busy panel-summary-item--status">{t('search.searching')}</PanelSummaryBadge>
-            )}
-            {hasCollectionFilterSummary && (
-              <PanelSummaryText className="collection-filter-summary panel-summary-item--primary">
-                {collectionFilterSummaryParts.join(' · ')}
-              </PanelSummaryText>
-            )}
-            {tagEditorFeedback && (
-              <PanelSummaryFeedback className="collection-tag-feedback panel-summary-item--feedback">{tagEditorFeedback}</PanelSummaryFeedback>
-            )}
-            {backendStateError && (
-              <PanelSummaryFeedback className="collection-tag-feedback panel-summary-item--feedback" title={backendStateError}>
-                {t('collection.queryFailed')}
-              </PanelSummaryFeedback>
-            )}
-          </PanelSummaryRow>
-        )}
+          {isCollectionSortMode && (
+            <div className="collection-sort-banner" role="status" aria-live="polite">
+              <span className="collection-sort-banner-text">{t('collection.sortModeHint')}</span>
+              <span className="collection-sort-banner-key">Esc</span>
+              <button
+                type="button"
+                className="collection-sort-toggle active"
+                onClick={handleFinishCollectionSortMode}
+                title={t('collection.finishSortMode')}
+                aria-label={t('collection.finishSortMode')}
+                aria-pressed
+              >
+                <ArrowUpDown size={12} />
+                <span>{t('collection.finishSortMode')}</span>
+              </button>
+            </div>
+          )}
+          {shouldShowCollectionMetaRow && (
+            <PanelSummaryRow className="collection-tag-rail-meta">
+              {isBackendBusy && (
+                <PanelSummaryBadge className="is-busy panel-summary-item--status">{t('search.searching')}</PanelSummaryBadge>
+              )}
+              {hasCollectionFilterSummary && (
+                <PanelSummaryText className="collection-filter-summary panel-summary-item--primary">
+                  {collectionFilterSummaryParts.join(' · ')}
+                </PanelSummaryText>
+              )}
+              {tagEditorFeedback && (
+                <PanelSummaryFeedback className="collection-tag-feedback panel-summary-item--feedback">{tagEditorFeedback}</PanelSummaryFeedback>
+              )}
+              {backendStateError && (
+                <PanelSummaryFeedback className="collection-tag-feedback panel-summary-item--feedback" title={backendStateError}>
+                  {t('collection.queryFailed')}
+                </PanelSummaryFeedback>
+              )}
+            </PanelSummaryRow>
+          )}
         </div>
       )}
 
@@ -1721,35 +1370,39 @@ function CollectionBoard({
             {t('toolbar.clearFilter')}
           </button>
         </div>
-      ) : (
+      ) : shouldUseDndLayout ? (
         <div
           ref={collectionGridRef}
           className="collection-grid list-mode"
           onScroll={handleCollectionGridScroll}
         >
-          {shouldUseDndLayout ? (
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
+          <Suspense fallback={null}>
+            <CollectionSortableGrid
+              items={collectionItems}
+              itemIds={collectionItemIds}
+              dragEnabled={collectionDragEnabled}
               onDragEnd={handleCollectionDragEnd}
-            >
-              <SortableContext items={collectionItemIds} strategy={rectSortingStrategy}>
-                {collectionItems.map((item, index) => (
-                  <SortableCollectionItem key={item.id} id={item.id} disabled={!collectionDragEnabled} className="collection-grid-item">
-                    {renderCollectionCard(item, index)}
-                  </SortableCollectionItem>
-                ))}
-              </SortableContext>
-            </DndContext>
-          ) : (
-            <>
-              {collectionItems.map((item, index) => (
-                <StaticCollectionItem key={item.id} className="collection-grid-item">
-                  {renderCollectionCard(item, index)}
-                </StaticCollectionItem>
-              ))}
-            </>
+              renderCard={renderCardElement}
+            />
+          </Suspense>
+          {isBackendBusy && (
+            <div className="collection-load-more-hint">{t('collection.loadingMore')}</div>
           )}
+        </div>
+      ) : (
+        <div className="collection-virtuoso-host">
+          <Virtuoso
+            ref={virtuosoRef}
+            className="collection-virtuoso"
+            scrollerRef={handleCollectionScrollerRef}
+            components={collectionVirtuosoComponents}
+            totalCount={collectionItems.length}
+            initialItemCount={Math.min(collectionItems.length, 12)}
+            computeItemKey={computeCollectionItemKey}
+            itemContent={renderVirtualCollectionItem}
+            endReached={handleLoadMore}
+            increaseViewportBy={VIRTUOSO_INCREASE_VIEWPORT}
+          />
           {isBackendBusy && (
             <div className="collection-load-more-hint">{t('collection.loadingMore')}</div>
           )}

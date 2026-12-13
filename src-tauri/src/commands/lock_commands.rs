@@ -154,6 +154,7 @@ pub async fn verify_lock_password(
     lock_state: State<'_, Arc<AppLockState>>,
     password: String,
 ) -> Result<bool, String> {
+    let _verify_guard = lock_state.lock_verify_gate().await;
     lock_state.check_rate_limit()?;
     let mut config = ai_state
         .config_repo
@@ -179,8 +180,15 @@ pub async fn verify_lock_password(
                         tokio::task::spawn_blocking(move || encode_password_hash(&pwd_upgrade))
                             .await
                     {
-                        config.lock_password_hash = Some(upgraded_hash);
-                        let _ = ai_state.config_repo.save_general_config(&config).await;
+                        let _general_guard = ai_state.config_repo.lock_general_config().await;
+                        if let Ok(Some(mut latest)) =
+                            ai_state.config_repo.load_general_config().await
+                        {
+                            if latest.lock_password_hash.as_deref() == Some(hash.as_str()) {
+                                latest.lock_password_hash = Some(upgraded_hash);
+                                let _ = ai_state.config_repo.save_general_config(&latest).await;
+                            }
+                        }
                     }
                 }
                 lock_state.record_success();
@@ -205,6 +213,9 @@ pub async fn set_lock_password(
     new_password: String,
 ) -> Result<(), String> {
     lock_state.ensure_unlocked()?;
+    let _verify_guard = lock_state.lock_verify_gate().await;
+    lock_state.check_rate_limit()?;
+    let _general_guard = ai_state.config_repo.lock_general_config().await;
     let mut config = ai_state
         .config_repo
         .load_general_config()
@@ -219,8 +230,10 @@ pub async fn set_lock_password(
                 .await
                 .map_err(|e| format!("password verification task failed: {}", e))?;
         if !verified {
+            lock_state.record_failure();
             return Err("旧密码不正确".to_string());
         }
+        lock_state.reset_rate_limit();
     }
 
     // 设置或清除密码

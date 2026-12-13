@@ -6,9 +6,9 @@ import './MarkdownView.css';
 function MarkdownView({
   content = '',
   className = '',
-  onDoubleClick,
-  onKeyDown,
-  title,
+  onDoubleClick = undefined,
+  onKeyDown = undefined,
+  title = undefined,
   tabIndex = 0,
 }) {
   const htmlContent = useMemo(() => renderMarkdownToHtml(content), [content]);

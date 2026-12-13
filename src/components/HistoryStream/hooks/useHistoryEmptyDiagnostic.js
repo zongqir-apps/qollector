@@ -7,7 +7,6 @@ export default function useHistoryEmptyDiagnostic({
   selectedType,
   selectedTags,
   showFavoritesOnly,
-  selectedDateRange,
   t,
   setSearchQuery,
   setSelectedType,
@@ -15,14 +14,11 @@ export default function useHistoryEmptyDiagnostic({
   setShowFavoritesOnly,
   setShowTagFilter,
   setTagSearchQuery,
-  clearDateFilter,
-  clearActiveFilterView,
 }) {
   const hasStructuredFilters = Boolean(
     selectedTags.length > 0
     || selectedType !== 'all'
-    || showFavoritesOnly
-    || selectedDateRange,
+    || showFavoritesOnly,
   );
 
   const activeFilterDescriptions = useMemo(() => {
@@ -36,25 +32,11 @@ export default function useHistoryEmptyDiagnostic({
     if (showFavoritesOnly) {
       descriptions.push(t('search.empty.filterFavorites'));
     }
-    if (selectedDateRange) {
-      const datePresetLabelMap = {
-        today: t('toolbar.dateToday'),
-        yesterday: t('toolbar.dateYesterday'),
-        '7d': t('toolbar.dateLast7Days'),
-        '30d': t('toolbar.dateLast30Days'),
-      };
-      descriptions.push(t('search.empty.filterDate', {
-        range: selectedDateRange.preset === 'custom'
-          ? t('toolbar.dateCustomRange')
-          : (datePresetLabelMap[selectedDateRange.preset] || t('toolbar.dateCustomRange')),
-      }));
-    }
     return descriptions;
   }, [
     selectedType,
     selectedTags.length,
     showFavoritesOnly,
-    selectedDateRange,
     t,
   ]);
 
@@ -65,8 +47,6 @@ export default function useHistoryEmptyDiagnostic({
     setShowFavoritesOnly(false);
     setShowTagFilter(false);
     setTagSearchQuery('');
-    clearDateFilter();
-    clearActiveFilterView();
   }, [
     setSearchQuery,
     setSelectedType,
@@ -74,8 +54,6 @@ export default function useHistoryEmptyDiagnostic({
     setShowFavoritesOnly,
     setShowTagFilter,
     setTagSearchQuery,
-    clearDateFilter,
-    clearActiveFilterView,
   ]);
 
   const emptyDiagnostic = useMemo(() => {

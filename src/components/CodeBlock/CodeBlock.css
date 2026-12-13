@@ -1,4 +1,35 @@
-/* highlight.js CSS is loaded dynamically in CodeBlock.jsx */
+/* Theme-aware syntax highlighting tokens (light & dark) */
+:root {
+  --hljs-fg: #24292e;
+  --hljs-keyword: #0550ae;
+  --hljs-string: #0a3069;
+  --hljs-number: #116329;
+  --hljs-comment: #6e7781;
+  --hljs-title: #8250df;
+  --hljs-attr: #953800;
+  --hljs-type: #0a6c74;
+  --hljs-meta: #57606a;
+  --hljs-addition-fg: #116329;
+  --hljs-addition-bg: rgba(46, 160, 67, 0.14);
+  --hljs-deletion-fg: #82071e;
+  --hljs-deletion-bg: rgba(248, 81, 73, 0.14);
+}
+
+:root.dark-mode {
+  --hljs-fg: #dcdcdc;
+  --hljs-keyword: #569cd6;
+  --hljs-string: #d69d85;
+  --hljs-number: #b5cea8;
+  --hljs-comment: #6a9955;
+  --hljs-title: #dcdcaa;
+  --hljs-attr: #9cdcfe;
+  --hljs-type: #4ec9b0;
+  --hljs-meta: #9b9b9b;
+  --hljs-addition-fg: #b5cea8;
+  --hljs-addition-bg: rgba(20, 66, 18, 0.55);
+  --hljs-deletion-fg: #f48771;
+  --hljs-deletion-bg: rgba(102, 0, 0, 0.45);
+}
 
 .code-block {
   position: relative;
@@ -19,6 +50,74 @@
   font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
   white-space: pre;
   tab-size: 4;
+  color: var(--hljs-fg);
+}
+
+.code-block .hljs {
+  background: transparent;
+  color: var(--hljs-fg);
+}
+
+.code-block .hljs-keyword,
+.code-block .hljs-selector-tag,
+.code-block .hljs-literal,
+.code-block .hljs-section,
+.code-block .hljs-link {
+  color: var(--hljs-keyword);
+}
+
+.code-block .hljs-string,
+.code-block .hljs-regexp,
+.code-block .hljs-template-variable {
+  color: var(--hljs-string);
+}
+
+.code-block .hljs-number,
+.code-block .hljs-symbol,
+.code-block .hljs-bullet {
+  color: var(--hljs-number);
+}
+
+.code-block .hljs-comment,
+.code-block .hljs-quote {
+  color: var(--hljs-comment);
+  font-style: italic;
+}
+
+.code-block .hljs-title,
+.code-block .hljs-title\.function_,
+.code-block .hljs-function {
+  color: var(--hljs-title);
+}
+
+.code-block .hljs-attr,
+.code-block .hljs-attribute,
+.code-block .hljs-variable,
+.code-block .hljs-property,
+.code-block .hljs-params {
+  color: var(--hljs-attr);
+}
+
+.code-block .hljs-type,
+.code-block .hljs-built_in,
+.code-block .hljs-class,
+.code-block .hljs-title\.class_ {
+  color: var(--hljs-type);
+}
+
+.code-block .hljs-meta,
+.code-block .hljs-doctag {
+  color: var(--hljs-meta);
+}
+
+.code-block .hljs-addition {
+  color: var(--hljs-addition-fg);
+  background: var(--hljs-addition-bg);
+}
+
+.code-block .hljs-deletion {
+  color: var(--hljs-deletion-fg);
+  background: var(--hljs-deletion-bg);
 }
 
 .code-block.compact {

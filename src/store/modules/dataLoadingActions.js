@@ -6,13 +6,18 @@ import {
   logItemsMemoryProbe,
   mergeUniqueById,
 } from './historyListRuntime';
-import {
-  clearHistorySnapshot,
-  persistHistorySnapshot,
-} from './historySnapshot';
 import { buildItemDerivations } from './itemsIndex';
 
 let loadItemsRequestSeq = 0;
+let lastLoadItemsCompletedAt = 0;
+const FOCUS_FULL_REFRESH_FALLBACK_MS = 60_000;
+
+const isDevRuntime = () => Boolean(/** @type {{ env?: { DEV?: boolean } }} */ (import.meta).env?.DEV);
+const devLog = (...args) => {
+  if (isDevRuntime()) {
+    console.log(...args);
+  }
+};
 
 const createCodeLanguageBatchUpdater = (set) => {
   let pendingById = new Map();
@@ -59,14 +64,14 @@ export const createDataLoadingActions = (set, get) => ({
   loadItems: async () => {
     const requestSeq = ++loadItemsRequestSeq;
     const startRevision = get().itemsRevision;
-    console.log('[Perf:Store] loadItems START at', performance.now().toFixed(1), 'ms');
+    devLog('[Perf:Store] loadItems START at', performance.now().toFixed(1), 'ms');
     try {
       const pageSize = getItemsPageSize();
       const memoryCap = getItemsMemoryCap();
       // Preserve loaded pagination depth on window-focus refreshes instead of collapsing back to 1 page.
       const currentLoadedCount = Array.isArray(get().items) ? get().items.length : 0;
       const fetchLimit = Math.min(memoryCap, Math.max(pageSize, currentLoadedCount));
-      console.log('[Perf:Store] Calling getRecentItemsLight at', performance.now().toFixed(1), 'ms');
+      devLog('[Perf:Store] Calling getRecentItemsLight at', performance.now().toFixed(1), 'ms');
       let result;
       try {
         result = await getRecentItemsLight(fetchLimit);
@@ -74,15 +79,15 @@ export const createDataLoadingActions = (set, get) => ({
         console.warn('[Perf:Store] getRecentItemsLight failed, falling back to getRecentItems:', lightError);
         result = await getRecentItems(fetchLimit);
       }
-      console.log('[Perf:Store] items returned', result.length, 'items at', performance.now().toFixed(1), 'ms');
+      devLog('[Perf:Store] items returned', result.length, 'items at', performance.now().toFixed(1), 'ms');
       if (requestSeq !== loadItemsRequestSeq) {
-        console.log('[Perf:Store] drop stale loadItems result before merge', { requestSeq, latest: loadItemsRequestSeq });
+        devLog('[Perf:Store] drop stale loadItems result before merge', { requestSeq, latest: loadItemsRequestSeq });
         return;
       }
       // If a local mutation occurred while this fetch was in-flight, discard the pre-mutation
       // snapshot and schedule a clean refresh so deletions/edits are never resurrected.
       if (get().itemsRevision !== startRevision) {
-        console.log('[Perf:Store] itemsRevision changed during loadItems; re-fetching fresh snapshot');
+        devLog('[Perf:Store] itemsRevision changed during loadItems; re-fetching fresh snapshot');
         setTimeout(() => {
           if (requestSeq === loadItemsRequestSeq) {
             void get().loadItems();
@@ -94,7 +99,8 @@ export const createDataLoadingActions = (set, get) => ({
       const { loading } = get();
       const mergedItems = mergeUniqueById([], result);
 
-      console.log('[Perf:Store] Setting items state at', performance.now().toFixed(1), 'ms');
+      devLog('[Perf:Store] Setting items state at', performance.now().toFixed(1), 'ms');
+      lastLoadItemsCompletedAt = Date.now();
       set((state) => ({
         items: mergedItems,
         ...buildItemDerivations(mergedItems),
@@ -102,11 +108,6 @@ export const createDataLoadingActions = (set, get) => ({
         historyLoadStopReason: null,
         itemsRevision: state.itemsRevision + 1,
       }));
-      if (get().lockStatusLoaded && !get().hasPassword) {
-        persistHistorySnapshot(mergedItems);
-      } else {
-        clearHistorySnapshot();
-      }
 
       logItemsMemoryProbe('loadItems', mergedItems, {
         fetched: result.length,
@@ -114,7 +115,7 @@ export const createDataLoadingActions = (set, get) => ({
         fetchLimit,
       });
 
-      console.log('[Perf:Store] Calling detectAndUpdateCodeLanguage at', performance.now().toFixed(1), 'ms');
+      devLog('[Perf:Store] Calling detectAndUpdateCodeLanguage at', performance.now().toFixed(1), 'ms');
       const queueCodeLanguageUpdate = createCodeLanguageBatchUpdater(set);
       detectAndUpdateCodeLanguage(mergedItems, (id, lang) => {
         if (requestSeq !== loadItemsRequestSeq) return;
@@ -125,11 +126,11 @@ export const createDataLoadingActions = (set, get) => ({
       // Avoid front-end list scanning auto generation here to prevent duplicate AI requests.
 
       if (loading && requestSeq === loadItemsRequestSeq) {
-        console.log('[Perf:Store] Setting loading=false at', performance.now().toFixed(1), 'ms');
+        devLog('[Perf:Store] Setting loading=false at', performance.now().toFixed(1), 'ms');
         set({ loading: false });
       }
 
-      console.log('[Perf:Store] loadItems COMPLETE at', performance.now().toFixed(1), 'ms');
+      devLog('[Perf:Store] loadItems COMPLETE at', performance.now().toFixed(1), 'ms');
     } catch (error) {
       if (requestSeq !== loadItemsRequestSeq) return;
       console.error('[Perf:Store] loadItems ERROR at', performance.now().toFixed(1), 'ms:', error);
@@ -166,11 +167,6 @@ export const createDataLoadingActions = (set, get) => ({
         };
       });
       if (mergedItemsSnapshot) {
-        if (get().lockStatusLoaded && !get().hasPassword) {
-          persistHistorySnapshot(mergedItemsSnapshot);
-        } else {
-          clearHistorySnapshot();
-        }
         logItemsMemoryProbe('loadMore', mergedItemsSnapshot, {
           fetched: more.length,
           offset: requestOffset,
@@ -187,6 +183,36 @@ export const createDataLoadingActions = (set, get) => ({
       console.error('加载更多失败:', error);
     } finally {
       set({ loadingMore: false });
+    }
+  },
+
+  syncItemsIfStale: async () => {
+    const state = get();
+    const currentItems = Array.isArray(state.items) ? state.items : [];
+    if (currentItems.length === 0) {
+      await get().loadItems();
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastLoadItemsCompletedAt >= FOCUS_FULL_REFRESH_FALLBACK_MS) {
+      await get().loadItems();
+      return;
+    }
+
+    try {
+      const latestHead = await getRecentItemsLight(1);
+      const topRemote = Array.isArray(latestHead) ? latestHead[0] : null;
+      const topLocal = currentItems[0] || null;
+      const changed = (
+        (topRemote?.id || null) !== (topLocal?.id || null)
+        || Number(topRemote?.updated_at || 0) !== Number(topLocal?.updated_at || 0)
+      );
+      if (changed) {
+        await get().loadItems();
+      }
+    } catch {
+      await get().loadItems();
     }
   },
 });

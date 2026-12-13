@@ -13,7 +13,7 @@ import { getSourceApp } from '../../utils/tagHelpers';
 import { isQollectManagedSource } from '../../utils/sourceConstants';
 import { SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK } from './platformSupport';
 import { pushCopyFeedback } from './copyFeedback';
-import { hydrateItemIfNeeded } from './itemHydration';
+import { fetchItemByIdSafe, hydrateItemIfNeeded } from './itemHydration';
 import { buildItemDerivations, parsePositiveOrder } from './itemsIndex';
 import { mergeUniqueById } from './historyListRuntime';
 
@@ -167,13 +167,12 @@ export const createItemActions = (set, get) => ({
         autoPaste: false,
         clearAfterMs: 1000,
       });
+      return true;
     } catch (error) {
       console.error('复制纯文本失败:', error);
+      return false;
     }
   },
-
-  // Deprecated: legacy stub for backwards compatibility
-  togglePin: async () => {},
 
   toggleFavorite: async (item) => {
     try {
@@ -321,11 +320,18 @@ export const createItemActions = (set, get) => ({
     const currentBackgroundId = getCardBackgroundIdFromMetadata(item.metadata);
     if (nextBackgroundId === currentBackgroundId) return;
 
+    const latestInStore = get().itemsById?.get(item.id)
+      || get().items?.find((candidate) => candidate.id === item.id)
+      || item;
+    const freshItem = await fetchItemByIdSafe(item.id);
+    const baseItem = freshItem?.id === item.id ? freshItem : latestInStore;
+
     const updatedAt = Math.floor(Date.now() / 1000);
-    const nextMetadata = withCardBackgroundInMetadata(item.metadata, nextBackgroundId);
+    const nextMetadata = withCardBackgroundInMetadata(baseItem.metadata, nextBackgroundId);
     const updatedItem = {
-      ...item,
+      ...baseItem,
       metadata: nextMetadata,
+      content_updated: false,
       updated_at: updatedAt,
     };
 
@@ -337,6 +343,7 @@ export const createItemActions = (set, get) => ({
           return {
             ...it,
             metadata: nextMetadata,
+            content_updated: false,
             updated_at: updatedAt,
           };
         });
@@ -344,6 +351,7 @@ export const createItemActions = (set, get) => ({
           ? {
             ...state.previewItem,
             metadata: nextMetadata,
+            content_updated: false,
             updated_at: updatedAt,
           }
           : state.previewItem;
@@ -375,6 +383,7 @@ export const createItemActions = (set, get) => ({
           items: nextItems,
           ...buildItemDerivations(nextItems),
           selectedItemIds: (state.selectedItemIds || []).filter((id) => id !== item.id),
+          deletedItemIds: Array.from(new Set([...(state.deletedItemIds || []).slice(-199), item.id])),
           panelMode: (deletedActivePreview || compareCleared) ? 'idle' : state.panelMode,
           previewItem: deletedActivePreview ? null : state.previewItem,
           previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,
@@ -421,7 +430,7 @@ export const createItemActions = (set, get) => ({
             ? {
               ...candidate,
               content: newContent,
-              content_updated: true,
+              content_updated: false,
               content_truncated: false,
               updated_at: updatedAt,
             }
@@ -431,7 +440,7 @@ export const createItemActions = (set, get) => ({
           ? {
             ...state.previewItem,
             content: newContent,
-            content_updated: true,
+            content_updated: false,
             content_truncated: false,
             updated_at: updatedAt,
           }
@@ -448,5 +457,11 @@ export const createItemActions = (set, get) => ({
     }
   },
 
-  setFocusedIndex: (index) => set({ focusedIndex: index }),
+  setFocusedIndex: (indexOrUpdater) =>
+    set((state) => ({
+      focusedIndex:
+        typeof indexOrUpdater === 'function'
+          ? indexOrUpdater(state.focusedIndex)
+          : indexOrUpdater,
+    })),
 });

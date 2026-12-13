@@ -69,8 +69,13 @@ pub struct ContextSnapshotPayload<'a> {
 #[cfg(target_os = "windows")]
 mod platform_impl {
     use std::io::Cursor;
+    use windows::core::PWSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     extern "system" {
@@ -111,7 +116,52 @@ mod platform_impl {
             || app.contains("wecom")
     }
 
+    /// Atomically verify that `hwnd_val` actually belongs to a whitelisted messaging executable
+    /// right before screenshotting, preventing foreground-window TOCTOU and title-spoofing leaks.
+    pub fn is_hwnd_chat_process(hwnd_val: isize) -> bool {
+        unsafe {
+            let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+            if hwnd.is_invalid() {
+                return false;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 {
+                return false;
+            }
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut buf = vec![0u16; 512];
+            let mut size = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut size,
+            )
+            .is_ok();
+            let _ = CloseHandle(handle);
+            if !ok || size == 0 {
+                return false;
+            }
+            let full_path = String::from_utf16_lossy(&buf[..size as usize]);
+            let exe_name = std::path::Path::new(&full_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            matches!(
+                exe_name.as_str(),
+                "wechat.exe" | "weixin.exe" | "wxwork.exe" | "wecom.exe"
+            )
+        }
+    }
+
     pub fn capture_window(hwnd_val: isize) -> Option<WindowCaptureResult> {
+        if !is_hwnd_chat_process(hwnd_val) {
+            return None;
+        }
         unsafe {
             let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
             let mut rect = RECT::default();
@@ -389,9 +439,14 @@ pub fn start_chat_context_monitor(
             loop {
                 tokio::time::sleep(MONITOR_POLL_INTERVAL).await;
 
-                if !state.is_enabled() {
+                if manager.is_shutting_down() {
+                    break;
+                }
+
+                if !state.is_enabled() || manager.is_capture_suppressed() {
                     dirty = false;
                     pending_jpeg = None;
+                    last_hwnd = None;
                     capture_breaker.reset();
                     upload_breaker.reset();
                     continue;
@@ -440,8 +495,8 @@ pub fn start_chat_context_monitor(
                 }
 
                 let hwnd_val = match platform_impl::get_foreground_hwnd() {
-                    Some(val) => val,
-                    None => continue,
+                    Some(val) if platform_impl::is_hwnd_chat_process(val) => val,
+                    _ => continue,
                 };
 
                 // Scenario 2: Switched to another chat window (different HWND Window Switch Drain)
@@ -651,10 +706,10 @@ pub async fn probe_and_send_chat_context(
             });
         }
         let hwnd_val = match platform_impl::get_foreground_hwnd() {
-            Some(v) => v,
-            None => {
+            Some(v) if platform_impl::is_hwnd_chat_process(v) => v,
+            _ => {
                 return Ok(ChatContextProbeResult {
-                    is_chat_target: is_target,
+                    is_chat_target: false,
                     source_app: metadata.source_app,
                     window_title: metadata.window_title,
                     window_width: 0,
@@ -668,7 +723,7 @@ pub async fn probe_and_send_chat_context(
                     uploaded: false,
                     message_count: 0,
                     messages_preview: Vec::new(),
-                    error: Some("GetForegroundWindow returned invalid HWND".to_string()),
+                    error: Some("Foreground window changed or is not a verified chat executable".to_string()),
                 });
             }
         };

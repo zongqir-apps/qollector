@@ -16,7 +16,7 @@ function QuickTagPopover({
   onUpdateTags,
   onAddTag,
   onRemoveTag,
-  onPromoteAiTag,
+  onPromoteAiTag = undefined,
 }) {
   const { t } = useTranslation();
   const popoverRef = useRef(null);
@@ -280,7 +280,7 @@ function QuickTagPopover({
       <div
         ref={popoverRef}
         className="quick-tag-popover"
-        style={popoverPositionStyle}
+        style={/** @type {import('react').CSSProperties} */ (popoverPositionStyle)}
       >
         {/* Header */}
         <div className="quick-tag-header">
@@ -308,7 +308,7 @@ function QuickTagPopover({
             value={newTagInput}
             onChange={(e) => setNewTagInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.isComposing || e.nativeEvent?.isComposing) return;
+              if (e.nativeEvent?.isComposing) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 if (newTagInput.trim()) {

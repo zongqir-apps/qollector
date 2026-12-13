@@ -291,3 +291,67 @@ func TestValidateAIBaseURLAndPlaceholderToken(t *testing.T) {
 		t.Fatalf("sanitizeLogValue failed to strip control characters: %q", got)
 	}
 }
+
+func TestHealthzOptionalAuthAndEventDedupAnd413(t *testing.T) {
+	c := newCollector(config{
+		Token:          "secret-token-xyz",
+		DataDir:        t.TempDir(),
+		ContextDir:     t.TempDir(),
+		MaxTextChars:   200,
+		PreviewChars:   50,
+		MaxRequestSize: 128,
+		Location:       time.UTC,
+	})
+
+	// Unauthenticated /healthz stays 200 for container probes
+	pubReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	pubRec := httptest.NewRecorder()
+	c.handleHealth(pubRec, pubReq)
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for public /healthz, got %d", pubRec.Code)
+	}
+
+	// Authenticated /healthz with wrong token returns 401
+	badAuthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	badAuthReq.Header.Set("Authorization", "Bearer wrong")
+	badAuthRec := httptest.NewRecorder()
+	c.handleHealth(badAuthRec, badAuthReq)
+	if badAuthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad token on /healthz, got %d", badAuthRec.Code)
+	}
+
+	// Oversized event payload returns 413 instead of 400
+	bigBody := `{"event_id":"big","content_type":"text","content":"` + strings.Repeat("a", 300) + `"}`
+	bigReq := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(bigBody))
+	bigReq.Header.Set("Authorization", "Bearer secret-token-xyz")
+	bigRec := httptest.NewRecorder()
+	c.handleEvent(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized payload, got %d", bigRec.Code)
+	}
+
+	// Duplicate event_id within TTL is deduplicated
+	payload := `{"event_id":"dup-1","content_type":"text","content":"hello"}`
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(payload))
+	req1.Header.Set("Authorization", "Bearer secret-token-xyz")
+	rec1 := httptest.NewRecorder()
+	c.handleEvent(rec1, req1)
+	if rec1.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for first event, got %d", rec1.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/clipboard-events", strings.NewReader(payload))
+	req2.Header.Set("Authorization", "Bearer secret-token-xyz")
+	rec2 := httptest.NewRecorder()
+	c.handleEvent(rec2, req2)
+	if rec2.Code != http.StatusAccepted || !strings.Contains(rec2.Body.String(), `"deduplicated":true`) {
+		t.Fatalf("expected deduplicated 202 on retry, got %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Fenced JSON with bracketed commentary outside fence
+	wrappedWithNote := "[提示] 以下是提取结果：\n```json\n[{\"speaker\":\"张三\",\"role\":\"peer\",\"content\":\"ok\"}]\n```\n[完]"
+	cleaned := cleanDialogueJSON(wrappedWithNote)
+	if cleaned != `[{"speaker":"张三","role":"peer","content":"ok"}]` {
+		t.Fatalf("cleanDialogueJSON failed with outer brackets: got %q", cleaned)
+	}
+}

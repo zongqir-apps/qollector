@@ -73,8 +73,8 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
 }
 
 pub fn is_unc_or_network_path(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed.starts_with("\\\\") || trimmed.starts_with("//")
+    let bytes = raw.trim().as_bytes();
+    bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/')
 }
 
 pub fn is_dangerous_executable_path(path: &Path) -> bool {
@@ -221,7 +221,12 @@ pub fn open_local_file_safely(raw_path: &str) -> Result<(), String> {
         .strip_prefix("\\\\?\\")
         .unwrap_or(&canonical_str);
 
-    if canonical.is_file() && is_dangerous_executable_path(&canonical) {
+    if is_sensitive_app_data_path(&canonical) {
+        return Err("Opening internal application data files is blocked for security".to_string());
+    }
+
+    // Check executable/script extensions on BOTH files and directory bundles (macOS `.app`/`.workflow`)
+    if is_dangerous_executable_path(&canonical) {
         return Err(
             "Direct execution of scripts/executables is blocked for security; use Reveal in Folder instead"
                 .to_string(),

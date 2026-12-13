@@ -1,12 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
-import { check } from '@tauri-apps/plugin-updater';
-import { relaunch } from '@tauri-apps/plugin-process';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import useAppStore from './store/useAppStore';
-import { createUpdaterProgressHandler } from './utils/updaterProgress';
 import DataSecurityDataSection from './components/Settings/DataSecurityDataSection';
 import DataSecuritySecuritySection from './components/Settings/DataSecuritySecuritySection';
 import IntegrationsShareSection from './components/Settings/IntegrationsShareSection';
@@ -59,6 +56,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const [pendingSearchTarget, setPendingSearchTarget] = useState(null);
   const [settingsSearchDropdownOpen, setSettingsSearchDropdownOpen] = useState(false);
   const [settingsSearchActiveIndex, setSettingsSearchActiveIndex] = useState(0);
+  const [settingsSaveError, setSettingsSaveError] = useState('');
 
   useEffect(() => {
     if (settingsInitialTab) {
@@ -186,7 +184,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
         searchText: allTerms.join(' '),
       };
     });
-  }, [t, i18n.language]);
+  }, [t]);
 
   const settingsSearchResults = useMemo(() => {
     const query = normalizeSearchText(settingsSearchQuery);
@@ -257,80 +255,28 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const [clearDataResult, setClearDataResult] = useState(null);
   const [clearing, setClearing] = useState(false);
 
-  // About / Update
+  // About / Update (unified store source of truth shared with App.jsx)
   const [appVersion, setAppVersion] = useState('');
-
-  const [aboutUpdateStatus, setAboutUpdateStatus] = useState(null); // null | 'checking' | 'downloading' | 'installing' | 'ready' | 'upToDate' | 'error'
-  const [aboutUpdateError, setAboutUpdateError] = useState('');
-  const [aboutUpdateVersion, setAboutUpdateVersion] = useState('');
-  const [aboutUpdateRef, setAboutUpdateRef] = useState(null);
-  const [aboutDownloadPercent, setAboutDownloadPercent] = useState(null);
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const aboutUpdateStatus = useAppStore((s) => s.updateStatus);
+  const aboutDownloadPercent = useAppStore((s) => s.updateProgress);
+  const aboutUpdateError = useAppStore((s) => s.updateError);
+  const checkForUpdate = useAppStore((s) => s.checkForUpdate);
+  const downloadAndInstallUpdate = useAppStore((s) => s.downloadAndInstallUpdate);
+  const aboutUpdateVersion = updateInfo?.version || '';
+  const aboutUpdateRef = updateInfo?.update || null;
 
   useEffect(() => {
     getVersion().then(v => setAppVersion(v)).catch(() => {});
   }, []);
 
-  const handleCheckUpdate = async () => {
-    setAboutUpdateStatus('checking');
-    setAboutUpdateError('');
-    setAboutDownloadPercent(null);
-    try {
-      const update = await check();
-      if (update) {
-        setAboutUpdateVersion(update.version);
-        setAboutUpdateRef(update);
-        setAboutUpdateStatus(null);
-      } else {
-        setAboutUpdateVersion('');
-        setAboutUpdateRef(null);
-        setAboutUpdateStatus('upToDate');
-      }
-    } catch (err) {
-      setAboutUpdateStatus('error');
-      setAboutUpdateError(String(err));
-    }
-  };
+  const handleCheckUpdate = useCallback(async () => {
+    await checkForUpdate({ silent: false });
+  }, [checkForUpdate]);
 
-  const handleDownloadAndRestart = async () => {
-    setAboutUpdateError('');
-    setAboutDownloadPercent(null);
-    try {
-      let targetUpdate = aboutUpdateRef;
-      if (!targetUpdate) {
-        setAboutUpdateStatus('checking');
-        targetUpdate = await check();
-      }
-      if (!targetUpdate) {
-        setAboutUpdateVersion('');
-        setAboutUpdateRef(null);
-        setAboutUpdateStatus('upToDate');
-        return;
-      }
-
-      setAboutUpdateVersion(targetUpdate.version);
-      setAboutUpdateRef(targetUpdate);
-      setAboutUpdateStatus('downloading');
-
-      await targetUpdate.downloadAndInstall(createUpdaterProgressHandler({
-        onDownloadStart: ({ totalBytes }) => {
-          setAboutUpdateStatus('downloading');
-          setAboutDownloadPercent(totalBytes ? 0 : null);
-        },
-        onDownloadProgress: ({ percent }) => {
-          setAboutDownloadPercent(percent);
-        },
-        onInstalling: () => {
-          setAboutUpdateStatus('installing');
-        },
-      }));
-      setAboutUpdateStatus('ready');
-      await invoke('prepare_for_relaunch').catch(() => {});
-      await relaunch();
-    } catch (err) {
-      setAboutUpdateStatus('error');
-      setAboutUpdateError(String(err));
-    }
-  };
+  const handleDownloadAndRestart = useCallback(async () => {
+    await downloadAndInstallUpdate({ autoRelaunch: true });
+  }, [downloadAndInstallUpdate]);
 
   const {
     aiConfig,
@@ -454,7 +400,10 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     return clampNumber(current + (direction * step), min, max);
   };
 
-  async function loadConfigs() {
+  const loadIntegrationConfigsRef = useRef(loadIntegrationConfigs);
+  loadIntegrationConfigsRef.current = loadIntegrationConfigs;
+
+  const loadConfigs = useCallback(async () => {
     try {
       const [general, hasLock] = await Promise.all([
         invoke('get_general_config'),
@@ -462,11 +411,11 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
       ]);
       setGeneralConfig(general);
       setLockHasPassword(hasLock);
-      await loadIntegrationConfigs();
+      await loadIntegrationConfigsRef.current?.();
     } catch (error) {
       console.error('Settings operation failed:', error);
     }
-  }
+  }, []);
 
   const {
     normalizeShortcutText,
@@ -486,21 +435,40 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   });
 
   useEffect(() => {
-    loadConfigs();
-  }, []);
+    void loadConfigs();
+  }, [loadConfigs]);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
+    setSettingsSaveError('');
     if (onConfigChange) onConfigChange();
     onClose();
-  };
+  }, [onClose, onConfigChange]);
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      if (recordingTarget) return;
+      if (settingsSearchDropdownOpen) {
+        event.preventDefault();
+        setSettingsSearchDropdownOpen(false);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      handleClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleClose, recordingTarget, settingsSearchDropdownOpen]);
 
   const handleIntegrationsSave = async () => {
+    setSettingsSaveError('');
     const result = await saveIntegrations();
     if (result.success) {
       handleClose();
       return;
     }
-    alert(t('error.saveFailed', { error: String(result.error) }));
+    setSettingsSaveError(t('error.saveFailed', { error: String(result.error) }));
   };
 
   const handleExport = async () => {
@@ -650,8 +618,22 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   }, [activeTab, pendingSearchTarget]);
 
   return (
-    <div className="settings-overlay">
-      <div className="settings-modal">
+    <div
+      className="settings-overlay"
+      data-modal-overlay="true"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          handleClose();
+        }
+      }}
+    >
+      <div
+        className="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('settings.title')}
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="settings-header">
           <div className="settings-header-top">
             <h2>{t('settings.title')}</h2>
@@ -773,7 +755,6 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                 generalConfig={generalConfig}
                 setGeneralConfig={setGeneralConfig}
                 onThemeModeChange={onThemeModeChange}
-                getWheelNextNumber={getWheelNextNumber}
               />
             </div>
           )}
@@ -969,6 +950,11 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
         </div>
 
         <div className="settings-footer">
+          {settingsSaveError && (
+            <span className="setting-status error settings-footer-error" role="alert">
+              {settingsSaveError}
+            </span>
+          )}
           <button onClick={handleClose} className="cancel-btn">{t('settings.close')}</button>
           {activeTab === 'integrations' && (
             <button

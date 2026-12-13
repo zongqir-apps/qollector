@@ -13,7 +13,6 @@ import {
   Loader2,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   FileText,
   Code2,
   Trash2,
@@ -68,7 +67,7 @@ function AIAssistantWorkspace({
   const [replacedSuccess, setReplacedSuccess] = useState(false);
   const [savedNewSuccess, setSavedNewSuccess] = useState(false);
   const [showSource, setShowSource] = useState(false);
-  const [responseMeta, setResponseMeta] = useState({ model: '' });
+  const [responseMeta, setResponseMeta] = useState({ model: '', itemId: null });
 
   // 动作编辑 / 新增弹层状态
   const [editModalOpen, setEditModalOpen] = useState(false);

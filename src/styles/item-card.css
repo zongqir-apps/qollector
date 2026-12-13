@@ -97,3 +97,13 @@
   justify-content: flex-end;
   margin-left: auto;
 }
+
+.card-translated-badge {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+  font-size: 10px;
+  color: var(--primary-color);
+  font-weight: 500;
+}

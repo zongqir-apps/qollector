@@ -125,13 +125,16 @@ function useIntegrationsSettings({ t, onConfigChange }) {
   };
 
   const activeAiProviderType = getAiProviderValue();
+  const aiConfigRef = useRef(aiConfig);
+  aiConfigRef.current = aiConfig;
 
   useEffect(() => {
-    if (!aiConfig.current_provider || aiConfigLoadedVersion === 0) return;
+    const latestAiConfig = aiConfigRef.current;
+    if (!latestAiConfig.current_provider || aiConfigLoadedVersion === 0) return;
 
     const seq = ++aiModelsLoadSeqRef.current;
-    const providerKey = getProviderKey(aiConfig.current_provider);
-    const creds = aiConfig.credentials?.[providerKey];
+    const providerKey = getProviderKey(latestAiConfig.current_provider);
+    const creds = latestAiConfig.credentials?.[providerKey];
     const provider = activeAiProviderType;
     const loadModels = async () => {
       try {
@@ -502,7 +505,10 @@ function useIntegrationsSettings({ t, onConfigChange }) {
       setModelInputMode('select');
     } catch (error) {
       console.error('Settings operation failed:', error);
-      alert(t('error.updateFailed', { error: String(error) }));
+      setAiTestResult({
+        success: false,
+        message: t('error.updateFailed', { error: String(error) }),
+      });
     }
   };
 

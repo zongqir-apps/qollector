@@ -73,7 +73,9 @@ pub fn tokenize_for_query(query: &str) -> String {
     let tokens: Vec<String> = words
         .into_iter()
         .map(str::trim)
-        .filter(|w| !w.is_empty() && w.chars().any(char::is_alphanumeric))
+        // Require characters indexed by SQLite FTS5 unicode61 (letters or ASCII digits),
+        // excluding Unicode Other_Number symbols like ①/²/½ which unicode61 treats as separators.
+        .filter(|w| !w.is_empty() && w.chars().any(|c| c.is_alphabetic() || c.is_ascii_digit()))
         .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
         .collect();
     if tokens.is_empty() {

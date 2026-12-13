@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -14,10 +15,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	_ "time/tzdata"
 	"unicode/utf8"
@@ -40,6 +43,8 @@ const (
 	maxConcurrentSnapshots   = 32
 	cleanupInterval          = time.Hour
 	maxEventIDLength         = 200
+	maxRecentEventIDs        = 4096
+	recentEventDedupTTL      = 10 * time.Minute
 )
 
 type config struct {
@@ -144,16 +149,32 @@ type collector struct {
 	rateMu        sync.Mutex
 	rate          map[string][]time.Time
 	lastRatePrune time.Time
+	recentMu      sync.Mutex
+	recentEvents  map[string]time.Time
+	recentOrder   []string
+	visionClient  *http.Client
 	visionSem     chan struct{}
 	snapshotSem   chan struct{}
+	bgWG          sync.WaitGroup
+}
+
+func newVisionHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 120 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func newCollector(cfg config) *collector {
 	return &collector{
-		cfg:         cfg,
-		rate:        make(map[string][]time.Time),
-		visionSem:   make(chan struct{}, 2),
-		snapshotSem: make(chan struct{}, maxConcurrentSnapshots),
+		cfg:          cfg,
+		rate:         make(map[string][]time.Time),
+		recentEvents: make(map[string]time.Time),
+		visionClient: newVisionHTTPClient(),
+		visionSem:    make(chan struct{}, 2),
+		snapshotSem:  make(chan struct{}, maxConcurrentSnapshots),
 	}
 }
 
@@ -170,9 +191,12 @@ func main() {
 		log.Fatalf("create context directory: %v", err)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	c := newCollector(cfg)
 	c.pruneOldDays(time.Now())
-	go c.cleanupLoop()
+	go c.cleanupLoop(ctx)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", c.handleHealth)
@@ -188,9 +212,35 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("qollect collector listening on :%s, data=%s, context=%s, retention=%dd", cfg.Port, cfg.DataDir, cfg.ContextDir, cfg.RetentionDays)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("qollect collector listening on :%s, data=%s, context=%s, retention=%dd", cfg.Port, cfg.DataDir, cfg.ContextDir, cfg.RetentionDays)
+		errCh <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	case <-ctx.Done():
+		log.Printf("shutdown signal received, draining in-flight requests...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("http server shutdown error: %v", err)
+		}
+		done := make(chan struct{})
+		go func() {
+			c.bgWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+			log.Printf("all background snapshot workers drained cleanly")
+		case <-time.After(15 * time.Second):
+			log.Printf("timed out waiting for background snapshot workers")
+		}
 	}
 }
 
@@ -323,7 +373,47 @@ func (c *collector) handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	// If the caller sends an Authorization header (e.g. client "Test Connection"),
+	// validate the Bearer token so misconfigured tokens fail loudly instead of silently passing.
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		if !c.allowRequest(clientIP(r)) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+			return
+		}
+		if !c.authorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (c *collector) isDuplicateRecentEvent(eventID string, now time.Time) bool {
+	if eventID == "" {
+		return false
+	}
+	c.recentMu.Lock()
+	defer c.recentMu.Unlock()
+	if c.recentEvents == nil {
+		c.recentEvents = make(map[string]time.Time)
+	}
+	if seenAt, ok := c.recentEvents[eventID]; ok && now.Sub(seenAt) <= recentEventDedupTTL {
+		return true
+	}
+	c.recentEvents[eventID] = now
+	c.recentOrder = append(c.recentOrder, eventID)
+	if len(c.recentOrder) > maxRecentEventIDs {
+		cutoff := now.Add(-recentEventDedupTTL)
+		evictCount := len(c.recentOrder) - maxRecentEventIDs
+		for i := 0; i < evictCount; i++ {
+			oldID := c.recentOrder[i]
+			if seenAt, ok := c.recentEvents[oldID]; ok && (seenAt.Before(cutoff) || i < evictCount) {
+				delete(c.recentEvents, oldID)
+			}
+		}
+		c.recentOrder = append([]string(nil), c.recentOrder[evictCount:]...)
+	}
+	return false
 }
 
 func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
@@ -346,6 +436,11 @@ func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
 	var event incomingEvent
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&event); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "payload too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
@@ -357,6 +452,16 @@ func (c *collector) handleEvent(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusUnsupportedMediaType
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if strings.TrimSpace(event.EventID) != "" && c.isDuplicateRecentEvent(stored.EventID, time.Now()) {
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"accepted":     true,
+			"deduplicated": true,
+			"event_id":     stored.EventID,
+			"truncated":    stored.Truncated,
+		})
 		return
 	}
 
@@ -392,8 +497,17 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 
 	var req contextSnapshotRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "snapshot payload too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
+	}
+
+	if strings.TrimSpace(req.CapturedAt) == "" {
+		req.CapturedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
 	if len(req.Messages) == 0 && strings.TrimSpace(req.ImageBase64) == "" {
@@ -427,8 +541,10 @@ func (c *collector) handleContextSnapshot(w http.ResponseWriter, r *http.Request
 		"window_title": req.WindowTitle,
 	})
 
-	// Process in background with bounded slot release
+	// Process in background with bounded slot release and shutdown tracking
+	c.bgWG.Add(1)
 	go func() {
+		defer c.bgWG.Done()
 		if c.snapshotSem != nil {
 			defer func() { <-c.snapshotSem }()
 		}
@@ -576,11 +692,9 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 	}
 
 	endpoint := strings.TrimRight(c.cfg.AIBaseURL, "/") + "/chat/completions"
-	client := &http.Client{
-		Timeout: 120 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	client := c.visionClient
+	if client == nil {
+		client = newVisionHTTPClient()
 	}
 
 	var resp *http.Response
@@ -638,11 +752,11 @@ func (c *collector) callVisionAI(snapshot contextSnapshotRequest) ([]storedDialo
 
 	var chatResp openAIChatResponse
 	if err := json.Unmarshal(respBytes, &chatResp); err != nil {
-		return nil, string(respBytes), err
+		return nil, sanitizeLogValue(string(respBytes)), err
 	}
 
 	if len(chatResp.Choices) == 0 {
-		return nil, string(respBytes), errors.New("no response choices from AI")
+		return nil, sanitizeLogValue(string(respBytes)), errors.New("no response choices from AI")
 	}
 
 	rawContent := strings.TrimSpace(chatResp.Choices[0].Message.Content)
@@ -690,6 +804,11 @@ func sanitizeJSONStringLiterals(raw string) string {
 			case '\t':
 				sb.WriteString(`\t`)
 				continue
+			default:
+				if b < 0x20 {
+					fmt.Fprintf(&sb, `\u%04x`, b)
+					continue
+				}
 			}
 		}
 		sb.WriteByte(b)
@@ -699,18 +818,25 @@ func sanitizeJSONStringLiterals(raw string) string {
 
 func cleanDialogueJSON(raw string) string {
 	raw = strings.TrimSpace(raw)
+	// Prefer an explicit fenced code block if present so commentary brackets like [note] outside
+	// the fence do not corrupt the extracted JSON array slice.
+	if fenceStart := strings.Index(raw, "```"); fenceStart != -1 {
+		afterFence := raw[fenceStart+3:]
+		if nl := strings.Index(afterFence, "\n"); nl != -1 {
+			inner := afterFence[nl+1:]
+			if fenceEnd := strings.Index(inner, "```"); fenceEnd != -1 {
+				candidate := strings.TrimSpace(inner[:fenceEnd])
+				if start := strings.Index(candidate, "["); start != -1 {
+					if end := strings.LastIndex(candidate, "]"); end > start {
+						return sanitizeJSONStringLiterals(candidate[start : end+1])
+					}
+				}
+			}
+		}
+	}
 	if start := strings.Index(raw, "["); start != -1 {
 		if end := strings.LastIndex(raw, "]"); end > start {
 			return sanitizeJSONStringLiterals(raw[start : end+1])
-		}
-	}
-	if strings.HasPrefix(raw, "```") {
-		idx := strings.Index(raw, "\n")
-		if idx != -1 {
-			raw = strings.TrimSpace(raw[idx+1:])
-		}
-		if lastIdx := strings.LastIndex(raw, "```"); lastIdx != -1 {
-			raw = strings.TrimSpace(raw[:lastIdx])
 		}
 	}
 	return sanitizeJSONStringLiterals(strings.TrimSpace(raw))
@@ -936,17 +1062,24 @@ func (c *collector) appendContext(snapshot storedContextSnapshot) error {
 	return encoder.Encode(snapshot)
 }
 
-func (c *collector) cleanupLoop() {
+func (c *collector) cleanupLoop(ctx context.Context) {
 	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
-	for now := range ticker.C {
-		c.pruneOldDays(now)
-		c.pruneRateTable(now)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			c.pruneOldDays(now)
+			c.pruneRateTable(now)
+		}
 	}
 }
 
 func (c *collector) pruneOldDays(now time.Time) {
-	cutoff := now.In(c.cfg.Location).AddDate(0, 0, -c.cfg.RetentionDays)
+	nowLoc := now.In(c.cfg.Location)
+	startOfToday := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, c.cfg.Location)
+	cutoff := startOfToday.AddDate(0, 0, -c.cfg.RetentionDays)
 	pruneDir := func(baseDir string) {
 		_ = filepath.Walk(baseDir, func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil || info == nil || info.IsDir() || filepath.Ext(path) != ".jsonl" {
@@ -959,8 +1092,11 @@ func (c *collector) pruneOldDays(now time.Time) {
 			datePath := strings.TrimSuffix(filepath.ToSlash(relative), ".jsonl")
 			date, err := time.ParseInLocation("2006/01/02", datePath, c.cfg.Location)
 			if err == nil && date.Before(cutoff) {
-				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-					log.Printf("remove expired file %s: %v", path, err)
+				c.mu.Lock()
+				removeErr := os.Remove(path)
+				c.mu.Unlock()
+				if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					log.Printf("remove expired file %s: %v", path, removeErr)
 				}
 			}
 			return nil

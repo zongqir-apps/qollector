@@ -115,7 +115,6 @@ export const getPinnedItemsForWorkbench = (itemsById, pinnedItemIdsByWorkbench, 
 export const buildItemDerivations = (items) => ({
   itemsById: buildItemsById(items),
   favoriteItemIds: buildFavoriteItemIds(items),
-  pinnedItemIdsByWorkbench: buildPinnedItemIdsByWorkbench(items),
 });
 
 export const withIndexedItems = (nextState) => {

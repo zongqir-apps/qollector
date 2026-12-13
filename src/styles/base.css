@@ -267,3 +267,37 @@ body {
 .app.mini-mode .compact-link-path {
   display: none;
 }
+
+/* Global update notification banner */
+.app-update-bar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--accent-color) 95%, transparent);
+  color: var(--btn-primary-text, var(--text-inverse));
+  backdrop-filter: blur(8px);
+}
+
+.app-update-bar-btn {
+  background: var(--bg-card);
+  color: var(--accent-color);
+  border: none;
+  border-radius: 6px;
+  padding: 4px 14px;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.app-update-bar-error {
+  color: var(--state-danger-fg);
+  font-size: 12px;
+}

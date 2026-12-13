@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 function PdfPreview({ src }) {
   const { t } = useTranslation();
+  const containerRef = useRef(null);
   const canvasRef = useRef(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -21,7 +22,7 @@ function PdfPreview({ src }) {
         const pdfjsLib = await import('pdfjs-dist');
         pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
           'pdfjs-dist/build/pdf.worker.mjs',
-          import.meta.url
+          import.meta.url,
         ).toString();
 
         loadingTask = pdfjsLib.getDocument(src);
@@ -43,18 +44,30 @@ function PdfPreview({ src }) {
           return;
         }
 
-        // Scale to fit ~400px width
-        const desiredWidth = 400;
-        const unscaledViewport = page.getViewport({ scale: 1 });
-        const scale = desiredWidth / unscaledViewport.width;
-        const viewport = page.getViewport({ scale });
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          void pdfDoc.destroy();
+          return;
+        }
 
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
+        const containerWidth = containerRef.current?.clientWidth || 0;
+        const desiredCssWidth = containerWidth > 0 ? Math.min(480, Math.max(220, containerWidth - 16)) : 400;
+        const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+        const unscaledViewport = page.getViewport({ scale: 1 });
+        const cssScale = desiredCssWidth / unscaledViewport.width;
+        const cssViewport = page.getViewport({ scale: cssScale });
+        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+        canvas.width = Math.max(1, Math.floor(renderViewport.width));
+        canvas.height = Math.max(1, Math.floor(renderViewport.height));
+        canvas.style.width = `${Math.floor(cssViewport.width)}px`;
+        canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+        canvas.style.maxWidth = '100%';
 
         renderTask = page.render({
-          canvasContext: canvas.getContext('2d'),
-          viewport,
+          canvas,
+          canvasContext: ctx,
+          viewport: renderViewport,
         });
         await renderTask.promise;
 
@@ -88,7 +101,7 @@ function PdfPreview({ src }) {
   }
 
   return (
-    <div className="file-preview-pdf">
+    <div ref={containerRef} className="file-preview-pdf">
       <canvas ref={canvasRef} style={{ display: loading ? 'none' : 'block' }} />
       {loading && <div className="file-preview-loading">{t('filePreview.loading')}</div>}
       {!loading && <div className="file-preview-pdf-hint">{t('filePreview.pdfFirstPage')}</div>}

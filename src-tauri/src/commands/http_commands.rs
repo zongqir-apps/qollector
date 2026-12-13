@@ -197,9 +197,14 @@ async fn send_http_request_with_policy(
     let mut current_body = request.body.filter(|b| !b.is_empty());
 
     let start_time = Instant::now();
+    let deadline = start_time + timeout;
     let mut response = {
         let mut hop_resp = None;
         for hop in 0..=MAX_REDIRECTS {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| "Request timed out".to_string())?;
             validate_http_request_target(&current_url, &blocked_loopback_ports)?;
             let host_str = current_url
                 .host_str()
@@ -209,16 +214,20 @@ async fn send_http_request_with_policy(
                 .port_or_known_default()
                 .ok_or_else(|| "URL must include a valid port".to_string())?;
 
-            // Resolve DNS up-front and validate EVERY returned IP against link-local/metadata
-            // and MCP loopback port bans, then pin the validated addrs into reqwest so DNS
-            // rebinding or wildcard DNS (e.g. *.nip.io) cannot bypass SSRF checks.
+            // Resolve DNS up-front with bounded timeout and validate EVERY returned IP against
+            // link-local/metadata and MCP loopback port bans, then pin the validated addrs into
+            // reqwest with `.no_proxy()` so env proxies or DNS rebinding cannot bypass SSRF checks.
             let resolved_addrs: Vec<SocketAddr> = match current_url.host() {
                 Some(Host::Ipv4(v4)) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
                 Some(Host::Ipv6(v6)) => vec![SocketAddr::new(IpAddr::V6(v6), port)],
-                Some(Host::Domain(domain)) => tokio::net::lookup_host((domain, port))
-                    .await
-                    .map_err(|e| format!("DNS resolution failed for {}: {}", domain, e))?
-                    .collect(),
+                Some(Host::Domain(domain)) => tokio::time::timeout(
+                    remaining,
+                    tokio::net::lookup_host((domain, port)),
+                )
+                .await
+                .map_err(|_| format!("DNS resolution timed out for {}", domain))?
+                .map_err(|e| format!("DNS resolution failed for {}: {}", domain, e))?
+                .collect(),
                 None => return Err("URL must include a host".to_string()),
             };
             if resolved_addrs.is_empty() {
@@ -228,9 +237,15 @@ async fn send_http_request_with_policy(
                 validate_resolved_ip(addr.ip(), port, &blocked_loopback_ports)?;
             }
 
+            let req_remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| "Request timed out".to_string())?;
+
             let mut client_builder = reqwest::Client::builder()
-                .timeout(timeout)
-                .connect_timeout(Duration::from_secs(10))
+                .no_proxy()
+                .timeout(req_remaining)
+                .connect_timeout(Duration::from_secs(10).min(req_remaining))
                 .user_agent("Qollect/1.0")
                 .redirect(reqwest::redirect::Policy::none());
             if matches!(current_url.host(), Some(Host::Domain(_))) {
@@ -242,7 +257,7 @@ async fn send_http_request_with_policy(
 
             let mut req_builder = client
                 .request(current_method.clone(), current_url.clone())
-                .timeout(timeout)
+                .timeout(req_remaining)
                 .headers(current_headers.clone());
 
             if let Some(ref body_text) = current_body {
@@ -256,12 +271,15 @@ async fn send_http_request_with_policy(
                 .await
                 .map_err(|e| format!("Request failed: {}", e))?;
 
-            if resp.status().is_redirection() && hop < MAX_REDIRECTS {
+            if resp.status().is_redirection() {
                 if let Some(location) = resp
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
                 {
+                    if hop >= MAX_REDIRECTS {
+                        return Err("Too many redirects".to_string());
+                    }
                     let next_url = current_url
                         .join(location)
                         .map_err(|e| format!("Invalid redirect URL: {}", e))?;
