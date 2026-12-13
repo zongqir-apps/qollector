@@ -19,6 +19,7 @@
     "visual:current:capture": "node scripts/visual-regression/capture.mjs --mode=current --clean",
     "visual:diff": "node scripts/visual-regression/compare.mjs",
     "visual:check": "npm run visual:current:capture && npm run visual:diff",
+    "smoke:ui": "node scripts/ui-smoke/run.mjs",
     "tauri": "node scripts/run-tauri.mjs"
   },
   "keywords": [],
@@ -55,6 +56,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react-swc": "^4.0.0",
     "oxlint": "^1.89.0",
+    "playwright-core": "^1.66.0",
     "sharp": "^0.34.5",
     "typescript": "^5.9.3",
     "vite": "^7.3.1"

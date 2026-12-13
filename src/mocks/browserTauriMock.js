@@ -8,59 +8,120 @@
 if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
   console.log('[BrowserMock] Tauri native runtime not detected. Initializing Browser Dev Mock Shield...');
 
-  const STORAGE_KEY_ITEMS = 'qollect.mock.items.v7';
+  const STORAGE_KEY_ITEMS = 'qollect.mock.items.v8';
+  const STORAGE_KEY_GENERAL_CONFIG = 'qollect.mock.generalConfig.v1';
+
+  const defaultGeneralConfig = {
+    language: 'zh-CN',
+    theme_mode: 'light',
+    accent_color: 'blue',
+    autostart_enabled: false,
+    workbench_panel_enabled: true,
+    auto_paste_on_double_click: false,
+    copy_on_select_enabled: false,
+    copy_on_select_double_click_enabled: true,
+    copy_on_select_smart_replace_enabled: true,
+    copy_on_select_key_fallback_enabled: false,
+    copy_qollect_source_items: true,
+    filter_noise_digits_enabled: true,
+    ignore_sensitive_clipboard_enabled: true,
+    collapse_duplicate_items_enabled: true,
+    history_tag_shortcut_enabled: true,
+    text_chunk_splitter_enabled: false,
+    auto_cleanup_enabled: true,
+    cleanup_max_items: 2000,
+    cleanup_max_age_days: 30,
+    startup_favorites_view_enabled: false,
+  };
+
+  const loadMockGeneralConfig = () => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_GENERAL_CONFIG);
+      if (raw) return { ...defaultGeneralConfig, ...JSON.parse(raw) };
+    } catch {}
+    return { ...defaultGeneralConfig };
+  };
+
+  const saveMockGeneralConfig = (nextConfig) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_GENERAL_CONFIG, JSON.stringify(nextConfig));
+    } catch {}
+  };
 
   const defaultMockItems = [
     {
       id: 'mock_note_1',
       type_: 'text',
-      content: '💡 欢迎体验 Qollector 灵动便签画布！\n\n- 双击空白处：随时新建便签\n- 拖动右下角角标：自由放大缩小\n- 双击卡片正文：就地打字编辑，自动保存\n- 单击卡片：一键直接复制到剪贴板',
-      user_note: '',
+      content: '💡 欢迎体验 Qollect 跨平台剪贴板！\n\n- 单击卡片：打开右侧预览与就地编辑\n- 双击卡片：快速复制内容到剪贴板\n- 右键菜单：快捷备注、标签管理与收藏置顶',
+      user_note: '快速入门说明',
       is_pinned: true,
       workbench_id: 'default',
       is_favorite: true,
-      created_at: Math.floor(Date.now() / 1000) - 3600,
-      updated_at: Math.floor(Date.now() / 1000) - 1800,
+      favorite_order: 1,
+      created_at: Math.floor(Date.now() / 1000) - 1200,
+      updated_at: Math.floor(Date.now() / 1000) - 600,
+      source_app: 'Qollect.exe',
       metadata: JSON.stringify({ card_bg: 'sand' }),
       tags: JSON.stringify(['便签', '指南']),
     },
     {
       id: 'mock_note_2',
-      type_: 'code',
-      content: '// 便签画布支持多语言与代码高亮\nfunction calculateLayout(nodes) {\n  return nodes.map((node, i) => ({\n    ...node,\n    x: (i % 3) * 280 + 40,\n    y: Math.floor(i / 3) * 200 + 40\n  }));\n}',
+      type_: 'text',
+      content: '// 剪贴板支持多语言代码高亮与智能转换\nfunction calculateLayout(nodes) {\n  return nodes.map((node, i) => ({\n    ...node,\n    x: (i % 3) * 280 + 40,\n    y: Math.floor(i / 3) * 200 + 40\n  }));\n}',
       code_language: 'javascript',
       user_note: '',
-      is_pinned: true,
+      is_pinned: false,
       workbench_id: 'default',
       is_favorite: false,
-      created_at: Math.floor(Date.now() / 1000) - 7200,
-      updated_at: Math.floor(Date.now() / 1000) - 3600,
+      created_at: Math.floor(Date.now() / 1000) - 3600,
+      updated_at: Math.floor(Date.now() / 1000) - 1800,
+      source_app: 'Code.exe',
       metadata: JSON.stringify({ card_bg: 'sky' }),
       tags: JSON.stringify(['代码', 'JS']),
     },
     {
       id: 'mock_note_3',
       type_: 'text',
-      content: '📌 空间记忆（Spatial Memory）\n\n人类大脑对 2D 平面位置有极强的天然记忆力。\n把不同类型的便签摆在不同区域，配合调色板标记，一目了然！',
-      user_note: '',
-      is_pinned: true,
+      content: '📌 空间记忆（Spatial Memory）\n\n把高频模板收藏到收藏看板，按标签横向分组，搜索与日常历史流完全隔离！',
+      user_note: '收藏模板',
+      is_pinned: false,
       workbench_id: 'default',
       is_favorite: true,
-      created_at: Math.floor(Date.now() / 1000) - 12000,
-      updated_at: Math.floor(Date.now() / 1000) - 6000,
+      favorite_order: 2,
+      created_at: Math.floor(Date.now() / 1000) - 7200,
+      updated_at: Math.floor(Date.now() / 1000) - 3600,
+      source_app: 'Notion.exe',
       metadata: JSON.stringify({ card_bg: 'mint' }),
       tags: JSON.stringify(['设计', '效率']),
     },
     {
       id: 'mock_note_4',
+      type_: 'link',
+      content: 'https://qollect.zongqir.com/changelog',
+      user_note: 'Qollect 官方更新日志',
+      is_pinned: false,
+      workbench_id: 'default',
+      is_favorite: false,
+      created_at: Math.floor(Date.now() / 1000) - 10800,
+      updated_at: Math.floor(Date.now() / 1000) - 5400,
+      source_app: 'chrome.exe',
+      metadata: JSON.stringify({
+        link_title: 'Qollect Changelog',
+        link_description: 'Release history for Qollect clipboard manager',
+      }),
+      tags: JSON.stringify(['链接']),
+    },
+    {
+      id: 'mock_note_5',
       type_: 'text',
-      content: '✨ 点击便签右上角的小魔棒\n即可就地执行 AI 排版、中英翻译、要点提取与润色！',
+      content: '✨ 点击预览工具栏的小魔棒\n即可就地执行 AI 排版、中英翻译、要点提取与润色！',
       user_note: '',
-      is_pinned: true,
+      is_pinned: false,
       workbench_id: 'default',
       is_favorite: false,
       created_at: Math.floor(Date.now() / 1000) - 16000,
       updated_at: Math.floor(Date.now() / 1000) - 8000,
+      source_app: 'WeChat.exe',
       metadata: JSON.stringify({ card_bg: 'rose' }),
       tags: JSON.stringify(['AI']),
     },
@@ -81,8 +142,30 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
     return defaultMockItems;
   };
 
-  // Event dispatchers in memory
+  // Event dispatchers & Tauri callback registry in memory
   const eventListeners = new Map();
+  const tauriCallbacks = new Map();
+  let nextCallbackId = 1;
+  const pluginEventListeners = new Map(); // eventName -> Map<listenerId, callbackId>
+  let nextListenerId = 1;
+
+  const dispatchTauriEvent = (eventName, payload) => {
+    const legacy = eventListeners.get(eventName) || [];
+    legacy.forEach((h) => {
+      try { h({ event: eventName, payload }); } catch {}
+    });
+    const listeners = pluginEventListeners.get(eventName);
+    if (listeners) {
+      for (const [id, callbackId] of listeners.entries()) {
+        const cb = tauriCallbacks.get(callbackId);
+        if (typeof cb === 'function') {
+          try {
+            cb({ event: eventName, id, payload });
+          } catch {}
+        }
+      }
+    }
+  };
 
   const mockInvoke = async (cmd, args = {}) => {
     const items = loadMockItems();
@@ -103,16 +186,22 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
 
       case 'add_clipboard_item_manual':
       case 'add_quick_note': {
+        const nowTs = Math.floor(Date.now() / 1000);
+        const rawMeta = args.metadata && typeof args.metadata === 'object'
+          ? JSON.stringify(args.metadata)
+          : (typeof args.metadata === 'string' ? args.metadata : (args.cardBg ? JSON.stringify({ card_bg: args.cardBg }) : null));
         const newItem = {
           id: `item_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           type_: args.contentType || 'text',
           content: args.content || '',
-          user_note: '',
+          user_note: args.userNote || '',
           is_pinned: false,
           is_favorite: Boolean(args.autoFavorite),
-          created_at: Math.floor(Date.now() / 1000),
-          updated_at: Math.floor(Date.now() / 1000),
-          tags: '[]',
+          created_at: nowTs,
+          updated_at: nowTs,
+          source_app: 'Qollect.exe',
+          metadata: rawMeta,
+          tags: Array.isArray(args.tags) ? JSON.stringify(args.tags) : '[]',
         };
         const updated = [newItem, ...items];
         saveMockItems(updated);
@@ -125,6 +214,11 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
         saveMockItems(updated);
         return true;
       }
+
+      case 'batch_update_tags':
+      case 'batch_favorite_items':
+      case 'batch_delete_items':
+        return true;
 
       case 'toggle_favorite_item': {
         let nextFavorite = false;
@@ -159,6 +253,36 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
         if (filters.workbench_id) {
           filtered = filtered.filter((i) => (i.workbench_id || 'default') === filters.workbench_id);
         }
+        if (filters.type_filter && filters.type_filter !== 'all') {
+          filtered = filtered.filter((i) => i.type_ === filters.type_filter);
+        }
+        if (filters.require_code_language) {
+          filtered = filtered.filter((i) => Boolean(i.code_language));
+        }
+        const requestedTags = Array.isArray(filters.tag_filter)
+          ? filters.tag_filter
+          : (Array.isArray(filters.tags) ? filters.tags : []);
+        if (requestedTags.length > 0) {
+          // Match backend semantics: CollectionBoard uses OR (any) across selected tags,
+          // while HistoryStream uses AND unless tag_match_mode === 'any'.
+          const matchAny = filters.tag_match_mode === 'any' || Boolean(filters.is_favorite);
+          filtered = filtered.filter((i) => {
+            let parsedTags = [];
+            try {
+              parsedTags = JSON.parse(i.tags || '[]');
+            } catch {}
+            if (!Array.isArray(parsedTags)) return false;
+            return matchAny
+              ? requestedTags.some((t) => parsedTags.includes(t))
+              : requestedTags.every((t) => parsedTags.includes(t));
+          });
+        }
+        if (Array.isArray(filters.source_filter) && filters.source_filter.length > 0) {
+          filtered = filtered.filter((i) => filters.source_filter.includes(i.source_app));
+        }
+        if (Array.isArray(filters.type_tag_filter) && filters.type_tag_filter.length > 0) {
+          filtered = filtered.filter((i) => filters.type_tag_filter.includes(i.type_));
+        }
         if (q) {
           filtered = filtered.filter((i) => {
             const content = String(i.content || '').toLowerCase();
@@ -178,8 +302,22 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
           : filtered;
       }
 
-      case 'get_user_tags':
-        return ['便签', '指南', '代码', 'JS', '设计', '效率', 'AI'];
+      case 'get_user_tags': {
+        const subset = items.filter((i) => {
+          if (args.onlyFavorite && !i.is_favorite) return false;
+          if (args.onlyPinned && !i.is_pinned) return false;
+          return true;
+        });
+        const tagSet = new Set();
+        subset.forEach((i) => {
+          try {
+            const parsed = JSON.parse(i.tags || '[]');
+            if (Array.isArray(parsed)) parsed.forEach((t) => tagSet.add(t));
+          } catch {}
+        });
+        const qTag = String(args.query || '').trim().toLowerCase();
+        return [...tagSet].filter((t) => !qTag || t.toLowerCase().includes(qTag));
+      }
 
       case 'copy_plain_text':
       case 'copy_item': {
@@ -193,31 +331,14 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
 
       case 'get_general_config':
       case 'load_general_config':
-        return {
-          language: 'zh-CN',
-          theme_mode: 'system',
-          accent_color: 'blue',
-          autostart_enabled: false,
-          workbench_panel_enabled: true,
-          auto_paste_on_double_click: false,
-          copy_on_select_enabled: false,
-          copy_on_select_double_click_enabled: true,
-          copy_on_select_smart_replace_enabled: true,
-          copy_on_select_key_fallback_enabled: false,
-          copy_qollect_source_items: true,
-          filter_noise_digits_enabled: true,
-          ignore_sensitive_clipboard_enabled: true,
-          collapse_duplicate_items_enabled: true,
-          history_tag_shortcut_enabled: true,
-          text_chunk_splitter_enabled: false,
-          auto_cleanup_enabled: true,
-          cleanup_max_items: 2000,
-          cleanup_max_age_days: 30,
-          startup_favorites_view_enabled: false,
-        };
+        return loadMockGeneralConfig();
 
-      case 'update_general_config':
+      case 'update_general_config': {
+        const current = loadMockGeneralConfig();
+        const patch = args.config && typeof args.config === 'object' ? args.config : args;
+        saveMockGeneralConfig({ ...current, ...patch });
         return true;
+      }
 
       case 'get_ocr_config':
         return {
@@ -240,7 +361,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'get_health_report':
         return {
           generated_at_utc: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC',
-          app_version: '0.7.14',
+          app_version: '0.8.0',
           os: 'windows',
           arch: 'x86_64',
           pid: 12345,
@@ -254,7 +375,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
             db_size_bytes: 2.4 * 1024 * 1024,
             wal_size_bytes: 128 * 1024,
             shm_size_bytes: 32 * 1024,
-            schema_version: 10,
+            schema_version: 13,
             total_items: items.length,
             pinned_items: items.filter((i) => Boolean(i.is_pinned)).length,
             favorite_items: items.filter((i) => Boolean(i.is_favorite)).length,
@@ -300,6 +421,23 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
           relay_url: 'https://qollect-share.zongqir.com',
         };
 
+      case 'get_item_share_data': {
+        const target = items.find((i) => i.id === args.itemId) || items[0];
+        const mockQrSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="160" height="160"><rect width="120" height="120" fill="#fff"/><rect x="10" y="10" width="32" height="32" fill="#111"/><rect x="16" y="16" width="20" height="20" fill="#fff"/><rect x="20" y="20" width="12" height="12" fill="#111"/><rect x="78" y="10" width="32" height="32" fill="#111"/><rect x="84" y="16" width="20" height="20" fill="#fff"/><rect x="88" y="20" width="12" height="12" fill="#111"/><rect x="10" y="78" width="32" height="32" fill="#111"/><rect x="16" y="84" width="20" height="20" fill="#fff"/><rect x="20" y="88" width="12" height="12" fill="#111"/><rect x="52" y="52" width="16" height="16" fill="#111"/><rect x="76" y="52" width="12" height="12" fill="#111"/><rect x="52" y="78" width="12" height="20" fill="#111"/><rect x="78" y="78" width="24" height="12" fill="#111"/></svg>';
+        const qrDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(mockQrSvg)}`;
+        return {
+          method: 'LocalQr',
+          qr_code: qrDataUrl,
+          url: target?.content || 'https://qollect.zongqir.com',
+          content_length: String(target?.content || '').length,
+        };
+      }
+
+      case 'generate_qr': {
+        const mockQrSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="160" height="160"><rect width="120" height="120" fill="#fff"/><rect x="12" y="12" width="30" height="30" fill="#111"/><rect x="78" y="12" width="30" height="30" fill="#111"/><rect x="12" y="78" width="30" height="30" fill="#111"/><rect x="52" y="52" width="16" height="16" fill="#111"/></svg>';
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(mockQrSvg)}`;
+      }
+
       case 'open_url':
       case 'open_external_url':
       case 'open_item':
@@ -330,6 +468,94 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'was_launched_minimized':
         return false;
 
+      case 'get_email_relay_config':
+        return {
+          enabled: false,
+          smtp_host: '',
+          smtp_port: 465,
+          smtp_username: '',
+          smtp_password: '',
+          from_email: '',
+          to_email: '',
+          use_tls: true,
+        };
+
+      case 'get_collector_config':
+        return {
+          enabled: false,
+          endpoint: '',
+          token: '',
+          device_id: 'mock-device',
+          device_name: 'Browser Smoke',
+          sync_interval_secs: 60,
+        };
+
+      case 'get_collector_sync_status':
+        return { running: false, last_synced_at: null, pending_count: 0 };
+
+      case 'get_mcp_config':
+        return { enabled: false, port: 38470, auth_token: '' };
+
+      case 'get_mcp_server_status':
+        return { running: false, port: 38470, endpoint: 'http://127.0.0.1:38470/mcp' };
+
+      case 'get_shortcut_config':
+        return { toggle_window: 'Alt+V', quick_note: 'Alt+N' };
+
+      case 'get_input_capture_status':
+        return { enabled: false, supported: true, running: false };
+
+      case 'get_chat_context_capture_status':
+        return { enabled: false, mode: 'manual', supported: true };
+
+      case 'get_clipboard_paused':
+        return false;
+
+      case 'plugin:app|version':
+        return '0.8.0';
+
+      case 'plugin:event|listen': {
+        const eventName = args.event;
+        const callbackId = args.handler;
+        const listenerId = nextListenerId++;
+        if (eventName && callbackId != null) {
+          if (!pluginEventListeners.has(eventName)) {
+            pluginEventListeners.set(eventName, new Map());
+          }
+          pluginEventListeners.get(eventName).set(listenerId, callbackId);
+        }
+        return listenerId;
+      }
+
+      case 'plugin:event|unlisten': {
+        const eventName = args.event;
+        const listenerId = args.eventId;
+        if (eventName && pluginEventListeners.has(eventName)) {
+          pluginEventListeners.get(eventName).delete(listenerId);
+        }
+        return null;
+      }
+
+      case 'plugin:event|emit': {
+        if (args.event) {
+          dispatchTauriEvent(args.event, args.payload);
+        }
+        return null;
+      }
+      case 'plugin:window|show':
+      case 'plugin:window|hide':
+      case 'plugin:window|close':
+      case 'plugin:window|minimize':
+      case 'plugin:window|unmaximize':
+      case 'plugin:window|toggle_maximize':
+      case 'plugin:window|set_focus':
+      case 'plugin:window|set_size':
+      case 'plugin:window|set_always_on_top':
+        return null;
+
+      case 'plugin:window|is_maximized':
+        return false;
+
       case 'plugin:process|relaunch':
         window.location.reload();
         return true;
@@ -343,7 +569,17 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
   window.__TAURI_INTERNALS__ = {
     invoke: mockInvoke,
     convertFileSrc: (path) => path,
-    transformCallback: (cb) => cb,
+    transformCallback: (cb, once = false) => {
+      const id = nextCallbackId++;
+      tauriCallbacks.set(id, (...cbArgs) => {
+        if (once) tauriCallbacks.delete(id);
+        return cb?.(...cbArgs);
+      });
+      return id;
+    },
+    unregisterCallback: (id) => {
+      tauriCallbacks.delete(id);
+    },
     ipc: () => {},
     metadata: {
       currentWindow: { label: 'main' },

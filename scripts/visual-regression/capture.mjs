@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadPlaywrightAndBrowser } from '../ui-smoke/browserResolver.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,42 +35,35 @@ function getModifierKey() {
 function getScenarios(modifierKey) {
   return [
     {
-      id: 'desktop-main',
-      viewport: { width: 1366, height: 900 },
+      id: 'normal-800x600-main',
+      viewport: { width: 800, height: 600 },
+      windowMode: 'normal',
       prepare: async ({ page, baseUrl }) => {
         await page.goto(baseUrl, { waitUntil: 'networkidle' });
       },
     },
     {
-      id: 'desktop-shortcut-help',
-      viewport: { width: 1366, height: 900 },
+      id: 'normal-800x600-shortcut-help',
+      viewport: { width: 800, height: 600 },
+      windowMode: 'normal',
       prepare: async ({ page, baseUrl }) => {
         await page.goto(baseUrl, { waitUntil: 'networkidle' });
         await page.keyboard.press('Shift+Slash');
       },
     },
     {
-      id: 'desktop-density-compact',
-      viewport: { width: 1366, height: 900 },
+      id: 'normal-800x600-density-compact',
+      viewport: { width: 800, height: 600 },
+      windowMode: 'normal',
       prepare: async ({ page, baseUrl }) => {
         await page.goto(baseUrl, { waitUntil: 'networkidle' });
         await page.keyboard.press(`${modifierKey}+Shift+D`);
       },
     },
     {
-      id: 'desktop-mini-mode',
-      viewport: { width: 1366, height: 900 },
-      prepare: async ({ page, baseUrl }) => {
-        await page.goto(baseUrl, { waitUntil: 'networkidle' });
-        const miniBtn = page.locator('.titlebar-btn.mini-btn').first();
-        if (await miniBtn.count()) {
-          await miniBtn.click();
-        }
-      },
-    },
-    {
-      id: 'mobile-main',
-      viewport: { width: 390, height: 844 },
+      id: 'mini-320x450-main',
+      viewport: { width: 320, height: 450 },
+      windowMode: 'mini',
       prepare: async ({ page, baseUrl }) => {
         await page.goto(baseUrl, { waitUntil: 'networkidle' });
       },
@@ -107,16 +101,24 @@ function startServerIfNeeded(baseUrl, port) {
   if (process.env.VISUAL_BASELINE_SKIP_SERVER === '1') {
     return null;
   }
-  const defaultCmd = `npm run dev -- --host 127.0.0.1 --port ${port}`;
-  const command = process.env.VISUAL_BASELINE_SERVER_CMD || defaultCmd;
+  const viteBin = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+  const customCommand = process.env.VISUAL_BASELINE_SERVER_CMD;
   let child = null;
   try {
-    child = spawn(command, {
-      cwd: ROOT_DIR,
-      shell: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
-    });
+    child = customCommand
+      ? spawn(customCommand, {
+        cwd: ROOT_DIR,
+        shell: true,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: process.env,
+      })
+      : spawn(process.execPath, [viteBin, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+        cwd: ROOT_DIR,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: process.env,
+      });
   } catch (error) {
     throw new Error(`failed to start dev server: ${error?.message || error}`);
   }
@@ -145,20 +147,16 @@ function stopServer(serverProcess) {
       spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
       return;
     }
-    serverProcess.child.kill('SIGTERM');
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      serverProcess.child.kill('SIGTERM');
+    }
+    serverProcess.child.stdout?.destroy();
+    serverProcess.child.stderr?.destroy();
+    serverProcess.child.unref();
   } catch {
     // ignore cleanup errors
-  }
-}
-
-async function loadPlaywright() {
-  try {
-    return await import('playwright');
-  } catch {
-    console.error('[visual] Missing dependency: playwright');
-    console.error('[visual] Install once: npm install -D playwright');
-    console.error('[visual] Then install browser: npx playwright install chromium');
-    process.exit(1);
   }
 }
 
@@ -171,7 +169,7 @@ async function capture() {
   const scenarios = getScenarios(modifierKey);
 
   await ensureOutputDir(outputDir, clean);
-  const { chromium } = await loadPlaywright();
+  const { chromium, executablePath } = await loadPlaywrightAndBrowser();
 
   const server = startServerIfNeeded(baseUrl, port);
   try {
@@ -181,11 +179,19 @@ async function capture() {
     throw error;
   }
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  });
 
   try {
     for (const scenario of scenarios) {
-      const context = await browser.newContext({ viewport: scenario.viewport });
+      const context = await browser.newContext({ viewport: scenario.viewport, locale: 'zh-CN' });
+      await context.addInitScript((mode) => {
+        localStorage.setItem('qollect-tour-completed', 'true');
+        localStorage.setItem('qollect-window-mode', mode);
+      }, scenario.windowMode || 'normal');
       const page = await context.newPage();
       await scenario.prepare({ page, baseUrl });
       await page.waitForSelector('.app', { timeout: 15000 });

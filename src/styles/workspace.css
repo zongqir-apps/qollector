@@ -119,7 +119,7 @@
   bottom: 8px;
   width: clamp(460px, 68%, 860px);
   max-width: calc(100% - 16px);
-  z-index: 36;
+  z-index: calc(var(--z-header) + 20);
   border: 1px solid color-mix(in srgb, var(--surface-border-strong) 72%, transparent);
   border-radius: 14px;
   box-shadow:

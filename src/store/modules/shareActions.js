@@ -60,6 +60,9 @@ export const createShareActions = (set, get) => {
 
       const itemData = await invoke('get_item_share_data', { itemId: latestItem.id });
       if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== latestItem.id) return;
+      if (!itemData || typeof itemData !== 'object') {
+        throw new Error('Share data unavailable');
+      }
       if (itemData.method === 'LocalQr') {
         set({ shareResult: itemData, shareLoading: false, shareConfig: config });
         return;

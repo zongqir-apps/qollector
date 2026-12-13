@@ -271,3 +271,27 @@ test('share-worker enforces no-store cache headers, sanitizes BiDi filenames, an
   assert.equal(docsResp.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(docsResp.headers.get('Referrer-Policy'), 'no-referrer');
 });
+
+test('Playwright smoke discoveries: preview overlay above header, fit-content alias hit-area, stacked SettingToggleRow, and non-blocking toast', () => {
+  const workspaceCss = fs.readFileSync(path.resolve('src/styles/workspace.css'), 'utf8');
+  const historyCss = fs.readFileSync(path.resolve('src/styles/history.css'), 'utf8');
+  const settingsCss = fs.readFileSync(path.resolve('src/Settings.css'), 'utf8');
+  const baseCss = fs.readFileSync(path.resolve('src/styles/base.css'), 'utf8');
+
+  assert.match(
+    workspaceCss,
+    /\.workspace\.preview-overlay-active\s+\.polymorphic-panel\s*\{[^}]*z-index:\s*calc\(var\(--z-header\)\s*\+\s*20\)/s,
+  );
+  assert.match(
+    historyCss,
+    /\.compact-card-alias-header\s*\{[^}]*width:\s*fit-content/s,
+  );
+  assert.match(
+    settingsCss,
+    /\.sg-row\s*>\s*span:first-child:not\(\.toggle-label-group\)/,
+  );
+  assert.match(
+    baseCss,
+    /\.app-feedback-toast\s*\{[^}]*pointer-events:\s*none/s,
+  );
+});

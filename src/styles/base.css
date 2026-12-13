@@ -149,6 +149,7 @@ body {
   right: 14px;
   bottom: 12px;
   z-index: var(--z-toast);
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;

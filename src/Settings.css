@@ -494,7 +494,7 @@
 }
 
 .sg-row label,
-.sg-row > span:first-child {
+.sg-row > span:first-child:not(.toggle-label-group) {
   font-size: 13px;
   font-weight: 400;
   color: var(--text-primary);
