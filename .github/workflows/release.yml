@@ -182,6 +182,7 @@ jobs:
           echo "::add-mask::$CLEAN_KEY"
           echo "TAURI_SIGNING_PRIVATE_KEY=$CLEAN_KEY" >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW" >> "$GITHUB_ENV"
+          printf '%s\n' '{"build":{"beforeBuildCommand":""}}' > src-tauri/tauri.ci-release.conf.json
         env:
           TAURI_SIGNING_PRIVATE_KEY_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -198,7 +199,7 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           updaterJsonKeepUniversal: false
-          args: '--config "{\"build\":{\"beforeBuildCommand\":\"\"}}"'
+          args: '--config src-tauri/tauri.ci-release.conf.json'
 
   upload-r2:
     needs: [release]
