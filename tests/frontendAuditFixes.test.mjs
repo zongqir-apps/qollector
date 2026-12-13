@@ -6,7 +6,11 @@ import { createItemActions } from '../src/store/modules/itemActions.js';
 import { createNoteActions } from '../src/store/modules/noteActions.js';
 import { createTagActions } from '../src/store/modules/tagActions.js';
 import { createDataLoadingActions } from '../src/store/modules/dataLoadingActions.js';
-import { buildItemDerivations, buildPinnedItemIdsByWorkbench } from '../src/store/modules/itemsIndex.js';
+import {
+  buildFavoriteItemIds,
+  buildItemDerivations,
+  buildPinnedItemIdsByWorkbench,
+} from '../src/store/modules/itemsIndex.js';
 import { clearHistorySnapshot } from '../src/store/modules/historySnapshot.js';
 import { isEditableElement } from '../src/utils/domHelpers.js';
 import { clampGlassOpacity, GLASS_MAX, GLASS_MIN } from '../src/utils/glassOpacity.js';
@@ -238,8 +242,9 @@ test('buildItemDerivations drops unused pinnedItemIdsByWorkbench while preservin
   ];
   const derived = buildItemDerivations(items);
   assert.equal('pinnedItemIdsByWorkbench' in derived, false);
-  assert.deepEqual(derived.favoriteItemIds, ['2', '1']);
+  assert.equal('favoriteItemIds' in derived, false);
   assert.equal(derived.itemsById.get('1')?.id, '1');
+  assert.deepEqual(buildFavoriteItemIds(items), ['2', '1']);
 
   const legacyMap = buildPinnedItemIdsByWorkbench(items);
   assert.deepEqual(legacyMap.get('wb-1'), ['1']);

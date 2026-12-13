@@ -1,4 +1,5 @@
 const AI_TAG_PREFIX = 'AI:';
+// Legacy compatibility: '\u93c9\u30e6\u7c2e:' / '\u7eeb\u8bf2\u7037:' preserve GBK-mojibake system tags from early Windows builds.
 const SOURCE_TAG_PREFIXES = ['\u6765\u6e90:', 'Source:', 'source:', '\u93c9\u30e6\u7c2e:'];
 const TYPE_TAG_PREFIXES = ['\u7c7b\u578b:', 'Type:', 'type:', '\u7eeb\u8bf2\u7037:'];
 const RESERVED_TAG_PREFIXES = [
@@ -40,32 +41,41 @@ export const getTags = (tagsStr) => {
   }
 };
 
-export const getSourceApp = (metadataStr) => {
-  if (!metadataStr) return 'Unknown';
-  try {
-    const metadata = JSON.parse(metadataStr);
-    let appName = metadata.source_app || 'Unknown';
-    if (appName.toLowerCase().endsWith('.exe')) {
-      appName = appName.slice(0, -4);
-    }
-    return appName;
-  } catch {
-    return 'Unknown';
-  }
-};
-
-export const getSourceDisplay = (metadataStr) => {
+const parseSourceMetadata = (metadataStr) => {
   if (!metadataStr) return null;
+  if (typeof metadataStr === 'object' && !Array.isArray(metadataStr)) return metadataStr;
+  if (typeof metadataStr !== 'string') return null;
   try {
-    const metadata = JSON.parse(metadataStr);
-    const appName = getSourceApp(metadataStr);
-    const windowTitle = metadata.window_title || '';
-    if (appName === 'Unknown') return null;
-    if (windowTitle.trim()) return `${appName} · ${windowTitle}`;
-    return appName;
+    const parsed = JSON.parse(metadataStr);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
+};
+
+const normalizeSourceAppName = (rawApp) => {
+  if (typeof rawApp !== 'string') return 'Unknown';
+  let appName = rawApp.trim() || 'Unknown';
+  if (appName.toLowerCase().endsWith('.exe')) {
+    appName = appName.slice(0, -4);
+  }
+  return appName || 'Unknown';
+};
+
+export const getSourceApp = (metadataStr) => {
+  const metadata = parseSourceMetadata(metadataStr);
+  if (!metadata) return 'Unknown';
+  return normalizeSourceAppName(metadata.source_app);
+};
+
+export const getSourceDisplay = (metadataStr) => {
+  const metadata = parseSourceMetadata(metadataStr);
+  if (!metadata) return null;
+  const appName = normalizeSourceAppName(metadata.source_app);
+  if (appName === 'Unknown') return null;
+  const windowTitle = typeof metadata.window_title === 'string' ? metadata.window_title.trim() : '';
+  if (windowTitle) return `${appName} · ${windowTitle}`;
+  return appName;
 };
 
 export const buildSourceTag = (sourceApp, t) => {
@@ -86,7 +96,7 @@ export const parseSystemTag = (tag, options = {}) => {
   if (typeof tag !== 'string') {
     return { kind: 'user', displayText: '' };
   }
-  if (tag.startsWith(AI_TAG_PREFIX)) {
+  if (tag.slice(0, AI_TAG_PREFIX.length).toLowerCase() === AI_TAG_PREFIX.toLowerCase()) {
     return { kind: 'ai', displayText: tag.slice(AI_TAG_PREFIX.length) };
   }
 

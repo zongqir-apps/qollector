@@ -10,9 +10,31 @@ const NATURAL_LANGUAGE_PREFIXES = /^(?:make\s+sure|go\s+to|find\s+(?:a|the|some|
 // 排除常见文档标题与代码注释首词（防止 # 误触）
 const COMMENT_HEADER_PREFIXES = /^(?:TODO|NOTE|FIXME|WARN|WARNING|TIP|IMPORTANT|CAUTION|DEBUG|INFO|NOTICE|BUG|XXX|SEE|HACK|AUTHOR|LICENSE|COPYRIGHT|CONFIG|CONFIGURATION|PARAMS|TITLE|DESCRIPTION|SETUP|INSTALLATION|USAGE|EXAMPLES?|BUILD|OPTIONS?)\b/i;
 
-// 括号粘贴模式（Bracketed Paste Mode）转义残留: \x1b[200~, ^[[200~, 200~, ~200 及结尾 ~201, 201~ 等
-const BRACKETED_PASTE_START_RE = /^(?:\x1b\[200~|\^\[\[200~|\[200~|200~|~200)\s*/;
-const BRACKETED_PASTE_END_RE = /\s*(?:\x1b\[201~|\^\[\[201~|\[201~|201~|~201)$/;
+// 括号粘贴模式（Bracketed Paste Mode）转义残留:
+// 仅匹配确定性 CSI 转义前缀 (\x1b[200~, ^[[200~, [200~) 或成对包裹 (200~...201~ / ~200...~201)，
+// 绝不把普通区间文本（如 "200~300元" / "~200ms"）误判为终端残渣。
+const BRACKETED_PASTE_CSI_START_RE = /^(?:\x1b\[200~|\^\[\[200~|\[200~)\s*/;
+const BRACKETED_PASTE_CSI_END_RE = /\s*(?:\x1b\[201~|\^\[\[201~|\[201~)$/;
+const BRACKETED_PASTE_PAIRED_RE = /^(?:200~|~200)\s*([\s\S]+?)\s*(?:201~|~201)$/;
+
+const stripBracketedPaste = (text) => {
+  let stripped = text;
+  let matched = false;
+  if (BRACKETED_PASTE_CSI_START_RE.test(stripped)) {
+    stripped = stripped.replace(BRACKETED_PASTE_CSI_START_RE, '');
+    matched = true;
+  }
+  if (BRACKETED_PASTE_CSI_END_RE.test(stripped)) {
+    stripped = stripped.replace(BRACKETED_PASTE_CSI_END_RE, '');
+    matched = true;
+  }
+  const paired = stripped.match(BRACKETED_PASTE_PAIRED_RE);
+  if (paired) {
+    stripped = paired[1];
+    matched = true;
+  }
+  return { stripped, matched };
+};
 
 // Shell 带主机/用户/目录提示符: root@host:~# cmd, user@host:~$ cmd, [root@centos ~]# cmd, (base) user@mac:~/code$ cmd
 const HOST_PROMPT_RE = /^(?:(?:\([a-zA-Z0-9_.-]+\)|\[[^\]]+\])\s*)?(?:[a-zA-Z0-9_.-]+@[a-zA-Z0-9_.-]+(?:\s*\[[^\]]+\]|:[~/.][^\s$#]*)?|(?!https?:|ftp:|file:)[a-zA-Z0-9_.-]+:[~/.][^\s$#]*|[[(][a-zA-Z0-9_.-]+@[a-zA-Z0-9_.-]+[^\])]*[\])])\s*[$#]\s*(\S.*)$/;
@@ -72,17 +94,10 @@ export function cleanTerminalCommandLine(line) {
 
   const indent = line.match(/^\s*/)[0];
 
-  // 1. 括号粘贴模式（Bracketed Paste Mode）残留检测与预脱壳: ~200 / 200~ / ^[[200~ 等
-  let stripped = trimmed;
-  let hasBracketedPaste = false;
-  if (BRACKETED_PASTE_START_RE.test(stripped)) {
-    stripped = stripped.replace(BRACKETED_PASTE_START_RE, '');
-    hasBracketedPaste = true;
-  }
-  if (BRACKETED_PASTE_END_RE.test(stripped)) {
-    stripped = stripped.replace(BRACKETED_PASTE_END_RE, '');
-    hasBracketedPaste = true;
-  }
+  // 1. 括号粘贴模式（Bracketed Paste Mode）残留检测与预脱壳
+  const pasteResult = stripBracketedPaste(trimmed);
+  const stripped = pasteResult.stripped;
+  const hasBracketedPaste = pasteResult.matched;
 
   // 2. PowerShell 提示符: PS C:\Users\xxx> command 或 PS /home/xxx> command
   const psMatch = stripped.match(/^PS(?:\s+[a-zA-Z]:[^>\n\r]*|\s+[~/][^>\n\r]*)?>\s*(\S.*)$/i);
@@ -178,7 +193,7 @@ export const terminalRule = {
     if (meta?.code_language === 'markdown') return false;
 
     // 1. 括号粘贴模式（Bracketed Paste Mode）转义残留属于确定性终端残渣，直接命中
-    if (BRACKETED_PASTE_START_RE.test(text) || BRACKETED_PASTE_END_RE.test(text)) {
+    if (stripBracketedPaste(text.trim()).matched) {
       return true;
     }
 
@@ -187,7 +202,7 @@ export const terminalRule = {
       return false;
     }
 
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     const nonEmptyLines = lines.map((l) => l.trim()).filter((l) => l.length > 0);
     if (nonEmptyLines.length === 0) return false;
 
@@ -212,8 +227,9 @@ export const terminalRule = {
 
   apply: (text) => {
     if (typeof text !== 'string') return '';
-    const lines = text.split('\n');
+    const lineSep = text.includes('\r\n') ? '\r\n' : '\n';
+    const lines = text.split(/\r?\n/);
     const cleanedLines = lines.map((line) => cleanTerminalCommandLine(line).cleaned);
-    return cleanedLines.join('\n');
+    return cleanedLines.join(lineSep);
   },
 };

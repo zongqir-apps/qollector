@@ -4,18 +4,27 @@ import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const MAX_JSON_PARSE_LENGTH = 500000;
 
-function safeParseJson(text) {
+function safeParseJson(text, meta) {
   if (typeof text !== 'string') return null;
+  const cache = meta?._evalCache;
+  if (cache && cache.has('json')) {
+    return cache.get('json');
+  }
   const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_JSON_PARSE_LENGTH) return null;
-  if (!((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))) {
-    return null;
+  let parsed = null;
+  if (
+    trimmed.length > 0
+    && trimmed.length <= MAX_JSON_PARSE_LENGTH
+    && ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))
+  ) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = null;
+    }
   }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return null;
-  }
+  if (cache) cache.set('json', parsed);
+  return parsed;
 }
 
 export const jsonPrettyRule = {
@@ -27,8 +36,8 @@ export const jsonPrettyRule = {
   priority: 60,
   previewable: false,
 
-  match: (text) => {
-    const parsed = safeParseJson(text);
+  match: (text, meta) => {
+    const parsed = safeParseJson(text, meta);
     if (parsed === null) return false;
     // 如果已经是规范的美化格式（含换行且缩进一致），则不重复推荐美化
     const trimmed = text.trim();
@@ -41,8 +50,8 @@ export const jsonPrettyRule = {
     }
   },
 
-  apply: (text) => {
-    const parsed = safeParseJson(text);
+  apply: (text, meta) => {
+    const parsed = safeParseJson(text, meta);
     if (parsed === null) return text;
     try {
       return JSON.stringify(parsed, null, 2);
@@ -61,14 +70,14 @@ export const jsonCompactRule = {
   priority: 61,
   previewable: false,
 
-  match: (text) => {
+  match: (text, meta) => {
     if (typeof text !== 'string' || !text.includes('\n')) return false;
-    const parsed = safeParseJson(text);
+    const parsed = safeParseJson(text, meta);
     return parsed !== null;
   },
 
-  apply: (text) => {
-    const parsed = safeParseJson(text);
+  apply: (text, meta) => {
+    const parsed = safeParseJson(text, meta);
     if (parsed === null) return text;
     try {
       return JSON.stringify(parsed);
@@ -87,13 +96,13 @@ export const jsonToYamlRule = {
   priority: 64,
   previewable: false,
 
-  match: (text) => {
-    const parsed = safeParseJson(text);
+  match: (text, meta) => {
+    const parsed = safeParseJson(text, meta);
     return parsed !== null;
   },
 
-  apply: (text) => {
-    const parsed = safeParseJson(text);
+  apply: (text, meta) => {
+    const parsed = safeParseJson(text, meta);
     if (parsed === null) return text;
     try {
       return YAML.stringify(parsed, { indent: 2 });

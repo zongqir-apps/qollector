@@ -1,59 +1,46 @@
 import { buildItemDerivations } from './itemsIndex.js';
-import { mergeUniqueById } from './historyListRuntime.js';
+import { persistHistoryStreamEnabled } from './historyStreamVisibility.js';
 
-export const applyItemPatchToState = (state, itemId, patch, options = {}) => {
-  if (!itemId || !patch || typeof patch !== 'object') return {};
-
-  const shouldReorder = Boolean(options.reorder) && !state.isOrderLocked;
-  const patchCandidate = (candidate) => (
-    candidate?.id === itemId ? { ...candidate, ...patch } : candidate
-  );
-
-  const rawNextItems = (state.items || []).map(patchCandidate);
-  const nextItems = shouldReorder ? mergeUniqueById([], rawNextItems) : rawNextItems;
-
-  const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-    ? state.compareSourceItems.map(patchCandidate)
-    : state.compareSourceItems;
-
-  const nextPreviewItem = state.previewItem?.id === itemId
-    ? { ...state.previewItem, ...patch }
-    : state.previewItem;
-
-  const nextEditingItem = state.editingItem?.id === itemId
-    ? { ...state.editingItem, ...patch }
-    : state.editingItem;
-
-  const nextShareModalItem = state.shareModalItem?.id === itemId
-    ? { ...state.shareModalItem, ...patch }
-    : state.shareModalItem;
-
-  return {
-    items: nextItems,
-    ...buildItemDerivations(nextItems),
-    compareSourceItems: nextCompareSourceItems,
-    previewItem: nextPreviewItem,
-    editingItem: nextEditingItem,
-    shareModalItem: nextShareModalItem,
-    itemsRevision: (state.itemsRevision || 0) + 1,
-    ...(options.extraState || {}),
-  };
-};
+const sortByUpdatedAtDesc = (items) => (
+  [...items].sort((a, b) => {
+    const timeDiff = Number(b?.updated_at || 0) - Number(a?.updated_at || 0);
+    if (timeDiff !== 0) return timeDiff;
+    return String(b?.id || '').localeCompare(String(a?.id || ''));
+  })
+);
 
 export const applyItemPatchesToState = (state, patchesById, options = {}) => {
   if (!(patchesById instanceof Map) || patchesById.size === 0) return {};
 
   const shouldReorder = Boolean(options.reorder) && !state.isOrderLocked;
-  const patchCandidate = (candidate) => {
+  const existingItems = Array.isArray(state.items) ? state.items : [];
+  let anyItemInListMatched = false;
+
+  const rawNextItems = existingItems.map((candidate) => {
     const patch = candidate?.id ? patchesById.get(candidate.id) : null;
-    return patch ? { ...candidate, ...patch } : candidate;
-  };
+    if (!patch) return candidate;
+    anyItemInListMatched = true;
+    return { ...candidate, ...patch };
+  });
 
-  const rawNextItems = (state.items || []).map(patchCandidate);
-  const nextItems = shouldReorder ? mergeUniqueById([], rawNextItems) : rawNextItems;
+  const listUpdates = anyItemInListMatched
+    ? (() => {
+      const nextItems = shouldReorder ? sortByUpdatedAtDesc(rawNextItems) : rawNextItems;
+      return {
+        items: nextItems,
+        ...buildItemDerivations(nextItems),
+      };
+    })()
+    : {};
 
+  let compareSourceChanged = false;
   const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-    ? state.compareSourceItems.map(patchCandidate)
+    ? state.compareSourceItems.map((candidate) => {
+      const patch = candidate?.id ? patchesById.get(candidate.id) : null;
+      if (!patch) return candidate;
+      compareSourceChanged = true;
+      return { ...candidate, ...patch };
+    })
     : state.compareSourceItems;
 
   const previewPatch = state.previewItem?.id ? patchesById.get(state.previewItem.id) : null;
@@ -72,15 +59,19 @@ export const applyItemPatchesToState = (state, patchesById, options = {}) => {
     : state.shareModalItem;
 
   return {
-    items: nextItems,
-    ...buildItemDerivations(nextItems),
-    compareSourceItems: nextCompareSourceItems,
-    previewItem: nextPreviewItem,
-    editingItem: nextEditingItem,
-    shareModalItem: nextShareModalItem,
+    ...listUpdates,
+    ...(compareSourceChanged ? { compareSourceItems: nextCompareSourceItems } : {}),
+    ...(previewPatch ? { previewItem: nextPreviewItem } : {}),
+    ...(editingPatch ? { editingItem: nextEditingItem } : {}),
+    ...(sharePatch ? { shareModalItem: nextShareModalItem } : {}),
     itemsRevision: (state.itemsRevision || 0) + 1,
     ...(options.extraState || {}),
   };
+};
+
+export const applyItemPatchToState = (state, itemId, patch, options = {}) => {
+  if (!itemId || !patch || typeof patch !== 'object') return {};
+  return applyItemPatchesToState(state, new Map([[itemId, patch]]), options);
 };
 
 export const applyItemDeletionToState = (state, deletedIdsInput) => {
@@ -90,13 +81,20 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
   if (deletedIds.length === 0) return {};
 
   const deletedIdSet = new Set(deletedIds);
-  const nextItems = (state.items || []).filter((candidate) => !deletedIdSet.has(candidate.id));
+  const existingItems = Array.isArray(state.items) ? state.items : [];
+  const nextItems = existingItems.filter((candidate) => !deletedIdSet.has(candidate.id));
   const deletedActivePreview = Boolean(state.previewItem?.id && deletedIdSet.has(state.previewItem.id));
   const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => !deletedIdSet.has(id));
-  const nextCompareItems = (state.compareItemIds || []).filter((id) => !deletedIdSet.has(id));
+  let nextCompareItems = (state.compareItemIds || []).filter((id) => !deletedIdSet.has(id));
   const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
     ? state.compareSourceItems.filter((candidate) => !deletedIdSet.has(candidate?.id))
     : state.compareSourceItems;
+
+  // If a compared item was deleted while >= 2 candidates remain, promote the remaining candidates
+  // instead of abruptly kicking the user out of Compare view.
+  if (nextCompareItems.length < 2 && nextCompareCandidates.length >= 2) {
+    nextCompareItems = nextCompareCandidates.slice(0, 2);
+  }
 
   const compareInvalidated = nextCompareItems.length < 2;
   const shouldReturnToCompare = (
@@ -114,6 +112,23 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
   const deletedShareItem = Boolean(state.shareModalItem?.id && deletedIdSet.has(state.shareModalItem.id));
   const deletedEditingNote = Boolean(state.editingNoteId && deletedIdSet.has(state.editingNoteId));
   const deletedAddingTag = Boolean(state.addingTagItemId && deletedIdSet.has(state.addingTagItemId));
+  const deletedCopiedItem = Boolean(state.copiedItemId && deletedIdSet.has(state.copiedItemId));
+  const currentGeneratingIds = Array.isArray(state.generatingAiIds) ? state.generatingAiIds : [];
+  const nextGeneratingIds = currentGeneratingIds.filter((id) => !deletedIdSet.has(id));
+  const deletedGeneratingAI = Boolean(
+    (state.generatingAI && deletedIdSet.has(state.generatingAI))
+    || nextGeneratingIds.length !== currentGeneratingIds.length,
+  );
+  const currentOcrIds = Array.isArray(state.ocrProcessingIds) ? state.ocrProcessingIds : [];
+  const nextOcrIds = currentOcrIds.filter((id) => !deletedIdSet.has(id));
+  const deletedOcrProcessing = Boolean(
+    (state.ocrProcessing && deletedIdSet.has(state.ocrProcessing))
+    || nextOcrIds.length !== currentOcrIds.length,
+  );
+
+  if (shouldClearToIdle && state.historyStreamEnabled === false) {
+    persistHistoryStreamEnabled(true);
+  }
 
   const panelUpdates = shouldReturnToCompare
     ? {
@@ -144,11 +159,22 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
         compareSourceItems: compareInvalidated ? [] : nextCompareSourceItems,
       };
 
+  const mergedDeletedIds = Array.from(new Set([...(state.deletedItemIds || []), ...deletedIds]));
+  const cappedDeletedIds = mergedDeletedIds.length > 500
+    ? mergedDeletedIds.slice(-500)
+    : mergedDeletedIds;
+
+  const currentFocusedIndex = typeof state.focusedIndex === 'number' ? state.focusedIndex : -1;
+  const nextFocusedIndex = nextItems.length === 0
+    ? -1
+    : (currentFocusedIndex >= nextItems.length ? nextItems.length - 1 : currentFocusedIndex);
+
   return {
     items: nextItems,
     ...buildItemDerivations(nextItems),
     selectedItemIds: (state.selectedItemIds || []).filter((id) => !deletedIdSet.has(id)),
-    deletedItemIds: Array.from(new Set([...(state.deletedItemIds || []).slice(-199), ...deletedIds])),
+    deletedItemIds: cappedDeletedIds,
+    focusedIndex: nextFocusedIndex,
     ...panelUpdates,
     ...(deletedEditingItem ? {
       showEditModal: false,
@@ -166,6 +192,19 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
     } : {}),
     ...(deletedEditingNote ? { editingNoteId: null, editNote: '' } : {}),
     ...(deletedAddingTag ? { addingTagItemId: null, newTagInput: '' } : {}),
+    ...(deletedCopiedItem ? {
+      copiedItemId: null,
+      copyFeedbackSource: null,
+      lastCopyWasAutoPaste: false,
+    } : {}),
+    ...(deletedGeneratingAI ? {
+      generatingAiIds: nextGeneratingIds,
+      generatingAI: nextGeneratingIds[nextGeneratingIds.length - 1] || null,
+    } : {}),
+    ...(deletedOcrProcessing ? {
+      ocrProcessingIds: nextOcrIds,
+      ocrProcessing: nextOcrIds[nextOcrIds.length - 1] || null,
+    } : {}),
     itemsRevision: (state.itemsRevision || 0) + 1,
   };
 };

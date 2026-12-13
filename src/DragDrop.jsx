@@ -3,28 +3,24 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useTranslation } from 'react-i18next';
 import { INTERNAL_DRAG_MIME } from './constants/dragDrop';
+import { hasActiveModalOverlay, isEditableElement } from './utils/domHelpers';
 import './DragDrop.css';
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp']);
 const SELF_DRAG_TEMP_SEGMENT_RE = /(?:^|[\\/])(qollect_drag_text|qollect_drag_links)(?:[\\/]|$)/i;
-const EDITABLE_SELECTOR = 'input, textarea, [contenteditable="true"]';
 
 function normalizeUniqueStrings(values) {
-  return Array.from(new Set((values || []).map(value => String(value || '').trim()).filter(Boolean)));
+  return Array.from(new Set((values || []).map((value) => String(value || '').trim()).filter(Boolean)));
 }
 
 function isImagePath(filePath) {
   const ext = filePath.split('.').pop()?.toLowerCase();
-  return !!ext && IMAGE_EXTENSIONS.has(ext);
-}
-
-function isEditableTarget(target) {
-  return target instanceof Element && !!target.closest(EDITABLE_SELECTOR);
+  return Boolean(ext) && IMAGE_EXTENSIONS.has(ext);
 }
 
 function getTransferTypes(dataTransfer) {
   if (!dataTransfer?.types) return new Set();
-  return new Set(Array.from(dataTransfer.types).map(type => type.toLowerCase()));
+  return new Set(Array.from(dataTransfer.types).map((type) => type.toLowerCase()));
 }
 
 function canHandleExternalDrop(event, internalDragActive) {
@@ -32,7 +28,8 @@ function canHandleExternalDrop(event, internalDragActive) {
   if (!dataTransfer) return false;
   if (internalDragActive) return false;
   if (document.documentElement.hasAttribute('data-internal-drag')) return false;
-  if (isEditableTarget(event.target)) return false;
+  if (hasActiveModalOverlay()) return false;
+  if (isEditableElement(event.target)) return false;
 
   const types = getTransferTypes(dataTransfer);
   const hasFiles = types.has('files') || (dataTransfer.files?.length ?? 0) > 0;
@@ -49,8 +46,8 @@ function normalizeTextByMime(raw, mimeType) {
   if (normalizedMime.includes('uri-list')) {
     return raw
       .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(line => line && !line.startsWith('#'))
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
       .join('\n');
   }
 
@@ -66,15 +63,19 @@ function normalizeTextByMime(raw, mimeType) {
 function getTransferItemString(item) {
   return new Promise((resolve) => {
     try {
-      item.getAsString((value) => resolve(value || ''));
+      item.getAsString((value) => resolve({ raw: value || '', type: item.type || '' }));
     } catch {
-      resolve('');
+      resolve({ raw: '', type: item.type || '' });
     }
   });
 }
 
-async function extractDroppedText(dataTransfer) {
-  if (!dataTransfer) return '';
+/**
+ * Snapshot all DataTransfer data synchronously inside the drop event turn before awaiting,
+ * because browsers clear DataTransferItemList once the dispatch turn ends.
+ */
+function extractDroppedText(dataTransfer) {
+  if (!dataTransfer) return Promise.resolve('');
 
   const directTypes = [
     'text/plain',
@@ -90,7 +91,7 @@ async function extractDroppedText(dataTransfer) {
     if (!raw || !raw.trim()) continue;
     const normalized = normalizeTextByMime(raw, type);
     if (normalized && normalized.trim()) {
-      return normalized;
+      return Promise.resolve(normalized);
     }
   }
 
@@ -100,21 +101,28 @@ async function extractDroppedText(dataTransfer) {
     if (!raw || !raw.trim()) continue;
     const normalized = normalizeTextByMime(raw, type);
     if (normalized && normalized.trim()) {
-      return normalized;
+      return Promise.resolve(normalized);
     }
   }
 
-  const items = Array.from(dataTransfer.items || []);
-  for (const item of items) {
-    if (item.kind !== 'string') continue;
-    const raw = await getTransferItemString(item);
-    const normalized = normalizeTextByMime(raw, item.type);
-    if (normalized && normalized.trim()) {
-      return normalized;
-    }
+  // Trigger all `getAsString` calls synchronously while the DataTransfer is still live.
+  const stringItemPromises = Array.from(dataTransfer.items || [])
+    .filter((item) => item?.kind === 'string')
+    .map((item) => getTransferItemString(item));
+
+  if (stringItemPromises.length === 0) {
+    return Promise.resolve('');
   }
 
-  return '';
+  return Promise.all(stringItemPromises).then((entries) => {
+    for (const entry of entries) {
+      const normalized = normalizeTextByMime(entry.raw, entry.type);
+      if (normalized && normalized.trim()) {
+        return normalized;
+      }
+    }
+    return '';
+  });
 }
 
 function DragDrop({ onItemAdded }) {
@@ -136,6 +144,7 @@ function DragDrop({ onItemAdded }) {
     let disposed = false;
 
     const updateDraggingState = () => {
+      if (disposed) return;
       setIsDragging(nativeDropDragActiveRef.current || domDragActiveRef.current);
     };
 
@@ -169,6 +178,7 @@ function DragDrop({ onItemAdded }) {
       let insertedCount = 0;
 
       for (const filePath of uniquePaths) {
+        if (disposed) break;
         if (SELF_DRAG_TEMP_SEGMENT_RE.test(filePath)) {
           continue;
         }
@@ -199,7 +209,7 @@ function DragDrop({ onItemAdded }) {
         }
       }
 
-      if (insertedCount > 0) {
+      if (insertedCount > 0 && !disposed) {
         onItemAddedRef.current?.();
       }
 
@@ -208,7 +218,7 @@ function DragDrop({ onItemAdded }) {
 
     const handleDroppedText = async (content) => {
       const normalized = content.trim();
-      if (!normalized) return false;
+      if (!normalized || disposed) return false;
 
       await invoke('add_clipboard_item_manual', {
         contentType: 'text',
@@ -217,7 +227,9 @@ function DragDrop({ onItemAdded }) {
         dedupeByHash: true,
       });
 
-      onItemAddedRef.current?.();
+      if (!disposed) {
+        onItemAddedRef.current?.();
+      }
       return true;
     };
 
@@ -225,33 +237,40 @@ function DragDrop({ onItemAdded }) {
       const appWindow = getCurrentWindow();
 
       const unlistenTauriDrop = await appWindow.onDragDropEvent(async (event) => {
-        // Skip Tauri native drag events during internal drag
-        if (internalDragActiveRef.current || document.documentElement.hasAttribute('data-internal-drag')) {
+        if (disposed) return;
+        // Skip Tauri native drag events during internal drag or when a modal overlay is open.
+        if (
+          internalDragActiveRef.current
+          || document.documentElement.hasAttribute('data-internal-drag')
+          || hasActiveModalOverlay()
+        ) {
+          if (nativeDropDragActiveRef.current) {
+            nativeDropDragActiveRef.current = false;
+            updateDraggingState();
+          }
           return;
         }
 
-        if (event.payload.type === 'over') {
+        const eventType = event?.payload?.type;
+        if (eventType === 'enter' || eventType === 'over') {
           nativeDropDragActiveRef.current = true;
           updateDraggingState();
           return;
         }
 
-        if (event.payload.type === 'leave') {
+        if (eventType === 'leave') {
           nativeDropDragActiveRef.current = false;
           updateDraggingState();
           return;
         }
 
-        if (event.payload.type === 'drop') {
+        if (eventType === 'drop') {
           nativeDropDragActiveRef.current = false;
           updateDraggingState();
 
           const handled = await addDroppedPathItems(event.payload.paths);
           if (handled === 0) {
             console.warn('native file drop did not provide usable absolute paths');
-          }
-          if (handled > 0) {
-            return;
           }
         }
       });
@@ -301,23 +320,17 @@ function DragDrop({ onItemAdded }) {
         }
 
         event.preventDefault();
+        const textPromise = extractDroppedText(event.dataTransfer);
 
         try {
-          const content = await extractDroppedText(event.dataTransfer);
+          const content = await textPromise;
           await handleDroppedText(content);
         } catch (error) {
           console.error('failed to process dropped content:', error);
         }
       };
 
-      const handleNativeDragEnd = () => {
-        internalDragActiveRef.current = false;
-        document.documentElement.removeAttribute('data-internal-drag');
-        clearDomDragTimer();
-        setDomDragActive(false);
-      };
-
-      const handleWindowBlur = () => {
+      const resetDragFlags = () => {
         internalDragActiveRef.current = false;
         document.documentElement.removeAttribute('data-internal-drag');
         clearDomDragTimer();
@@ -327,16 +340,16 @@ function DragDrop({ onItemAdded }) {
       document.addEventListener('dragstart', handleNativeDragStart, false);
       window.addEventListener('dragover', handleNativeDragOver, true);
       window.addEventListener('drop', handleNativeDrop, true);
-      window.addEventListener('dragend', handleNativeDragEnd, true);
-      window.addEventListener('blur', handleWindowBlur);
+      window.addEventListener('dragend', resetDragFlags, true);
+      window.addEventListener('blur', resetDragFlags);
 
       const cleanup = () => {
         unlistenTauriDrop();
         document.removeEventListener('dragstart', handleNativeDragStart, false);
         window.removeEventListener('dragover', handleNativeDragOver, true);
         window.removeEventListener('drop', handleNativeDrop, true);
-        window.removeEventListener('dragend', handleNativeDragEnd, true);
-        window.removeEventListener('blur', handleWindowBlur);
+        window.removeEventListener('dragend', resetDragFlags, true);
+        window.removeEventListener('blur', resetDragFlags);
         clearDomDragTimer();
       };
 

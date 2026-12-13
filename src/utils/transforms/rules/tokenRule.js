@@ -1,8 +1,28 @@
 import { Key } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
-const TOKEN_PREFIXES = ['sk-', 'ghp_', 'gho_', 'glpat-', 'Bearer '];
+const TOKEN_PREFIXES = ['sk-', 'ghp_', 'gho_', 'glpat-'];
+const BEARER_PREFIX_RE = /^Bearer\s+/i;
 const BASE64_HEX_BLOB_RE = /^[A-Za-z0-9_\-+/=\s\r\n]{24,}$/;
+
+const looksLikeWrappedTokenBlob = (trimmed) => {
+  if (!BASE64_HEX_BLOB_RE.test(trimmed)) return false;
+  // Reject normal English prose / CLI commands containing multiple space-separated short words
+  const spaceSeparatedWords = trimmed.split(/\s+/).filter(Boolean);
+  if (spaceSeparatedWords.length > 2) {
+    const shortWordCount = spaceSeparatedWords.filter((w) => /^[a-zA-Z-]{1,12}$/.test(w)).length;
+    if (shortWordCount / spaceSeparatedWords.length >= 0.5) {
+      return false;
+    }
+  }
+  const compact = trimmed.replace(/[\s\r\n\t]/g, '');
+  if (compact.length < 24) return false;
+  // High-entropy token/hex/base64 must contain digits or mixed case/base64 symbols
+  const hasDigits = /\d/.test(compact);
+  const hasMixedCase = /[a-z]/.test(compact) && /[A-Z]/.test(compact);
+  const hasTokenSymbol = /[+/=_]/.test(compact);
+  return hasDigits || hasMixedCase || hasTokenSymbol;
+};
 
 export const tokenRule = {
   id: 'token_sanitize',
@@ -22,24 +42,24 @@ export const tokenRule = {
     const hasImpurity = /[\r\n\t]|\s{2,}|^\s+|\s+$/.test(text);
     if (!hasImpurity) return false;
 
+    if (BEARER_PREFIX_RE.test(trimmed)) {
+      const rest = trimmed.replace(BEARER_PREFIX_RE, '').replace(/[\s\r\n\t]/g, '');
+      return rest.length >= 12;
+    }
+
     // 匹配常见 Token 关键词
     const hasKnownPrefix = TOKEN_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
     if (hasKnownPrefix) return true;
 
-    // 或者是长高熵 Base64/Hex 密文块（不含中文字符和通用标点）
-    if (BASE64_HEX_BLOB_RE.test(trimmed)) {
-      const compactLength = trimmed.replace(/[\s\r\n\t]/g, '').length;
-      return compactLength >= 24;
-    }
-
-    return false;
+    // 或者是长高熵 Base64/Hex 密文块（排除普通命令与自然语言）
+    return looksLikeWrappedTokenBlob(trimmed);
   },
 
   apply: (text) => {
     if (typeof text !== 'string') return '';
     const trimmed = text.trim();
-    if (trimmed.startsWith('Bearer ')) {
-      const rest = trimmed.slice(7).replace(/[\s\r\n\t]/g, '');
+    if (BEARER_PREFIX_RE.test(trimmed)) {
+      const rest = trimmed.replace(BEARER_PREFIX_RE, '').replace(/[\s\r\n\t]/g, '');
       return `Bearer ${rest}`;
     }
     return trimmed.replace(/[\s\r\n\t]/g, '');

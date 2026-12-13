@@ -1,11 +1,19 @@
 const COPY_FEEDBACK_SOURCES = new Set([
   'history',
   'preview',
-  'hover',
-  'workbench',
+  'compare',
   'collection',
   'global',
 ]);
+
+let copyFeedbackTimer = null;
+
+export const clearCopyFeedbackTimer = () => {
+  if (copyFeedbackTimer != null) {
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = null;
+  }
+};
 
 export const normalizeCopyFeedbackSource = (source) => {
   if (typeof source !== 'string') return 'global';
@@ -26,19 +34,26 @@ export const pushCopyFeedback = (
   const feedbackSource = normalizeCopyFeedbackSource(source);
   let feedbackToken = null;
 
+  clearCopyFeedbackTimer();
+
   set((state) => {
     feedbackToken = state.copyFeedbackToken + 1;
+    const resolvedExtraState = typeof extraState === 'function'
+      ? (extraState(state) || {})
+      : (extraState || {});
     return {
-      ...extraState,
+      ...resolvedExtraState,
       copiedItemId: itemId,
       copyFeedbackSource: feedbackSource,
       copyFeedbackToken: feedbackToken,
       lastCopyWasAutoPaste: autoPaste,
+      lastCopyFailureReason: null,
     };
   });
 
   if (clearAfterMs > 0) {
-    setTimeout(() => {
+    copyFeedbackTimer = setTimeout(() => {
+      copyFeedbackTimer = null;
       set((state) => {
         if (state.copyFeedbackToken !== feedbackToken) return {};
         return {

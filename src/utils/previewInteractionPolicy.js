@@ -31,6 +31,8 @@ export const INTERACTIVE_SUB_ELEMENT_SELECTOR = [
 export const TEXT_SELECTION_SUB_ELEMENT_SELECTOR = [
   '.compact-card-text',
   '.compact-card-note',
+  '.collection-card-text',
+  '.panel-card-content-text',
 ].join(', ');
 
 const DRAG_AND_LONG_PRESS_IGNORE_SELECTOR = [

@@ -45,25 +45,39 @@ const toMetadataObject = (metadata) => {
 
 const normalizeWhitespace = (text) => text.replace(/\s+/g, ' ').trim();
 
+const trimLeadingTrailingDotsAndSpaces = (text) => text.replace(/^[.\s]+|[.\s]+$/g, '');
+
+const sliceSurrogateSafe = (text, maxLength) => {
+  if (text.length <= maxLength) return text;
+  let end = maxLength;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, Math.max(0, end));
+};
+
 export const sanitizeFilenameStem = (value) => {
   if (typeof value !== 'string') return '';
   let normalized = normalizeWhitespace(value);
   if (!normalized) return '';
 
   normalized = normalized.replace(INVALID_FILENAME_CHARS_RE, '_');
-  normalized = normalized.replace(/\.+$/g, '').trim();
-  normalized = normalized.replace(/^\.*/g, '').trim();
-  normalized = normalized.replace(/_+/g, '_').trim();
+  normalized = normalized.replace(/_+/g, '_');
   normalized = normalized.replace(/\s+/g, ' ');
+  normalized = trimLeadingTrailingDotsAndSpaces(normalized);
 
   if (!normalized) return '';
 
   if (normalized.length > MAX_FILENAME_STEM_LENGTH) {
-    normalized = normalized.slice(0, MAX_FILENAME_STEM_LENGTH).trim();
+    normalized = sliceSurrogateSafe(normalized, MAX_FILENAME_STEM_LENGTH);
+    normalized = trimLeadingTrailingDotsAndSpaces(normalized);
   }
 
-  const lower = normalized.toLowerCase();
-  if (WINDOWS_RESERVED_NAMES.has(lower)) {
+  if (!normalized) return '';
+
+  const baseStem = normalized.toLowerCase().split('.')[0];
+  if (WINDOWS_RESERVED_NAMES.has(baseStem)) {
     normalized = `${normalized}_file`;
   }
 

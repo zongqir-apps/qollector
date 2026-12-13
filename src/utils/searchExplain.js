@@ -130,17 +130,20 @@ export const buildSearchExplain = (item, searchTerms, t) => {
   // Parse item.metadata once per visible row instead of 3 separate JSON.parse calls.
   const parsedMeta = parseMetadataOnce(item.metadata);
   const rawSourceApp = typeof parsedMeta?.source_app === 'string'
-    ? parsedMeta.source_app.replace(/\.exe$/i, '')
-    : 'Unknown';
-  const sourceHit = matchNormalized(rawSourceApp);
+    ? parsedMeta.source_app.trim().replace(/\.exe$/i, '')
+    : '';
+  const sourceHit = rawSourceApp && rawSourceApp.toLowerCase() !== 'unknown'
+    ? matchNormalized(rawSourceApp)
+    : null;
   if (sourceHit) {
     matchedSources.push('source');
     assignSnippet(sourceHit.collapsed, sourceHit.match);
   }
 
+  const translate = typeof t === 'function' ? t : ((key) => key);
   const typeLabel = item.code_language
-    ? t('search.typeFilter.code')
-    : t(`search.typeFilter.${item.type_ || 'text'}`);
+    ? translate('search.typeFilter.code')
+    : translate(`search.typeFilter.${item.type_ || 'text'}`);
   const typeHit = matchNormalized(typeLabel);
   if (typeHit) {
     matchedSources.push('type');
@@ -199,13 +202,14 @@ export const createSearchExplainCache = (maxEntries = 240) => {
   let activeKeyPrefix = '';
 
   return {
-    getOrCompute(item, searchTerms, termsKey, t) {
+    getOrCompute(item, searchTerms, termsKey, t, language = '') {
       if (!item?.id || !termsKey || !Array.isArray(searchTerms) || searchTerms.length === 0) {
         return null;
       }
-      if (activeKeyPrefix !== termsKey) {
+      const scopedPrefix = language ? `${language}:${termsKey}` : termsKey;
+      if (activeKeyPrefix !== scopedPrefix) {
         cache.clear();
-        activeKeyPrefix = termsKey;
+        activeKeyPrefix = scopedPrefix;
       }
       const cacheKey = `${item.id}:${item.updated_at ?? 0}`;
       if (cache.has(cacheKey)) {

@@ -10,8 +10,8 @@
 export function isCurlCommand(text) {
   if (!text || typeof text !== 'string') return false;
   const trimmed = text.trim();
-  // Match `curl ` at the beginning or after environment variables (e.g. `env ... curl `)
-  return /^(?:[\w_]+=\S+\s+)*curl(?:\.exe)?(?:\s+|$)/i.test(trimmed);
+  // Match `curl ` / `/usr/bin/curl ` / `curl.exe ` (with arguments) optionally preceded by env assignments
+  return /^(?:[A-Za-z_][\w]*=\S+\s+)*(?:[^\s"']*[\\/])?curl(?:\.exe)?\s+\S/i.test(trimmed);
 }
 
 const CMD_ESCAPE_CHARS = new Set(['"', '&', '|', '<', '>', '^', '%', '{', '}', '\\', ' ', '!', ';', '=', '(', ')']);
@@ -96,10 +96,7 @@ export function tokenizeShellCommand(commandText) {
   if (!commandText) return [];
 
   const isCmdStyle = /\^\r?\n|\^"|\^\\\^"/.test(commandText);
-
-  // Normalize Windows cmd `^` (when cmd-style) and bash `\` line continuations
-  const normalized = (isCmdStyle ? commandText.replace(/\^\r?\n/g, ' ') : commandText)
-    .replace(/\\\r?\n/g, ' ');
+  const normalized = commandText;
 
   const tokens = [];
   let currentToken = '';
@@ -117,6 +114,15 @@ export function tokenizeShellCommand(commandText) {
         const decoded = decodeAnsiCEscape(normalized, i);
         currentToken += decoded.value;
         i = decoded.nextIndex;
+      } else if (char === '\r' && normalized[i + 1] === '\n') {
+        // Line continuation `\\\r\n` outside single quotes: drop continuation cleanly
+        i += 1;
+        isEscaped = false;
+        continue;
+      } else if (char === '\n') {
+        // Line continuation `\\\n` outside single quotes: drop continuation cleanly
+        isEscaped = false;
+        continue;
       } else if (isCmdStyle && char === '^' && normalized[i + 1] === '"') {
         // Windows cmd escaped quote sequence `\^"` -> literal `"`
         currentToken += '"';
@@ -152,10 +158,18 @@ export function tokenizeShellCommand(commandText) {
       continue;
     }
 
-    // Windows cmd caret escapes (Chrome "Copy as cURL (cmd)"):
+    // Windows cmd caret line continuations & escapes (Chrome "Copy as cURL (cmd)"):
     // Only apply when the command actually uses Windows cmd escaping so Bash strings
     // containing literal `^` (regexes, headers, JSON) are never corrupted.
     if (isCmdStyle && char === '^' && !inSingleQuote && i + 1 < normalized.length) {
+      if (normalized[i + 1] === '\r' && normalized[i + 2] === '\n') {
+        i += 2;
+        continue;
+      }
+      if (normalized[i + 1] === '\n') {
+        i += 1;
+        continue;
+      }
       if (
         normalized[i + 1] === '\\'
         && normalized[i + 2] === '^'
@@ -236,14 +250,26 @@ export function parseCurl(curlText) {
   const tokens = tokenizeShellCommand(curlText);
   if (tokens.length === 0) return null;
 
-  // Filter out starting 'curl' or 'curl.exe'
+  // Skip leading env assignments (e.g. FOO=bar) and find the curl executable token
   let startIndex = 0;
-  while (startIndex < tokens.length && !/curl(?:\.exe)?$/i.test(tokens[startIndex])) {
+  while (startIndex < tokens.length) {
+    const tok = tokens[startIndex];
+    if (/^[A-Za-z_]\w*=/.test(tok)) {
+      startIndex++;
+      continue;
+    }
+    if (/(?:^|[\\/])curl(?:\.exe)?$/i.test(tok)) {
+      break;
+    }
     startIndex++;
   }
+  if (startIndex >= tokens.length) return null;
   const args = tokens.slice(startIndex + 1);
 
   let method = '';
+  let forceGet = false;
+  let forceHead = false;
+  let usedJsonFlag = false;
   let url = '';
   const headers = [];
   const bodyParts = [];
@@ -340,6 +366,18 @@ export function parseCurl(curlText) {
     } else if (arg.startsWith('-b') && arg.length > 2) {
       const nextCookie = arg.slice(2).trim();
       if (nextCookie) cookieParts.push(nextCookie);
+    } else if (arg === '-G' || arg === '--get') {
+      forceGet = true;
+    } else if (arg === '-I' || arg === '--head') {
+      forceHead = true;
+    } else if (arg === '--json') {
+      usedJsonFlag = true;
+      if (i + 1 < args.length) {
+        bodyParts.push(args[++i]);
+      }
+    } else if (arg.startsWith('--json=')) {
+      usedJsonFlag = true;
+      bodyParts.push(arg.slice('--json='.length));
     } else if (arg === '--url') {
       if (i + 1 < args.length) {
         url = args[++i];
@@ -390,32 +428,58 @@ export function parseCurl(curlText) {
     }
   }
 
-  // Determine HTTP Method
-  if (!method) {
-    method = bodyParts.length > 0 ? 'POST' : 'GET';
+  if (usedJsonFlag) {
+    if (!headers.some((h) => h.name.toLowerCase() === 'content-type')) {
+      headers.push({ name: 'Content-Type', value: 'application/json' });
+    }
+    if (!headers.some((h) => h.name.toLowerCase() === 'accept')) {
+      headers.push({ name: 'Accept', value: 'application/json' });
+    }
   }
 
-  const rawBody = bodyParts.join('&');
+  // Determine HTTP Method
+  if (!method) {
+    if (forceHead) {
+      method = 'HEAD';
+    } else if (forceGet) {
+      method = 'GET';
+    } else {
+      method = bodyParts.length > 0 ? 'POST' : 'GET';
+    }
+  }
 
-  // Check if body is JSON
+  const rawBody = forceGet ? '' : bodyParts.join('&');
+  const getQueryExtra = forceGet && bodyParts.length > 0 ? bodyParts.join('&') : '';
+
+  // Check if body is structured JSON (object or array)
   let isJsonBody = false;
   let formattedJsonBody = null;
   if (rawBody) {
     try {
       const parsedJson = JSON.parse(rawBody);
-      isJsonBody = true;
-      formattedJsonBody = JSON.stringify(parsedJson, null, 2);
+      if (parsedJson !== null && typeof parsedJson === 'object') {
+        isJsonBody = true;
+        formattedJsonBody = JSON.stringify(parsedJson, null, 2);
+      }
     } catch {
       isJsonBody = false;
     }
   }
 
-  // Parse URL details (and normalize scheme-less URLs to https:// so HTTP runner can execute them)
+  // Parse URL details (check explicit scheme BEFORE `new URL()` so `localhost:8080/api`
+  // and `api.example.com:8080/v1` aren't misread as URI schemes)
   let host = '';
   let pathname = '';
   let origin = '';
   const queryParams = [];
   const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url);
+  if (!hasExplicitScheme) {
+    const isLocalHost = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:\/|\?|#|$)/i.test(url);
+    url = `${isLocalHost ? 'http' : 'https'}://${url}`;
+  }
+  if (getQueryExtra) {
+    url += (url.includes('?') ? '&' : '?') + getQueryExtra;
+  }
 
   try {
     const parsedUrl = new URL(url);
@@ -426,26 +490,8 @@ export function parseCurl(curlText) {
       queryParams.push({ key, value: val });
     });
   } catch {
-    if (!hasExplicitScheme) {
-      try {
-        const normalizedUrl = `https://${url}`;
-        const parsedUrl = new URL(normalizedUrl);
-        url = normalizedUrl;
-        host = parsedUrl.host;
-        pathname = parsedUrl.pathname;
-        origin = parsedUrl.origin;
-        parsedUrl.searchParams.forEach((val, key) => {
-          queryParams.push({ key, value: val });
-        });
-      } catch {
-        // fallback simple extract
-        host = url.split('/')[0] || '';
-        pathname = url.slice(host.length) || '/';
-      }
-    } else {
-      host = url.split('/')[0] || '';
-      pathname = url.slice(host.length) || '/';
-    }
+    host = url.split('/')[0] || '';
+    pathname = url.slice(host.length) || '/';
   }
 
   // Extract Bearer token if present
@@ -567,7 +613,12 @@ export function generateFetchCode(parsed) {
   if (parsed.headers && parsed.headers.length > 0) {
     options.headers = {};
     parsed.headers.forEach(h => {
-      options.headers[h.name] = h.value;
+      if (Object.prototype.hasOwnProperty.call(options.headers, h.name)) {
+        const sep = h.name.toLowerCase() === 'cookie' ? '; ' : ', ';
+        options.headers[h.name] = `${options.headers[h.name]}${sep}${h.value}`;
+      } else {
+        options.headers[h.name] = h.value;
+      }
     });
   }
 
@@ -594,7 +645,12 @@ export function generatePythonCode(parsed) {
   if (parsed.headers && parsed.headers.length > 0) {
     const headersObj = {};
     parsed.headers.forEach(h => {
-      headersObj[h.name] = h.value;
+      if (Object.prototype.hasOwnProperty.call(headersObj, h.name)) {
+        const sep = h.name.toLowerCase() === 'cookie' ? '; ' : ', ';
+        headersObj[h.name] = `${headersObj[h.name]}${sep}${h.value}`;
+      } else {
+        headersObj[h.name] = h.value;
+      }
     });
     lines.push(`headers = ${toPythonLiteral(headersObj)}`);
   } else {

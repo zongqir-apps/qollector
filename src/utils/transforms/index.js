@@ -63,10 +63,13 @@ export function resolveMatchingTransforms(text, meta = {}) {
     return [];
   }
 
+  // Per-evaluation lazy cache shared across rules to avoid re-parsing JSON/YAML multiple times.
+  const evalCache = new Map();
+  const evalMeta = { ...meta, _evalCache: evalCache };
   const matched = [];
   for (const rule of TRANSFORM_REGISTRY) {
     try {
-      if (rule.match(text, meta)) {
+      if (rule.match(text, evalMeta)) {
         matched.push(rule);
       }
     } catch (error) {

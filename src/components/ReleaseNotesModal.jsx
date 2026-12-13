@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
-import useAppStore from '../store/useAppStore';
-import useEscapeDismiss from './hooks/useEscapeDismiss';
+import { RELEASE_NOTES_SEEN_VERSION_KEY } from '../constants/storageKeys';
+import { safeGetStorageItem, safeSetStorageItem } from '../utils/safeStorage';
+import useModalLayer from './hooks/useModalLayer';
 
-const RELEASE_NOTES_SEEN_VERSION_KEY = 'qollect-release-notes-seen-version';
 const RELEASE_NOTES_FALLBACK_URL = 'https://qollect.zongqir.com/changelog';
 
 const normalizeVersion = (version) => String(version || '').trim().replace(/^v/i, '');
@@ -23,17 +23,13 @@ const getReleaseNotesForVersion = (releaseNotesData, version) => {
 
 function ReleaseNotesModal() {
   const { t, i18n } = useTranslation();
-  const isLocked = useAppStore((s) => s.isLocked);
+  const dialogRef = useRef(null);
   const [releaseNotesModal, setReleaseNotesModal] = useState(null);
 
   const dismissReleaseNotesModal = useCallback((version) => {
     const normalizedVersion = normalizeVersion(version);
     if (normalizedVersion) {
-      try {
-        localStorage.setItem(RELEASE_NOTES_SEEN_VERSION_KEY, normalizedVersion);
-      } catch (error) {
-        console.warn('[ReleaseNotes] failed to persist seen version:', error);
-      }
+      safeSetStorageItem(RELEASE_NOTES_SEEN_VERSION_KEY, normalizedVersion);
     }
     setReleaseNotesModal(null);
   }, []);
@@ -55,12 +51,9 @@ function ReleaseNotesModal() {
         const currentVersion = normalizeVersion(await getVersion());
         if (!currentVersion) return;
 
-        let seenVersion = '';
-        try {
-          seenVersion = normalizeVersion(localStorage.getItem(RELEASE_NOTES_SEEN_VERSION_KEY) || '');
-        } catch (error) {
-          console.warn('[ReleaseNotes] failed to read seen version:', error);
-        }
+        const seenVersion = normalizeVersion(
+          safeGetStorageItem(RELEASE_NOTES_SEEN_VERSION_KEY, ''),
+        );
         if (seenVersion === currentVersion) return;
 
         const { default: releaseNotesData } = await import('../data/release-notes.json');
@@ -106,20 +99,22 @@ function ReleaseNotesModal() {
       }
     };
 
-    resolveCurrentVersionNotes();
+    void resolveCurrentVersionNotes();
 
     return () => {
       cancelled = true;
     };
   }, [i18n, i18n.language]);
 
-  useEscapeDismiss(
-    Boolean(!isLocked && releaseNotesModal),
-    () => dismissReleaseNotesModal(releaseNotesModal?.version),
-    { allowInModal: true },
-  );
+  useModalLayer({
+    isOpen: Boolean(releaseNotesModal),
+    containerRef: dialogRef,
+    onDismiss: () => dismissReleaseNotesModal(releaseNotesModal?.version),
+    autoFocus: true,
+    priority: 20,
+  });
 
-  if (isLocked || !releaseNotesModal) {
+  if (!releaseNotesModal) {
     return null;
   }
 
@@ -130,10 +125,12 @@ function ReleaseNotesModal() {
       onClick={() => dismissReleaseNotesModal(releaseNotesModal.version)}
     >
       <div
+        ref={dialogRef}
         className="release-notes-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="release-notes-title"
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="release-notes-header">

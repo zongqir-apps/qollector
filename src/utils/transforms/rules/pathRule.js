@@ -1,8 +1,8 @@
 import { FolderOpen } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
-const WINDOWS_DRIVE_PATH_RE = /(?:^|[\s"'([{,;])([a-zA-Z]:\\(?:[^<>:"/|?*\r\n]+\\)*[^<>:"/|?*\r\n]*)/;
-const WINDOWS_DRIVE_PATH_GLOBAL_RE = /(^|[\s"'([{,;])([a-zA-Z]:\\[^<>:"|?*\r\n]*)/g;
+const WINDOWS_DRIVE_PATH_RE = /(?:^|[\s"'([{,;])([a-zA-Z]:\\(?:[^<>:"'/|?*,;)\]}\r\n]+\\)*[^<>:"'/|?*,;)\]}\r\n]*)/;
+const WINDOWS_DRIVE_PATH_GLOBAL_RE = /(^|[\s"'([{,;])([a-zA-Z]:\\[^<>:"'|?*,;)\]}\r\n]*)/g;
 
 export const pathRule = {
   id: 'windows_path_posix',

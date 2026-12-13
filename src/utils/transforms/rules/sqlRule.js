@@ -3,22 +3,30 @@ import { format as formatSql } from 'sql-formatter';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const LEADING_SQL_COMMENTS_RE = /^(?:\s*(?:--[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/))*\s*/;
+const NATURAL_PROSE_SELECT_RE = /^SELECT\s+(?:an?|the|any|some|your|our|this|that|one|all\s+of)\s+/i;
+const NATURAL_PROSE_UPDATE_RE = /^UPDATE\s+(?:the|your|our|this|that|all|any)\s+/i;
 
 const isLikelySqlStatement = (trimmed) => {
   const body = trimmed.replace(LEADING_SQL_COMMENTS_RE, '');
   if (!body) return false;
 
   if (/^SELECT\b/i.test(body)) {
-    return /\b(?:FROM|WHERE|JOIN|GROUP\s+BY|ORDER\s+BY|HAVING|LIMIT|UNION|AS|DISTINCT|CASE)\b|\*/i.test(body);
+    if (NATURAL_PROSE_SELECT_RE.test(body)) return false;
+    // Must contain SQL-like FROM/JOIN/WHERE/LIMIT/GROUP BY/ORDER BY or column list/wildcard
+    const hasFrom = /\bFROM\s+(?!the\s+\w+\s+\w+)[a-zA-Z0-9_`"[\].]+/i.test(body);
+    const hasClauses = /\b(?:WHERE|JOIN|GROUP\s+BY|ORDER\s+BY|HAVING|LIMIT|UNION)\b/i.test(body);
+    const hasStarOrFunc = /\bSELECT\s+(?:DISTINCT\s+)?(?:\*|[a-zA-Z0-9_`"[\].]+\s*(?:,|\s+AS\s+|\s*\())/i.test(body);
+    return (hasFrom && (hasClauses || hasStarOrFunc)) || (hasClauses && hasStarOrFunc);
   }
   if (/^(?:INSERT|REPLACE)\s+INTO\b/i.test(body)) {
     return /\b(?:VALUES|SELECT|SET)\b/i.test(body);
   }
   if (/^UPDATE\b/i.test(body)) {
-    return /\bSET\b/i.test(body);
+    if (NATURAL_PROSE_UPDATE_RE.test(body)) return false;
+    return /^UPDATE\s+[a-zA-Z0-9_`"[\].]+\s+SET\s+[a-zA-Z0-9_`"[\].]+\s*=/i.test(body);
   }
   if (/^DELETE\s+FROM\b/i.test(body)) {
-    return true;
+    return /^DELETE\s+FROM\s+[a-zA-Z0-9_`"[\].]+(?:\s+(?:WHERE|LIMIT|ORDER\s+BY|USING|RETURNING)\b|\s*;?\s*$)/i.test(body);
   }
   if (/^(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:TABLE|VIEW|INDEX|TRIGGER|FUNCTION|PROCEDURE)|ALTER\s+TABLE|DROP\s+(?:TABLE|VIEW|INDEX|TRIGGER)|TRUNCATE\s+TABLE)\b/i.test(body)) {
     return true;

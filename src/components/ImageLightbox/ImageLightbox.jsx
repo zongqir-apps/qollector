@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getOverlayPortalTarget } from '../../utils/domHelpers';
+import useModalLayer from '../hooks/useModalLayer';
 import './ImageLightbox.css';
 
 function ImageLightbox({ src, onClose }) {
@@ -20,19 +21,13 @@ function ImageLightbox({ src, onClose }) {
     scaleRef.current = scale;
   }, [scale]);
 
-  const handleKeyDown = useCallback((e) => {
-    if (e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    }
-  }, [onClose]);
-
-  useEffect(() => {
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [handleKeyDown]);
+  useModalLayer({
+    isOpen: Boolean(src),
+    containerRef: overlayRef,
+    onDismiss: onClose,
+    autoFocus: true,
+    priority: 30,
+  });
 
   useEffect(() => {
     const el = overlayRef.current;

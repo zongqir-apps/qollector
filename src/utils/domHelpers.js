@@ -1,3 +1,15 @@
+export const INTERACTIVE_CONTROL_SELECTOR = [
+  'button',
+  'a[href]',
+  'input',
+  'textarea',
+  'select',
+  '[role="button"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+  '[contenteditable="true"]',
+].join(', ');
+
 export function isEditableElement(target) {
   if (!target || typeof target !== 'object') return false;
   if (typeof HTMLElement !== 'undefined' && !(target instanceof HTMLElement)) return false;
@@ -21,7 +33,7 @@ const MODAL_OVERLAY_SELECTOR = [
   '.tour-overlay',
   '.release-notes-overlay',
   '.lock-screen',
-  '[role="dialog"]',
+  '[role="dialog"][aria-modal="true"]',
 ].join(', ');
 
 export function hasActiveModalOverlay() {

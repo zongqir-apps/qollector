@@ -127,11 +127,14 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       }
 
       case 'toggle_favorite_item': {
-        const updated = items.map((i) =>
-          i.id === args.id ? { ...i, is_favorite: !i.is_favorite } : i
-        );
+        let nextFavorite = false;
+        const updated = items.map((i) => {
+          if (i.id !== args.id) return i;
+          nextFavorite = !i.is_favorite;
+          return { ...i, is_favorite: nextFavorite };
+        });
         saveMockItems(updated);
-        return true;
+        return nextFavorite;
       }
 
       case 'delete_item': {
@@ -194,10 +197,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
           language: 'zh-CN',
           theme_mode: 'system',
           accent_color: 'blue',
-          auto_start: false,
-          history_retention_days: 30,
-          max_history_items: 2000,
-          max_pinned_items: 50,
+          autostart_enabled: false,
           workbench_panel_enabled: true,
           auto_paste_on_double_click: false,
           copy_on_select_enabled: false,
@@ -205,12 +205,15 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
           copy_on_select_smart_replace_enabled: true,
           copy_on_select_key_fallback_enabled: false,
           copy_qollect_source_items: true,
+          filter_noise_digits_enabled: true,
+          ignore_sensitive_clipboard_enabled: true,
+          collapse_duplicate_items_enabled: true,
           history_tag_shortcut_enabled: true,
+          text_chunk_splitter_enabled: false,
           auto_cleanup_enabled: true,
           cleanup_max_items: 2000,
           cleanup_max_age_days: 30,
           startup_favorites_view_enabled: false,
-          auto_layout_switch_enabled: true,
         };
 
       case 'update_general_config':
@@ -293,7 +296,8 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
 
       case 'get_share_config':
         return {
-          upload_service: 's3',
+          provider: 'Relay',
+          relay_url: 'https://qollect-share.zongqir.com',
         };
 
       case 'open_url':
@@ -305,9 +309,16 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'get_ai_config':
         return {
           enabled: false,
-          provider: 'SiliconFlow',
-          api_key: '',
-          model: 'Qwen/Qwen2.5-7B-Instruct',
+          current_provider: 'SiliconFlow',
+          credentials: {
+            siliconflow: {
+              api_key: '',
+              model: 'Qwen/Qwen2.5-7B-Instruct',
+            },
+          },
+          auto_translate_enabled: false,
+          translate_source_lang: 'en',
+          translate_target_lang: 'zh-CN',
         };
 
       case 'get_lock_status':

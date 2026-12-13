@@ -2,6 +2,7 @@ import { Code2 } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const ESCAPE_PATTERN = /(\\"|\\n|\\r|\\t|\\\\|\\\/)/;
+const RAW_WINDOWS_PATH_RE = /^(?:[a-zA-Z]:\\|\\\\[^\\/\s]+\\)[^"\r\n]*$/;
 const SINGLE_PASS_ESCAPE_MAP = {
   '"': '"',
   n: '\n',
@@ -20,6 +21,12 @@ export function safeUnescape(text) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
   if (trimmed.length < 6) return null;
+
+  // 排除未转义的原生 Windows 路径（例如 C:\new_folder\test.txt），防止 \n/\t 被误转成换行/制表符；
+  // 若路径含双反斜杠（如 C:\\new\\test），仍允许按预期去双斜杠。
+  if (RAW_WINDOWS_PATH_RE.test(trimmed) && !trimmed.includes('\\\\') && !trimmed.includes('\\"')) {
+    return null;
+  }
 
   // 必须包含反斜杠转义序列
   if (!ESCAPE_PATTERN.test(trimmed)) return null;

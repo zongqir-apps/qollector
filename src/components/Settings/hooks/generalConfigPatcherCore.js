@@ -1,9 +1,6 @@
 export const mapGeneralConfigToStorePatch = (config) => {
   if (!config || typeof config !== 'object') return {};
   const patch = {};
-  if ('startup_favorites_view_enabled' in config) {
-    patch.startupFavoritesViewEnabled = Boolean(config.startup_favorites_view_enabled);
-  }
   if ('auto_cleanup_enabled' in config) {
     patch.autoCleanupEnabled = config.auto_cleanup_enabled !== false;
   }
@@ -16,29 +13,8 @@ export const mapGeneralConfigToStorePatch = (config) => {
   if ('auto_paste_on_double_click' in config) {
     patch.autoPasteOnDoubleClick = Boolean(config.auto_paste_on_double_click);
   }
-  if ('copy_on_select_enabled' in config) {
-    patch.copyOnSelectEnabled = Boolean(config.copy_on_select_enabled);
-  }
-  if ('copy_on_select_double_click_enabled' in config) {
-    patch.copyOnSelectDoubleClickEnabled = config.copy_on_select_double_click_enabled !== false;
-  }
-  if ('copy_on_select_smart_replace_enabled' in config) {
-    patch.copyOnSelectSmartReplaceEnabled = config.copy_on_select_smart_replace_enabled !== false;
-  }
-  if ('copy_on_select_key_fallback_enabled' in config) {
-    patch.copyOnSelectKeyFallbackEnabled = Boolean(config.copy_on_select_key_fallback_enabled);
-  }
   if ('copy_qollect_source_items' in config) {
     patch.copyQollectSourceItems = Boolean(config.copy_qollect_source_items);
-  }
-  if ('filter_noise_digits_enabled' in config) {
-    patch.filterNoiseDigitsEnabled = config.filter_noise_digits_enabled !== false;
-  }
-  if ('ignore_sensitive_clipboard_enabled' in config) {
-    patch.ignoreSensitiveClipboardEnabled = config.ignore_sensitive_clipboard_enabled !== false;
-  }
-  if ('collapse_duplicate_items_enabled' in config) {
-    patch.collapseDuplicateItemsEnabled = config.collapse_duplicate_items_enabled !== false;
   }
   if ('history_tag_shortcut_enabled' in config) {
     patch.historyTagShortcutEnabled = config.history_tag_shortcut_enabled !== false;

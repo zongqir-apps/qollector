@@ -33,23 +33,31 @@ export default function useCardClickDoubleClick({
     lastClickRef.current = { itemId: null, timestamp: 0 };
   }, [clearPendingClick]);
 
+  useEffect(() => {
+    if (disabled) {
+      resetClickSequence();
+    }
+  }, [disabled, resetClickSequence]);
+
   useEffect(() => () => {
     clearPendingClick();
   }, [clearPendingClick]);
 
+  const isWithinDoubleClickDedupe = useCallback((itemId, now = Date.now()) => (
+    lastDoubleClickRef.current.itemId === itemId
+    && now - lastDoubleClickRef.current.timestamp <= DOUBLE_CLICK_DEDUPE_WINDOW_MS
+  ), []);
+
   const triggerDoubleClickDeduped = useCallback((item) => {
     if (!item?.id || disabled) return false;
     const now = Date.now();
-    if (
-      lastDoubleClickRef.current.itemId === item.id
-      && now - lastDoubleClickRef.current.timestamp <= DOUBLE_CLICK_DEDUPE_WINDOW_MS
-    ) {
+    if (isWithinDoubleClickDedupe(item.id, now)) {
       return false;
     }
     lastDoubleClickRef.current = { itemId: item.id, timestamp: now };
     onDoubleClickAction?.(item);
     return true;
-  }, [disabled, onDoubleClickAction]);
+  }, [disabled, isWithinDoubleClickDedupe, onDoubleClickAction]);
 
   const handleCardClickSequence = useCallback((item, event, options = {}) => {
     if (!item?.id) return 'ignored';
@@ -89,6 +97,9 @@ export default function useCardClickDoubleClick({
     lastClickRef.current = { itemId: item.id, timestamp: now };
     clickTimerRef.current = setTimeout(() => {
       clickTimerRef.current = null;
+      // Clear lastClickRef once single-click preview fires so a second click between 320–450ms
+      // never triggers both preview AND fallback double-click auto-paste.
+      lastClickRef.current = { itemId: null, timestamp: 0 };
       options.onSingleClick?.(item);
     }, PREVIEW_CLICK_DELAY_MS);
     return 'single-scheduled';
@@ -100,13 +111,19 @@ export default function useCardClickDoubleClick({
       event.stopPropagation();
       return false;
     }
+    if (disabled) {
+      return false;
+    }
     event.preventDefault();
     event.stopPropagation();
     resetClickSequence();
+    if (isWithinDoubleClickDedupe(item.id)) {
+      return false;
+    }
     options.onBeforeDoubleClick?.();
     window.getSelection()?.removeAllRanges();
     return triggerDoubleClickDeduped(item);
-  }, [resetClickSequence, triggerDoubleClickDeduped]);
+  }, [disabled, isWithinDoubleClickDedupe, resetClickSequence, triggerDoubleClickDeduped]);
 
   return {
     clearPendingClick,

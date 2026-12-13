@@ -8,17 +8,6 @@ export const buildItemsById = (items) => {
   return map;
 };
 
-export const normalizeWorkbenchBucketId = (workbenchId, defaultWorkbenchId) => {
-  const normalized = String(workbenchId || '').trim();
-  if (!normalized || normalized === 'default') {
-    return 'default';
-  }
-  if (defaultWorkbenchId && normalized === String(defaultWorkbenchId).trim()) {
-    return 'default';
-  }
-  return normalized;
-};
-
 export const parsePositiveOrder = (value) => {
   if (value === null || value === undefined || value === '') return NaN;
   const parsed = Number(value);
@@ -43,6 +32,21 @@ const sortFavoriteItems = (left, right) => {
   return String(right?.id || '').localeCompare(String(left?.id || ''));
 };
 
+export const buildFavoriteItemIds = (items) => (
+  Array.isArray(items)
+    ? items
+      .filter((item) => item?.is_favorite)
+      .sort(sortFavoriteItems)
+      .map((item) => item.id)
+    : []
+);
+
+// Legacy compatibility: retained solely for regression tests covering positive-order sorting.
+const normalizeLegacyWorkbenchId = (workbenchId) => {
+  const normalized = String(workbenchId || '').trim();
+  return !normalized || normalized === 'default' ? 'default' : normalized;
+};
+
 const sortPinnedItems = (left, right) => {
   const leftOrder = parsePositiveOrder(left?.pin_order);
   const rightOrder = parsePositiveOrder(right?.pin_order);
@@ -61,22 +65,14 @@ const sortPinnedItems = (left, right) => {
   return String(right?.id || '').localeCompare(String(left?.id || ''));
 };
 
-export const buildFavoriteItemIds = (items) => (
-  Array.isArray(items)
-    ? items
-      .filter((item) => item?.is_favorite)
-      .sort(sortFavoriteItems)
-      .map((item) => item.id)
-    : []
-);
-
+// Legacy compatibility export
 export const buildPinnedItemIdsByWorkbench = (items) => {
   const grouped = new Map();
   if (!Array.isArray(items)) return grouped;
 
   items.forEach((item) => {
     if (!item?.is_pinned || !item?.id) return;
-    const workbenchId = normalizeWorkbenchBucketId(item.workbench_id);
+    const workbenchId = normalizeLegacyWorkbenchId(item.workbench_id);
     const bucket = grouped.get(workbenchId) || [];
     bucket.push(item);
     grouped.set(workbenchId, bucket);
@@ -93,37 +89,6 @@ export const buildPinnedItemIdsByWorkbench = (items) => {
   return idsByWorkbench;
 };
 
-export const getPinnedItemIdsForWorkbench = (pinnedItemIdsByWorkbench, workbenchId, defaultWorkbenchId) => {
-  if (!pinnedItemIdsByWorkbench) return [];
-  const normalized = normalizeWorkbenchBucketId(workbenchId, defaultWorkbenchId);
-  if (normalized === 'default') {
-    const defaultBucket = pinnedItemIdsByWorkbench.get('default') || [];
-    const uuidBucket = defaultWorkbenchId ? (pinnedItemIdsByWorkbench.get(defaultWorkbenchId) || []) : [];
-    if (uuidBucket.length === 0) return defaultBucket;
-    const seen = new Set(defaultBucket);
-    return [...defaultBucket, ...uuidBucket.filter((id) => !seen.has(id))];
-  }
-  return pinnedItemIdsByWorkbench.get(normalized) || [];
-};
-
-export const getPinnedItemsForWorkbench = (itemsById, pinnedItemIdsByWorkbench, workbenchId, defaultWorkbenchId) => (
-  getPinnedItemIdsForWorkbench(pinnedItemIdsByWorkbench, workbenchId, defaultWorkbenchId)
-    .map((id) => itemsById?.get(id))
-    .filter(Boolean)
-);
-
 export const buildItemDerivations = (items) => ({
   itemsById: buildItemsById(items),
-  favoriteItemIds: buildFavoriteItemIds(items),
 });
-
-export const withIndexedItems = (nextState) => {
-  if (!nextState || !Object.prototype.hasOwnProperty.call(nextState, 'items')) {
-    return nextState;
-  }
-
-  return {
-    ...nextState,
-    ...buildItemDerivations(nextState.items),
-  };
-};

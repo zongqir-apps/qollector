@@ -4,7 +4,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Minus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import useAppStore from './store/useAppStore';
-import useEscapeDismiss from './components/hooks/useEscapeDismiss';
+import useIsMounted from './components/hooks/useIsMounted';
+import useModalLayer from './components/hooks/useModalLayer';
 import './LockScreen.css';
 
 function LockScreen({ onUnlock }) {
@@ -15,10 +16,18 @@ function LockScreen({ onUnlock }) {
   const [showReset, setShowReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const passwordInputRef = useRef(null);
-  const loadItems = useAppStore(s => s.loadItems);
-  const resetRuntimeStateAfterDataReset = useAppStore(s => s.resetRuntimeStateAfterDataReset);
+  const resetDialogRef = useRef(null);
+  const mountedRef = useIsMounted();
+  const resetRuntimeStateAfterDataReset = useAppStore((s) => s.resetRuntimeStateAfterDataReset);
 
-  useEscapeDismiss(showReset && !resetting, () => setShowReset(false), { allowInModal: true });
+  useModalLayer({
+    isOpen: showReset,
+    containerRef: resetDialogRef,
+    onDismiss: () => setShowReset(false),
+    canDismiss: !resetting,
+    autoFocus: true,
+    priority: 10,
+  });
 
   const handleUnlock = async (e) => {
     e.preventDefault();
@@ -27,6 +36,7 @@ function LockScreen({ onUnlock }) {
     let unlocked = false;
     try {
       const ok = await invoke('verify_lock_password', { password });
+      if (!mountedRef.current) return;
       if (ok) {
         unlocked = true;
         onUnlock();
@@ -35,13 +45,16 @@ function LockScreen({ onUnlock }) {
         setPassword('');
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(String(err));
     } finally {
-      setVerifying(false);
-      if (!unlocked) {
-        requestAnimationFrame(() => {
-          passwordInputRef.current?.focus();
-        });
+      if (mountedRef.current) {
+        setVerifying(false);
+        if (!unlocked) {
+          requestAnimationFrame(() => {
+            passwordInputRef.current?.focus();
+          });
+        }
       }
     }
   };
@@ -60,11 +73,10 @@ function LockScreen({ onUnlock }) {
     try {
       await invoke('reset_all_data');
       resetRuntimeStateAfterDataReset();
-      await loadItems();
       onUnlock();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(String(err));
-    } finally {
       setResetting(false);
       setShowReset(false);
     }
@@ -95,7 +107,7 @@ function LockScreen({ onUnlock }) {
         </div>
       </div>
       <div className="lock-screen-content">
-        <div className="lock-screen-icon">🔒</div>
+        <div className="lock-screen-icon" aria-hidden="true">🔒</div>
         <h2 className="lock-screen-title">{t('lock.title')}</h2>
         <form className="lock-screen-form" onSubmit={handleUnlock}>
           <input
@@ -103,12 +115,13 @@ function LockScreen({ onUnlock }) {
             type="password"
             className={`lock-screen-input ${error ? 'error' : ''}`}
             placeholder={t('lock.placeholder')}
+            aria-label={t('lock.placeholder')}
             value={password}
             onChange={(e) => { setPassword(e.target.value); setError(''); }}
             disabled={verifying}
             autoFocus
           />
-          {error && <div className="lock-screen-error">{error}</div>}
+          {error && <div className="lock-screen-error" role="alert">{error}</div>}
           <button type="submit" className="lock-screen-btn" disabled={!password || verifying}>
             {verifying ? '...' : t('lock.unlock')}
           </button>
@@ -119,9 +132,21 @@ function LockScreen({ onUnlock }) {
       </div>
 
       {showReset && (
-        <div className="lock-reset-overlay" data-modal-overlay="true" onClick={() => !resetting && setShowReset(false)}>
-          <div className="lock-reset-dialog" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
-            <h3>{t('lock.resetTitle')}</h3>
+        <div
+          className="lock-reset-overlay"
+          data-modal-overlay="true"
+          onClick={() => !resetting && setShowReset(false)}
+        >
+          <div
+            ref={resetDialogRef}
+            className="lock-reset-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lock-reset-title"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="lock-reset-title">{t('lock.resetTitle')}</h3>
             <p>{t('lock.resetDesc')}</p>
             <p className="lock-reset-warning">{t('lock.resetWarning')}</p>
             <div className="lock-reset-actions">

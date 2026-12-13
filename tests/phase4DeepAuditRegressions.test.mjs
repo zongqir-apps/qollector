@@ -68,8 +68,7 @@ test('loadConfigs fail-closes on lockEpoch bump and never unlocks without allowU
     applyAccentColor: () => {},
     onLanguageSync: () => {},
     clearHistorySnapshot: () => {},
-    supportsAutoPasteOnDoubleClick: () => false,
-    supportsCopyOnSelect: () => false,
+    supportsAutoPasteOnDoubleClick: false,
   });
 
   // 1. Start loadConfigs while unlocked, then lock the app mid-flight (bumping lockEpoch).
@@ -90,8 +89,7 @@ test('loadConfigs fail-closes on lockEpoch bump and never unlocks without allowU
     applyAccentColor: () => {},
     onLanguageSync: () => {},
     clearHistorySnapshot: () => {},
-    supportsAutoPasteOnDoubleClick: () => false,
-    supportsCopyOnSelect: () => false,
+    supportsAutoPasteOnDoubleClick: false,
   });
   const bgRes = await lockedBgLoad();
   assert.equal(bgRes.locked, true);

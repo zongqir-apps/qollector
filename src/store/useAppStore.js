@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import i18n from '../i18n';
 import { applyAccentColor } from '../hooks/useTheme';
+import { safeSetStorageItem } from '../utils/safeStorage';
 import {
   createBaseState,
   createDataLoadingActions,
@@ -19,7 +20,6 @@ import {
   createUiActions,
   createUpdaterActions,
   SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
-  SUPPORTS_COPY_ON_SELECT,
   readCollectionRecentSearches,
   clearHistorySnapshot,
   readHistoryRecentSearches,
@@ -29,22 +29,18 @@ import {
 // Purge any legacy cleartext clipboard snapshot left in localStorage by older versions.
 clearHistorySnapshot();
 
-const initialHistorySnapshot = [];
 const initialHistoryRecentSearches = readHistoryRecentSearches();
 const initialCollectionRecentSearches = readCollectionRecentSearches();
 const initialHistoryStreamEnabled = readHistoryStreamEnabled();
 
 const useAppStore = create((set, get) => ({
   ...createBaseState({
-    initialHistorySnapshot,
     historyRecentSearches: initialHistoryRecentSearches,
     collectionRecentSearches: initialCollectionRecentSearches,
     historyStreamEnabled: initialHistoryStreamEnabled,
   }),
   ...createPanelActions(set, get),
-
   ...createPanelVisibilityActions(set, get),
-
   ...createDataLoadingActions(set, get),
 
   loadConfigs: createLoadConfigsAction({
@@ -57,35 +53,20 @@ const useAppStore = create((set, get) => ({
       if (i18n.language !== lang) {
         i18n.changeLanguage(lang);
       }
-      if (typeof localStorage !== 'undefined') {
-        try {
-          localStorage.setItem('language', lang);
-        } catch {
-          // Ignore storage failures.
-        }
-      }
+      safeSetStorageItem('language', lang);
     },
     clearHistorySnapshot,
     supportsAutoPasteOnDoubleClick: SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
-    supportsCopyOnSelect: SUPPORTS_COPY_ON_SELECT,
   }),
 
   ...createItemActions(set, get),
-
   ...createNoteActions(set, get),
-
   ...createTagActions(set, get),
-
   ...createSelectionActions(set, get),
-
   ...createFilterActions(set, get),
-
   ...createEditModalActions(set, get),
-
   ...createShareActions(set, get),
-
   ...createUpdaterActions(set, get),
-
   ...createUiActions(set, get),
   ...createRuntimeActions(set, clearHistorySnapshot, get),
 }));

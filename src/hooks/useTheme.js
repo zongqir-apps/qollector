@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
+import { ACCENT_STORAGE_KEY } from '../constants/storageKeys';
+import { safeGetStorageItem, safeSetStorageItem } from '../utils/safeStorage';
 
 const ACCENT_PRESETS = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'graphite'];
+
+const normalizeAccentColor = (value) => (
+  typeof value === 'string' && ACCENT_PRESETS.includes(value) ? value : 'blue'
+);
 
 /**
  * Theme + accent color management hook
@@ -42,37 +48,26 @@ export function useTheme(initialMode = 'system') {
   return { themeMode, setThemeMode };
 }
 
-export const ACCENT_STORAGE_KEY = 'qollect_accent_color';
-
 export function getStoredAccentColor() {
-  if (typeof window === 'undefined' || !window.localStorage) return 'blue';
-  try {
-    return window.localStorage.getItem(ACCENT_STORAGE_KEY) || 'blue';
-  } catch {
-    return 'blue';
-  }
+  return normalizeAccentColor(safeGetStorageItem(ACCENT_STORAGE_KEY, 'blue'));
 }
 
 export function applyAccentColor(color) {
-  const effectiveColor = color || getStoredAccentColor() || 'blue';
-  const el = document.documentElement;
-  ACCENT_PRESETS.forEach((c) => el.classList.remove(`accent-${c}`));
-  if (effectiveColor && effectiveColor !== 'blue') {
-    el.classList.add(`accent-${effectiveColor}`);
-  }
-  try {
-    if (typeof window !== 'undefined' && window.localStorage && effectiveColor) {
-      window.localStorage.setItem(ACCENT_STORAGE_KEY, effectiveColor);
+  const effectiveColor = normalizeAccentColor(color || getStoredAccentColor());
+  if (typeof document !== 'undefined') {
+    const el = document.documentElement;
+    ACCENT_PRESETS.forEach((c) => el.classList.remove(`accent-${c}`));
+    if (effectiveColor !== 'blue') {
+      el.classList.add(`accent-${effectiveColor}`);
     }
-  } catch {}
+  }
+  safeSetStorageItem(ACCENT_STORAGE_KEY, effectiveColor);
 }
 
 // 模块加载时立即应用缓存的强调色，杜绝启动时闪烁默认蓝
-if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-  try {
-    const cached = window.localStorage.getItem(ACCENT_STORAGE_KEY);
-    if (cached && cached !== 'blue' && ACCENT_PRESETS.includes(cached)) {
-      document.documentElement.classList.add(`accent-${cached}`);
-    }
-  } catch {}
+if (typeof document !== 'undefined') {
+  const cached = getStoredAccentColor();
+  if (cached !== 'blue') {
+    document.documentElement.classList.add(`accent-${cached}`);
+  }
 }

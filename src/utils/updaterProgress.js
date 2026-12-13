@@ -19,8 +19,14 @@ export function createUpdaterProgressHandler({
     }
 
     if (event?.event === 'Progress') {
-      downloadedBytes += Number(event.data?.chunkLength || 0);
-      if (!totalBytes) return;
+      const chunkLength = Number(event.data?.chunkLength);
+      if (Number.isFinite(chunkLength) && chunkLength > 0) {
+        downloadedBytes += chunkLength;
+      }
+      if (!totalBytes) {
+        onDownloadProgress?.({ percent: null, downloadedBytes, totalBytes: null });
+        return;
+      }
 
       const percent = Math.min((downloadedBytes / totalBytes) * 100, 100);
       onDownloadProgress?.({ percent, downloadedBytes, totalBytes });

@@ -2,6 +2,7 @@ import {
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
   HISTORY_RECENT_SEARCHES_STORAGE_KEY,
 } from '../../constants/storageKeys.js';
+import { safeReadStorageJson, safeWriteStorageJson } from '../../utils/safeStorage.js';
 
 export const MAX_HISTORY_RECENT_SEARCHES = 10;
 
@@ -26,46 +27,21 @@ export const normalizeHistoryRecentSearches = (entries) => {
   return deduped.slice(0, MAX_HISTORY_RECENT_SEARCHES);
 };
 
-const readRecentSearches = (storageKey, namespace) => {
-  if (typeof window === 'undefined') return [];
-
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return normalizeHistoryRecentSearches(parsed);
-  } catch (error) {
-    console.warn(`[${namespace}] read failed:`, error);
-    return [];
-  }
-};
-
-const persistRecentSearches = (storageKey, entries, namespace) => {
-  if (typeof window === 'undefined') return;
-
-  try {
-    const normalized = normalizeHistoryRecentSearches(entries);
-    window.localStorage.setItem(storageKey, JSON.stringify(normalized));
-  } catch (error) {
-    console.warn(`[${namespace}] persist failed:`, error);
-  }
-};
-
 export const readHistoryRecentSearches = () => (
-  readRecentSearches(HISTORY_RECENT_SEARCHES_STORAGE_KEY, 'HistoryRecentSearches')
+  normalizeHistoryRecentSearches(safeReadStorageJson(HISTORY_RECENT_SEARCHES_STORAGE_KEY, []))
 );
 
 export const readCollectionRecentSearches = () => (
-  readRecentSearches(COLLECTION_RECENT_SEARCHES_STORAGE_KEY, 'CollectionRecentSearches')
+  normalizeHistoryRecentSearches(safeReadStorageJson(COLLECTION_RECENT_SEARCHES_STORAGE_KEY, []))
 );
 
-export const persistHistoryRecentSearches = (entries) => (
-  persistRecentSearches(HISTORY_RECENT_SEARCHES_STORAGE_KEY, entries, 'HistoryRecentSearches')
-);
+export const persistHistoryRecentSearches = (entries) => {
+  safeWriteStorageJson(HISTORY_RECENT_SEARCHES_STORAGE_KEY, normalizeHistoryRecentSearches(entries));
+};
 
-export const persistCollectionRecentSearches = (entries) => (
-  persistRecentSearches(COLLECTION_RECENT_SEARCHES_STORAGE_KEY, entries, 'CollectionRecentSearches')
-);
+export const persistCollectionRecentSearches = (entries) => {
+  safeWriteStorageJson(COLLECTION_RECENT_SEARCHES_STORAGE_KEY, normalizeHistoryRecentSearches(entries));
+};
 
 export const recordHistoryRecentSearch = (entries, query) => {
   const normalizedQuery = normalizeRecentSearchEntry(query);

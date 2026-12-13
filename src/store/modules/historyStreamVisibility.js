@@ -1,22 +1,11 @@
 import { HISTORY_STREAM_ENABLED_STORAGE_KEY } from '../../constants/storageKeys.js';
+import { safeGetStorageItem, safeSetStorageItem } from '../../utils/safeStorage.js';
 
 export const readHistoryStreamEnabled = () => {
-  if (typeof window === 'undefined') return true;
-  try {
-    const raw = localStorage.getItem(HISTORY_STREAM_ENABLED_STORAGE_KEY);
-    if (raw == null) return true;
-    return raw !== 'false';
-  } catch (error) {
-    console.warn('[HistoryStreamVisibility] read failed:', error);
-    return true;
-  }
+  const raw = safeGetStorageItem(HISTORY_STREAM_ENABLED_STORAGE_KEY, null);
+  return raw == null ? true : raw !== 'false';
 };
 
 export const persistHistoryStreamEnabled = (enabled) => {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(HISTORY_STREAM_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch (error) {
-    console.warn('[HistoryStreamVisibility] persist failed:', error);
-  }
+  safeSetStorageItem(HISTORY_STREAM_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
 };

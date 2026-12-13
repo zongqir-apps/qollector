@@ -7,7 +7,8 @@ export const createPanelVisibilityActions = (set, get) => {
 
   return ({
     setRightPanelEnabled: (v) => {
-      set({ rightPanelEnabled: Boolean(v) });
+      const next = Boolean(v);
+      set((state) => (state.rightPanelEnabled === next ? {} : { rightPanelEnabled: next }));
     },
 
     toggleRightPanel: async () => {
@@ -44,13 +45,6 @@ export const createPanelVisibilityActions = (set, get) => {
       if (options?.persist !== false) {
         persistHistoryStreamEnabled(next);
       }
-    },
-
-    toggleHistoryStream: () => {
-      const state = get();
-      if (state.isMiniMode) return;
-      const visibleNow = state.historyStreamEnabled || !state.rightPanelEnabled;
-      get().setHistoryStreamEnabled(!visibleNow);
     },
   });
 };

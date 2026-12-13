@@ -1,8 +1,4 @@
-import {
-  COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
-  HISTORY_RECENT_SEARCHES_STORAGE_KEY,
-  QUICK_NOTE_DRAFT_STORAGE_KEY,
-} from '../../constants/storageKeys.js';
+import { scrubSensitiveLocalStorage } from './runtimeActions.js';
 
 export const createLoadConfigsAction = ({
   set,
@@ -12,7 +8,6 @@ export const createLoadConfigsAction = ({
   onLanguageSync,
   clearHistorySnapshot,
   supportsAutoPasteOnDoubleClick,
-  supportsCopyOnSelect,
 }) => {
   let loadConfigsSeq = 0;
 
@@ -34,12 +29,11 @@ export const createLoadConfigsAction = ({
     );
 
     try {
-      const [aiConfig, ocrConfig, generalConfig, lockStatusRaw, emailRelayConfig] = await Promise.all([
-        safeInvoke('get_ai_config', null),
-        safeInvoke('get_ocr_config', null),
+      // Phase 1: probe authoritative lock status + general config first so locked sessions
+      // do not spam unlocked-only IPC endpoints (AI/OCR/Email) on boot.
+      const [generalConfig, lockStatusRaw] = await Promise.all([
         safeInvoke('get_general_config', null),
         safeInvoke('get_lock_status', null),
-        safeInvoke('get_email_relay_config', null),
       ]);
 
       const hasLockStatusObj = lockStatusRaw && typeof lockStatusRaw === 'object'
@@ -49,25 +43,40 @@ export const createLoadConfigsAction = ({
         ? lockStatusRaw.has_password
         : await safeInvoke('has_lock_password', null);
 
-      // Drop stale responses so a slow startup hydration or pre-lock fetch cannot bypass LockScreen.
       if (isStaleRequest()) {
         return { locked: true, stale: true };
       }
 
       const hasPasswordResolved = hasLockRaw === null ? null : Boolean(hasLockRaw);
+      const currentStateBeforeIntegrations = typeof get === 'function' ? get() : null;
+      const isInitialBeforeIntegrations = !currentStateBeforeIntegrations?.lockStatusLoaded;
+      const predictedLocked = hasLockStatusObj
+        ? Boolean(lockStatusRaw.is_locked)
+        : hasPasswordResolved === null
+          ? (isInitialBeforeIntegrations ? true : Boolean(currentStateBeforeIntegrations?.isLocked))
+          : hasPasswordResolved
+            ? (isInitialBeforeIntegrations ? true : Boolean(currentStateBeforeIntegrations?.isLocked))
+            : false;
+
+      // Phase 2: fetch integration configs only when unlocked.
+      const [aiConfig, ocrConfig, emailRelayConfig] = predictedLocked
+        ? [null, null, null]
+        : await Promise.all([
+          safeInvoke('get_ai_config', null),
+          safeInvoke('get_ocr_config', null),
+          safeInvoke('get_email_relay_config', null),
+        ]);
+
+      // Drop stale responses so a slow startup hydration or pre-lock fetch cannot bypass LockScreen.
+      if (isStaleRequest()) {
+        return { locked: true, stale: true };
+      }
+
       if (hasPasswordResolved === true) {
         if (typeof clearHistorySnapshot === 'function') {
           clearHistorySnapshot();
         }
-        if (typeof localStorage !== 'undefined') {
-          try {
-            localStorage.removeItem(QUICK_NOTE_DRAFT_STORAGE_KEY);
-            localStorage.removeItem(HISTORY_RECENT_SEARCHES_STORAGE_KEY);
-            localStorage.removeItem(COLLECTION_RECENT_SEARCHES_STORAGE_KEY);
-          } catch {
-            // Ignore storage failures.
-          }
-        }
+        scrubSensitiveLocalStorage({ includeLayoutPrefs: false, includeUserPrefs: false });
       }
 
       let nextLocked = false;
@@ -97,14 +106,22 @@ export const createLoadConfigsAction = ({
         }
         nextLocked = effectiveIsLocked;
 
-        const effectiveEmailConfig = effectiveIsLocked
-          ? null
-          : (emailRelayConfig || state.emailRelayConfig || null);
+        // Strip SMTP password from global Zustand store (keep only UI-facing fields).
+        const rawEmailConfig = effectiveIsLocked ? null : (emailRelayConfig || null);
+        const sanitizedEmailConfig = rawEmailConfig
+          ? {
+            enabled: Boolean(rawEmailConfig.enabled),
+            from_address: rawEmailConfig.from_address || '',
+            smtp_host: rawEmailConfig.smtp_host || '',
+            smtp_port: rawEmailConfig.smtp_port,
+          }
+          : (effectiveIsLocked ? null : state.emailRelayConfig || null);
+
         return {
           aiEnabled: aiConfig ? Boolean(aiConfig.enabled) : state.aiEnabled,
           ocrEnabled: ocrConfig ? ocrConfig.enabled !== false : state.ocrEnabled,
-          emailRelayConfig: effectiveEmailConfig,
-          emailRelayEnabled: Boolean(effectiveEmailConfig?.enabled),
+          emailRelayConfig: sanitizedEmailConfig,
+          emailRelayEnabled: Boolean(sanitizedEmailConfig?.enabled),
           lockStatusLoaded: true,
           hasPassword: effectiveHasPassword,
           isLocked: effectiveIsLocked,
@@ -113,24 +130,20 @@ export const createLoadConfigsAction = ({
             collectionRecentSearches: [],
           } : {}),
           ...(generalConfig ? {
-            // Legacy compatibility: Rust GeneralConfig stores right-panel state as `workbench_panel_enabled`.
-            rightPanelEnabled: generalConfig.workbench_panel_enabled !== false,
-            autoPasteOnDoubleClick: supportsAutoPasteOnDoubleClick
+            // Hydrate rightPanelEnabled ONLY on initial boot so closing Settings never clobbers
+            // the user's current single-column or narrow-window layout state.
+            ...(isInitialHydration ? {
+              // Legacy compatibility: Rust GeneralConfig stores right-panel state as `workbench_panel_enabled`.
+              rightPanelEnabled: generalConfig.workbench_panel_enabled !== false,
+            } : {}),
+            ...(generalConfig.theme_mode ? { themeMode: generalConfig.theme_mode } : {}),
+            autoPasteOnDoubleClick: Boolean(supportsAutoPasteOnDoubleClick)
               && Boolean(generalConfig.auto_paste_on_double_click),
-            copyOnSelectEnabled: supportsCopyOnSelect
-              && Boolean(generalConfig.copy_on_select_enabled),
-            copyOnSelectDoubleClickEnabled: generalConfig.copy_on_select_double_click_enabled !== false,
-            copyOnSelectSmartReplaceEnabled: generalConfig.copy_on_select_smart_replace_enabled !== false,
-            copyOnSelectKeyFallbackEnabled: Boolean(generalConfig.copy_on_select_key_fallback_enabled),
             copyQollectSourceItems: Boolean(generalConfig.copy_qollect_source_items),
-            filterNoiseDigitsEnabled: generalConfig.filter_noise_digits_enabled !== false,
-            ignoreSensitiveClipboardEnabled: generalConfig.ignore_sensitive_clipboard_enabled !== false,
-            collapseDuplicateItemsEnabled: generalConfig.collapse_duplicate_items_enabled !== false,
             historyTagShortcutEnabled: generalConfig.history_tag_shortcut_enabled !== false,
             autoCleanupEnabled: generalConfig.auto_cleanup_enabled !== false,
             cleanupMaxItems: Math.max(100, Number(generalConfig.cleanup_max_items || 50000)),
             cleanupMaxAgeDays: Math.max(1, Number(generalConfig.cleanup_max_age_days || 90)),
-            startupFavoritesViewEnabled: Boolean(generalConfig.startup_favorites_view_enabled),
             textChunkSplitterEnabled: Boolean(generalConfig.text_chunk_splitter_enabled),
             showFavoritesOnly: (
               applyStartupView
@@ -143,10 +156,6 @@ export const createLoadConfigsAction = ({
 
       if (droppedByLockEpoch) {
         return { locked: true, stale: true };
-      }
-
-      if (generalConfig?.theme_mode) {
-        set({ themeMode: generalConfig.theme_mode });
       }
 
       if (generalConfig && typeof applyAccentColor === 'function') {

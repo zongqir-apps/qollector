@@ -15,17 +15,9 @@ import {
 } from 'lucide-react';
 import useAppStore from '../store/useAppStore';
 import { hasActiveModalOverlay, isEditableElement } from '../utils/domHelpers';
-import {
-  GLASS_MAX,
-  GLASS_MIN,
-  GLASS_OPACITY_EVENT,
-  GLASS_STEP,
-  applyGlassOpacity,
-  broadcastGlassOpacity,
-  clampGlassOpacity,
-  persistGlassOpacity,
-  readStoredGlassOpacity,
-} from '../utils/glassOpacity';
+import useGlassOpacityWheel from '../hooks/useGlassOpacityWheel';
+import useIsMounted from './hooks/useIsMounted';
+import GlassIndicator from './shared/GlassIndicator';
 
 function TitleBar({
   isAlwaysOnTop,
@@ -36,9 +28,10 @@ function TitleBar({
   onSelectViewMode,
 }) {
   const { t } = useTranslation();
-  const hasPassword = useAppStore(s => s.hasPassword);
-  const toggleOrderLocked = useAppStore(s => s.toggleOrderLocked);
-  const lockAppState = useAppStore(s => s.lockAppState);
+  const hasPassword = useAppStore((s) => s.hasPassword);
+  const toggleOrderLocked = useAppStore((s) => s.toggleOrderLocked);
+  const lockAppState = useAppStore((s) => s.lockAppState);
+  const mountedRef = useIsMounted();
 
   const handleLockApp = useCallback(async () => {
     try {
@@ -51,40 +44,20 @@ function TitleBar({
     }
   }, [lockAppState]);
 
-  const [glassOpacity, setGlassOpacity] = useState(() => readStoredGlassOpacity());
-  const glassOpacityRef = useRef(glassOpacity);
-  const [showIndicator, setShowIndicator] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
-  const hideTimerRef = useRef(null);
   const titlebarRef = useRef(null);
   const titlebarButtonsRef = useRef(null);
   const [statusRightOffset, setStatusRightOffset] = useState(18);
 
-  useEffect(() => {
-    glassOpacityRef.current = glassOpacity;
-    applyGlassOpacity(glassOpacity);
-    persistGlassOpacity(glassOpacity);
-  }, [glassOpacity]);
-
-  useEffect(() => {
-    const handleGlassSync = (event) => {
-      const nextValue = Number(event?.detail);
-      if (!Number.isFinite(nextValue)) return;
-      const clamped = clampGlassOpacity(nextValue);
-      setGlassOpacity((prev) => (prev === clamped ? prev : clamped));
-    };
-    window.addEventListener(GLASS_OPACITY_EVENT, handleGlassSync);
-    return () => window.removeEventListener(GLASS_OPACITY_EVENT, handleGlassSync);
-  }, []);
+  const { glassOpacity, showIndicator } = useGlassOpacityWheel({
+    targetRef: titlebarRef,
+    enabled: true,
+  });
 
   useEffect(() => {
     const root = document.documentElement;
     root.classList.add('density-compact');
     root.classList.remove('density-cozy');
-  }, []);
-
-  useEffect(() => () => {
-    clearTimeout(hideTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -149,6 +122,7 @@ function TitleBar({
           setIsMaximized(maximized);
         }
       } catch {
+        // Ignore transient window query errors.
       }
     };
 
@@ -173,23 +147,34 @@ function TitleBar({
     };
   }, []);
 
-  useEffect(() => {
-    const el = titlebarRef.current;
-    if (!el) return undefined;
-    const handleWheel = (e) => {
-      e.preventDefault();
-      const delta = e.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
-      const next = clampGlassOpacity(glassOpacityRef.current + delta);
-      glassOpacityRef.current = next;
-      setGlassOpacity(next);
-      broadcastGlassOpacity(next);
-      setShowIndicator(true);
-      clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = setTimeout(() => setShowIndicator(false), 800);
-    };
-    el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
+  const handleMinimize = useCallback(() => {
+    void getCurrentWindow().minimize().catch((error) => {
+      console.error('Failed to minimize window:', error);
+    });
   }, []);
+
+  const handleToggleMaximize = useCallback(async () => {
+    const appWindow = getCurrentWindow();
+    const nextMaximized = !isMaximized;
+    setIsMaximized(nextMaximized);
+    try {
+      await appWindow.toggleMaximize();
+    } catch (error) {
+      console.error('Failed to toggle maximize:', error);
+      if (mountedRef.current) {
+        setIsMaximized(!nextMaximized);
+      }
+    }
+  }, [isMaximized, mountedRef]);
+
+  const handleClose = useCallback(() => {
+    void getCurrentWindow().close().catch((error) => {
+      console.error('Failed to close window:', error);
+    });
+  }, []);
+
+  const pinTitle = isAlwaysOnTop ? t('titlebar.unpin') : t('titlebar.pin');
+  const maxTitle = isMaximized ? t('titlebar.restore') : t('titlebar.maximize');
 
   return (
     <div ref={titlebarRef} className="titlebar">
@@ -231,24 +216,16 @@ function TitleBar({
         data-tauri-drag-region
         style={{ '--titlebar-status-right': `${statusRightOffset}px` }}
       >
-        {showIndicator && !isMiniMode && (
-          <div className="glass-indicator">
-            <div className="glass-indicator-track">
-              <div
-                className="glass-indicator-fill"
-                style={{ width: `${((glassOpacity - GLASS_MIN) / (GLASS_MAX - GLASS_MIN)) * 100}%` }}
-              />
-            </div>
-            <span className="glass-indicator-value">{Math.round(glassOpacity * 100)}%</span>
-          </div>
-        )}
+        {showIndicator && !isMiniMode && <GlassIndicator opacity={glassOpacity} />}
       </div>
       <div className="titlebar-buttons" data-tauri-drag-region="false" ref={titlebarButtonsRef}>
         <div className="titlebar-btn-group">
           <button
+            type="button"
             onClick={onOpenQuickInput}
             className={`titlebar-btn quick-add-btn ${isQuickInputOpen ? 'active' : ''}`}
             title={t('titlebar.quickAdd')}
+            aria-label={t('titlebar.quickAdd')}
           >
             <SquarePen size={14} />
           </button>
@@ -268,47 +245,41 @@ function TitleBar({
 
         <div className="titlebar-btn-group titlebar-btn-group-window">
           <button
+            type="button"
             onClick={onToggleAlwaysOnTop}
             className={`titlebar-btn pin-btn ${isAlwaysOnTop ? 'active' : ''}`}
-            title={isAlwaysOnTop ? t('titlebar.unpin') : t('titlebar.pin')}
+            title={pinTitle}
+            aria-label={pinTitle}
+            aria-pressed={isAlwaysOnTop}
           >
             <Pin size={14} />
           </button>
           <button
-            onClick={async () => {
-              const appWindow = getCurrentWindow();
-              await appWindow.minimize();
-            }}
+            type="button"
+            onClick={handleMinimize}
             className="titlebar-btn minimize-btn"
             title={t('titlebar.minimize')}
+            aria-label={t('titlebar.minimize')}
           >
             <Minus size={14} />
           </button>
           {!isMiniMode && (
             <button
-              onClick={async () => {
-                const appWindow = getCurrentWindow();
-                const nextMaximized = !isMaximized;
-                setIsMaximized(nextMaximized);
-                try {
-                  await appWindow.toggleMaximize();
-                } catch {
-                  setIsMaximized(!nextMaximized);
-                }
-              }}
+              type="button"
+              onClick={handleToggleMaximize}
               className="titlebar-btn maximize-btn"
-              title={isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
+              title={maxTitle}
+              aria-label={maxTitle}
             >
               {isMaximized ? <SquareSquare size={14} /> : <Square size={14} />}
             </button>
           )}
           <button
-            onClick={async () => {
-              const appWindow = getCurrentWindow();
-              await appWindow.close();
-            }}
+            type="button"
+            onClick={handleClose}
             className="titlebar-btn close-btn"
             title={t('titlebar.close')}
+            aria-label={t('titlebar.close')}
           >
             <X size={14} />
           </button>

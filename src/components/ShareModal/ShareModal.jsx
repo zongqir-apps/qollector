@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../store/useAppStore';
 import { sendClipboardItemViaEmail } from '../../services/emailRelayService';
+import useIsMounted from '../hooks/useIsMounted';
+import useModalLayer from '../hooks/useModalLayer';
 import './ShareModal.css';
 
 function ShareModal({
@@ -18,32 +20,26 @@ function ShareModal({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailSentResult, setEmailSentResult] = useState(null);
   const copyTimerRef = useRef(null);
-  const mountedRef = useRef(true);
+  const dialogRef = useRef(null);
+  const mountedRef = useIsMounted();
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
+  useEffect(() => () => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
   }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!shareLoading) {
-        onClose?.();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [onClose, shareLoading]);
+  // Allow dismissing even during shareLoading so stalled uploads can be aborted via onClose -> closeShareModal().
+  // Only block dismissal while an email relay send is actively in flight.
+  useModalLayer({
+    isOpen: true,
+    containerRef: dialogRef,
+    onDismiss: () => onClose?.(),
+    canDismiss: !isSendingEmail,
+    autoFocus: true,
+    priority: 10,
+  });
 
   const handleSendViaEmail = async () => {
     if (!item?.id || isSendingEmail) return;
@@ -87,7 +83,7 @@ function ShareModal({
     }
   };
 
-  const canDismissByBackdrop = !shareLoading && !pendingConfirm;
+  const canDismissByBackdrop = !shareLoading && !pendingConfirm && !isSendingEmail;
 
   const handleOverlayClick = () => {
     if (!canDismissByBackdrop) return;
@@ -97,16 +93,25 @@ function ShareModal({
   return (
     <div className="share-modal-overlay" data-modal-overlay="true" onClick={handleOverlayClick}>
       <div
+        ref={dialogRef}
         className="share-modal"
         role="dialog"
         aria-modal="true"
         aria-label={t('share.title')}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="share-modal-header">
           <Share2 size={16} />
           <span>{t('share.title')}</span>
-          <button type="button" className="share-close-btn" onClick={onClose} disabled={shareLoading} aria-label={t('common.close')}>
+          <button
+            type="button"
+            className="share-close-btn"
+            onClick={onClose}
+            disabled={isSendingEmail}
+            aria-label={shareLoading ? t('share.cancelUpload') : t('common.close')}
+            title={shareLoading ? t('share.cancelUpload') : t('common.close')}
+          >
             <X size={16} />
           </button>
         </div>
@@ -116,6 +121,9 @@ function ShareModal({
             <div className="share-loading">
               <div className="share-spinner" />
               <span>{t('share.processing')}</span>
+              <button type="button" className="share-cancel-btn" onClick={onClose}>
+                {t('share.cancelUpload')}
+              </button>
             </div>
           )}
 
@@ -128,12 +136,12 @@ function ShareModal({
               <p className="share-confirm-detail">{t('share.privacyDetail')}</p>
 
               {shareError && (
-                <div className="share-error share-error-inline">
-                  <span>{t('share.failed')}: {shareError}</span>
+                <div className="share-error share-error-inline" role="alert">
+                  <span>{t('share.failedWithReason', { error: shareError })}</span>
                 </div>
               )}
 
-              <button className="share-confirm-btn" onClick={onConfirmUpload}>
+              <button type="button" className="share-confirm-btn" onClick={onConfirmUpload}>
                 <Upload size={14} />
                 {t('share.confirmUpload')}
               </button>
@@ -141,9 +149,9 @@ function ShareModal({
           )}
 
           {shareError && !pendingConfirm && !shareLoading && (
-            <div className="share-error">
-              <span>{t('share.failed')}: {shareError}</span>
-              <button className="share-retry-btn" onClick={onRetry}>
+            <div className="share-error" role="alert">
+              <span>{t('share.failedWithReason', { error: shareError })}</span>
+              <button type="button" className="share-retry-btn" onClick={onRetry}>
                 <RefreshCw size={14} />
                 {t('share.retry')}
               </button>
@@ -169,7 +177,7 @@ function ShareModal({
                 )}
               </div>
               {shareResult.url && (
-                <button className="share-copy-link-btn" onClick={handleCopyLink}>
+                <button type="button" className="share-copy-link-btn" onClick={handleCopyLink}>
                   {linkCopied ? <Check size={14} /> : <Copy size={14} />}
                   {linkCopied ? t('share.copied') : t('share.copyLink')}
                 </button>
@@ -192,7 +200,7 @@ function ShareModal({
                 <span>{isSendingEmail ? t('item.sendingEmail') : t('share.sendToMyEmail', { email: emailRelayConfig.from_address })}</span>
               </button>
               {emailSentResult && (
-                <div className={`share-email-result ${emailSentResult.success ? 'success' : 'error'}`}>
+                <div className={`share-email-result ${emailSentResult.success ? 'success' : 'error'}`} role="status">
                   {emailSentResult.message}
                 </div>
               )}

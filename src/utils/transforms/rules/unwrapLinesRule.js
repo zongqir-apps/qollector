@@ -37,14 +37,15 @@ export function unwrapPdfLines(text) {
         continue;
       }
 
-      // 连字符断行自动愈合: e.g. "configu-\nration" => "configuration"
-      if (res.endsWith('-') && /^[a-zA-Z]/.test(line)) {
+      // 连字符断行自动愈合: e.g. "configu-\nration" => "configuration"（不误删双连字符 "--"）
+      if (/[a-zA-Z]-$/.test(res) && /^[a-zA-Z]/.test(line)) {
         res = res.slice(0, -1) + line;
         changed = true;
       } else {
         const lastChar = res.slice(-1);
         const nextChar = line.charAt(0);
-        const isCjk = /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/.test(lastChar) && /[\u4e00-\u9fa5]/.test(nextChar);
+        const isCjk = /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/.test(lastChar)
+          && /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/.test(nextChar);
 
         if (isCjk) {
           res += line;

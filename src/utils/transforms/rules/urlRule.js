@@ -9,13 +9,29 @@ const decodeUrlPartially = (text) => (
     try {
       return decodeURIComponent(run);
     } catch {
-      return run.replace(/%[0-9a-fA-F]{2}/g, (byte) => {
-        try {
-          return decodeURIComponent(byte);
-        } catch {
-          return byte;
+      // Greedily decode valid 4/3/2/1-byte UTF-8 percent sequences even when adjacent to invalid %XX bytes.
+      const tokens = run.match(/%[0-9a-fA-F]{2}/g) || [];
+      let out = '';
+      let i = 0;
+      while (i < tokens.length) {
+        let decoded = null;
+        for (let len = Math.min(4, tokens.length - i); len >= 1; len -= 1) {
+          const seq = tokens.slice(i, i + len).join('');
+          try {
+            decoded = decodeURIComponent(seq);
+            out += decoded;
+            i += len;
+            break;
+          } catch {
+            // try shorter sequence
+          }
         }
-      });
+        if (decoded === null) {
+          out += tokens[i];
+          i += 1;
+        }
+      }
+      return out;
     }
   })
 );

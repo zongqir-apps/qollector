@@ -10,6 +10,7 @@ import HistoryStream from './components/HistoryStream';
 import PolymorphicPanel from './components/Panel';
 import ReleaseNotesModal from './components/ReleaseNotesModal';
 import AppUpdateBanner from './components/AppUpdateBanner';
+import { ModalErrorBoundary } from './components/shared/ModalShell';
 
 const Settings = lazy(() => import('./Settings'));
 const LockScreen = lazy(() => import('./LockScreen'));
@@ -90,6 +91,7 @@ function AppUiOverlayHost({
   showShortcutHelp,
   onCloseShortcutHelp,
 }) {
+  const { t } = useTranslation();
   const showSettings = useAppStore((s) => s.showSettings);
   const showEditModal = useAppStore((s) => s.showEditModal);
   const editingItem = useAppStore((s) => s.editingItem);
@@ -111,61 +113,73 @@ function AppUiOverlayHost({
   const closeShareModal = useAppStore((s) => s.closeShareModal);
   const retryShare = useAppStore((s) => s.retryShare);
   const confirmShareUpload = useAppStore((s) => s.confirmShareUpload);
+  const completeTour = useAppStore((s) => s.completeTour);
+  const closeLabel = t('common.close');
 
   return (
     <>
       {showSettings && (
-        <Suspense fallback={null}>
-          <Settings
-            onClose={() => setShowSettings(false)}
-            themeMode={themeMode}
-            onThemeModeChange={setThemeMode}
-            onConfigChange={loadConfigs}
-          />
-        </Suspense>
+        <ModalErrorBoundary onClose={() => setShowSettings(false)} closeLabel={closeLabel}>
+          <Suspense fallback={null}>
+            <Settings
+              onClose={() => setShowSettings(false)}
+              themeMode={themeMode}
+              onThemeModeChange={setThemeMode}
+              onConfigChange={loadConfigs}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
       )}
 
       {showShortcutHelp && (
-        <Suspense fallback={null}>
-          <ShortcutHelpOverlay
-            isOpen={showShortcutHelp}
-            onClose={onCloseShortcutHelp}
-          />
-        </Suspense>
+        <ModalErrorBoundary onClose={onCloseShortcutHelp} closeLabel={closeLabel}>
+          <Suspense fallback={null}>
+            <ShortcutHelpOverlay
+              isOpen={showShortcutHelp}
+              onClose={onCloseShortcutHelp}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
       )}
 
       {showEditModal && (
-        <Suspense fallback={null}>
-          <EditModal
-            item={editingItem}
-            initialFocus={editModalInitialFocus}
-            isMiniMode={isMiniMode}
-            onSave={handleEditModalSave}
-            onCancel={handleEditModalCancel}
-          />
-        </Suspense>
+        <ModalErrorBoundary onClose={handleEditModalCancel} closeLabel={closeLabel}>
+          <Suspense fallback={null}>
+            <EditModal
+              item={editingItem}
+              initialFocus={editModalInitialFocus}
+              isMiniMode={isMiniMode}
+              onSave={handleEditModalSave}
+              onCancel={handleEditModalCancel}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
       )}
 
       {shareModalItem && (
-        <Suspense fallback={null}>
-          <ShareModal
-            key={shareModalItem.id}
-            item={shareModalItem}
-            shareResult={shareResult}
-            shareLoading={shareLoading}
-            shareError={shareError}
-            pendingConfirm={sharePendingConfirm}
-            onClose={closeShareModal}
-            onRetry={retryShare}
-            onConfirmUpload={confirmShareUpload}
-          />
-        </Suspense>
+        <ModalErrorBoundary onClose={closeShareModal} closeLabel={closeLabel}>
+          <Suspense fallback={null}>
+            <ShareModal
+              key={shareModalItem.id}
+              item={shareModalItem}
+              shareResult={shareResult}
+              shareLoading={shareLoading}
+              shareError={shareError}
+              pendingConfirm={sharePendingConfirm}
+              onClose={closeShareModal}
+              onRetry={retryShare}
+              onConfirmUpload={confirmShareUpload}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
       )}
 
       {tourActive && (
-        <Suspense fallback={null}>
-          <GuidedTour />
-        </Suspense>
+        <ModalErrorBoundary onClose={completeTour} closeLabel={closeLabel}>
+          <Suspense fallback={null}>
+            <GuidedTour />
+          </Suspense>
+        </ModalErrorBoundary>
       )}
     </>
   );
@@ -267,14 +281,16 @@ function App() {
           />
 
           {isQuickInputOpen && (
-            <Suspense fallback={null}>
-              <QuickNoteOverlay
-                isOpen={isQuickInputOpen}
-                isMiniMode={isMiniMode}
-                onClose={closeQuickInput}
-                onSaved={handleQuickInputSaved}
-              />
-            </Suspense>
+            <ModalErrorBoundary onClose={closeQuickInput} closeLabel={t('common.close')}>
+              <Suspense fallback={null}>
+                <QuickNoteOverlay
+                  isOpen={isQuickInputOpen}
+                  isMiniMode={isMiniMode}
+                  onClose={closeQuickInput}
+                  onSaved={handleQuickInputSaved}
+                />
+              </Suspense>
+            </ModalErrorBoundary>
           )}
 
           <div

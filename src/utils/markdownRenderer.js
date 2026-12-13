@@ -98,8 +98,9 @@ export function isLikelyMarkdown(text) {
   }
 
   // Common Markdown patterns
-  const headerPattern = /^#{1,6}\s+\S/m;
-  const tablePattern = /\|[\s-:]+\|[\s-:]+\|/m;
+  const headerPattern = /^#{2,6}\s+\S/m;
+  const h1Pattern = /^#\s+\S/m;
+  const tablePattern = /^\|[ \t\-:|]+\|[ \t\-:|]+\|$/m;
   const taskListPattern = /^\s*[-*]\s+\[[ xX]\]\s+\S/m;
   const blockquotePattern = /^>\s+\S/m;
   const listPattern = /^\s*[-*+]\s+\S/m;
@@ -109,6 +110,7 @@ export function isLikelyMarkdown(text) {
 
   let score = 0;
   if (headerPattern.test(trimmed)) score += 2;
+  else if (h1Pattern.test(trimmed)) score += 1;
   if (tablePattern.test(trimmed)) score += 3;
   if (taskListPattern.test(trimmed)) score += 3;
   if (codeFencePattern.test(trimmed)) score += 2;
@@ -158,9 +160,9 @@ export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify, option
     return sanitizedHtml;
   } catch (error) {
     console.error('Markdown rendering error:', error);
-    // Always escape fallback text as plain text so raw HTML is never rendered or lost
-    // (and avoid re-invoking a sanitizer that may have caused the error).
-    const fallbackText = escapeHtmlAttr(markdownText);
+    // Always escape truncated fallback text as plain text so raw HTML is never rendered
+    // and multi-MB payloads never freeze the DOM on error.
+    const fallbackText = escapeHtmlAttr(textToParse);
     return `<pre class="markdown-error-fallback">${fallbackText}</pre>`;
   }
 }

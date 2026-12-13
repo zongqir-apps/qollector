@@ -1,33 +1,46 @@
 import { buildItemDerivations } from './itemsIndex.js';
 import { clearCodeDetectionCache } from '../../services/codeDetectionService.js';
+import { clearShareCache } from './shareCache.js';
+import { clearCopyFeedbackTimer } from './copyFeedback.js';
+import { safeRemoveStorageKeys } from '../../utils/safeStorage.js';
 import {
-  ACTIVE_WORKBENCH_ID_STORAGE_KEY,
+  AI_CUSTOM_ACTIONS_STORAGE_KEY,
+  AI_LEGACY_CUSTOM_ACTIONS_V2_STORAGE_KEY,
+  AI_PRESET_OVERRIDES_STORAGE_KEY,
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
-  FILTER_VIEWS_STORAGE_KEY,
   HISTORY_RECENT_SEARCHES_STORAGE_KEY,
   HISTORY_STREAM_ENABLED_STORAGE_KEY,
+  LEGACY_CLEANUP_STORAGE_KEYS,
+  QUICK_NOTE_COLOR_STORAGE_KEY,
   QUICK_NOTE_DRAFT_STORAGE_KEY,
-  WORKBENCH_FILTER_VIEWS_STORAGE_KEY,
-  WORKBENCH_RECENT_SEARCHES_STORAGE_KEY,
 } from '../../constants/storageKeys.js';
 
-const EXTRA_USER_STORAGE_KEYS = [
-  'qollect_ai_custom_actions_v3',
-  'qollect_ai_preset_overrides_v3',
-];
-
-const CLIPBOARD_STORAGE_KEYS = [
+const SENSITIVE_CLIPBOARD_STORAGE_KEYS = [
   QUICK_NOTE_DRAFT_STORAGE_KEY,
   HISTORY_RECENT_SEARCHES_STORAGE_KEY,
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
-  WORKBENCH_RECENT_SEARCHES_STORAGE_KEY,
-  FILTER_VIEWS_STORAGE_KEY,
-  WORKBENCH_FILTER_VIEWS_STORAGE_KEY,
-  ACTIVE_WORKBENCH_ID_STORAGE_KEY,
-  HISTORY_STREAM_ENABLED_STORAGE_KEY,
 ];
 
-const buildClearedClipboardState = (state) => ({
+const EXTRA_USER_STORAGE_KEYS = [
+  AI_CUSTOM_ACTIONS_STORAGE_KEY,
+  AI_PRESET_OVERRIDES_STORAGE_KEY,
+  AI_LEGACY_CUSTOM_ACTIONS_V2_STORAGE_KEY,
+  QUICK_NOTE_COLOR_STORAGE_KEY,
+];
+
+export const scrubSensitiveLocalStorage = ({
+  includeLayoutPrefs = false,
+  includeUserPrefs = false,
+} = {}) => {
+  safeRemoveStorageKeys([
+    ...SENSITIVE_CLIPBOARD_STORAGE_KEYS,
+    ...LEGACY_CLEANUP_STORAGE_KEYS,
+    ...(includeLayoutPrefs ? [HISTORY_STREAM_ENABLED_STORAGE_KEY] : []),
+    ...(includeUserPrefs ? EXTRA_USER_STORAGE_KEYS : []),
+  ]);
+};
+
+export const buildClearedClipboardState = (state) => ({
   items: [],
   ...buildItemDerivations([]),
   historyRecentSearches: [],
@@ -35,6 +48,7 @@ const buildClearedClipboardState = (state) => ({
   searchQuery: '',
   debouncedSearchQuery: '',
   collectionSearchQuery: '',
+  collectionSelectedType: 'all',
   selectedType: 'all',
   selectedTags: [],
   collectionSelectedTags: [],
@@ -59,9 +73,13 @@ const buildClearedClipboardState = (state) => ({
   selectedItemIds: [],
   copiedItemId: null,
   copyFeedbackSource: null,
+  lastCopyWasAutoPaste: false,
+  lastCopyFailureReason: null,
   copyFeedbackToken: (state.copyFeedbackToken || 0) + 1,
   generatingAI: null,
+  generatingAiIds: [],
   ocrProcessing: null,
+  ocrProcessingIds: [],
   editingNoteId: null,
   editNote: '',
   addingTagItemId: null,
@@ -85,33 +103,36 @@ export const createRuntimeActions = (set, clearHistorySnapshot, get = null) => (
   resetClipboardDataState: () => {
     clearHistorySnapshot();
     clearCodeDetectionCache();
+    clearShareCache();
+    clearCopyFeedbackTimer();
     if (typeof get === 'function') {
-      get()?.closeShareModal?.();
+      const current = get();
+      if (typeof current?.cancelShareRequests === 'function') {
+        current.cancelShareRequests();
+      } else {
+        current?.closeShareModal?.();
+      }
     }
-    try {
-      CLIPBOARD_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
-    } catch {
-      // Ignore storage errors during reset.
-    }
+    scrubSensitiveLocalStorage({ includeLayoutPrefs: true, includeUserPrefs: false });
     set((state) => buildClearedClipboardState(state));
   },
 
   // Used by LockScreen -> "Forgot Password / Reset All Data" (`reset_all_data`):
-  // wipes clipboard data, lock password, integration configs, and local custom AI prompts.
+  // wipes clipboard data, lock password, integration configs, and local custom AI prompts (including v2).
   resetRuntimeStateAfterDataReset: () => {
     clearHistorySnapshot();
     clearCodeDetectionCache();
+    clearShareCache();
+    clearCopyFeedbackTimer();
     if (typeof get === 'function') {
-      get()?.closeShareModal?.();
+      const current = get();
+      if (typeof current?.cancelShareRequests === 'function') {
+        current.cancelShareRequests();
+      } else {
+        current?.closeShareModal?.();
+      }
     }
-    try {
-      [
-        ...CLIPBOARD_STORAGE_KEYS,
-        ...EXTRA_USER_STORAGE_KEYS,
-      ].forEach((key) => localStorage.removeItem(key));
-    } catch {
-      // Ignore storage errors during reset.
-    }
+    scrubSensitiveLocalStorage({ includeLayoutPrefs: true, includeUserPrefs: true });
     set((state) => ({
       ...buildClearedClipboardState(state),
       emailRelayConfig: null,

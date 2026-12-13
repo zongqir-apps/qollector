@@ -5,6 +5,7 @@ import useAppStore from '../store/useAppStore';
 import { prewarmCodeLanguageDetection } from '../services/codeDetectionService';
 import { QUICK_NOTE_SAVED_EVENT } from '../services/quickNoteService';
 import { hasActiveModalOverlay, isEditableElement } from '../utils/domHelpers';
+import { safeGetStorageItem } from '../utils/safeStorage';
 import { TOUR_COMPLETED_STORAGE_KEY } from '../constants/storageKeys';
 
 export default function useAppRuntimeEvents({
@@ -29,13 +30,17 @@ export default function useAppRuntimeEvents({
       console.log('[Perf:App] Init useEffect START at', performance.now().toFixed(1), 'ms');
       console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
     }
-    loadConfigs({ applyStartupView: true }).then((result) => {
-      if (disposed || result?.stale || result?.locked) return;
-      if (import.meta.env.DEV) {
-        console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
-      }
-      loadItems();
-    });
+    loadConfigs({ applyStartupView: true })
+      .then((result) => {
+        if (disposed || result?.stale || result?.locked) return;
+        if (import.meta.env.DEV) {
+          console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
+        }
+        void loadItems();
+      })
+      .catch((error) => {
+        console.error('[Startup:frontend] initial loadConfigs failed:', error);
+      });
 
     let prewarmTimer = null;
     let idleHandle = null;
@@ -96,6 +101,10 @@ export default function useAppRuntimeEvents({
     });
     registerTauriListener('open-settings', () => {
       if (isAppLocked()) return;
+      const state = useAppStore.getState();
+      if (state.isQuickInputOpen) {
+        state.closeQuickInput?.();
+      }
       setShowSettings(true);
     });
     registerTauriListener('app-locked', () => {
@@ -136,9 +145,9 @@ export default function useAppRuntimeEvents({
     }
 
     let tourTimer = null;
-    if (!localStorage.getItem(TOUR_COMPLETED_STORAGE_KEY)) {
+    if (!safeGetStorageItem(TOUR_COMPLETED_STORAGE_KEY, null)) {
       tourTimer = setTimeout(() => {
-        if (!disposed && !isAppLocked()) {
+        if (!disposed && !isAppLocked() && !hasActiveModalOverlay()) {
           startTour();
         }
       }, 1500);
@@ -165,9 +174,11 @@ export default function useAppRuntimeEvents({
     };
   }, [i18n, loadConfigs, loadItems, lockAppState, setShowSettings, showAppFeedback, startTour, syncItemsIfStale]);
 
-  // Auto-check for updates 3s after startup (silent)
+  // Auto-check for updates 3s after startup (silent, skipped while locked)
   useEffect(() => {
     const timer = setTimeout(() => {
+      const state = useAppStore.getState();
+      if (!state.lockStatusLoaded || (state.isLocked && state.hasPassword)) return;
       void checkForUpdate({ silent: true });
     }, 3000);
     return () => clearTimeout(timer);

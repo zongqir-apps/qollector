@@ -35,12 +35,14 @@ export const searchItems = async (query, limit = 200, filters = undefined) => {
   return invoke('search_items', { query, limit, filters });
 };
 
+const COMMAND_MISSING_RE = /^Command\s+\S+\s+not found|unknown command/i;
+
 export const searchItemIds = async (query, limit = 1000, filters = undefined) => {
   try {
     return await invoke('search_item_ids', { query, limit, filters });
   } catch (err) {
     const message = typeof err === 'string' ? err : String(err?.message || '');
-    if (message.includes('unknown command') || message.includes('not found')) {
+    if (COMMAND_MISSING_RE.test(message.trim())) {
       const fallback = await invoke('search_items', { query, limit, filters });
       return Array.isArray(fallback) ? fallback.map((item) => item?.id).filter(Boolean) : [];
     }

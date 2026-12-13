@@ -10,36 +10,57 @@ const MAX_YAML_PARSE_LENGTH = 500000;
  * @param {string} text
  * @returns {object|array|null}
  */
-export function safeParseYaml(text) {
+const YAML_KV_LINE_RE = /^\s*(?:[a-zA-Z0-9_.-]+|'[^']+'|"[^"]+"):\s*(?:$|\S)/;
+
+export function safeParseYaml(text, meta) {
   if (typeof text !== 'string') return null;
+  const cache = meta?._evalCache;
+  if (cache && cache.has('yaml')) {
+    return cache.get('yaml');
+  }
+  const storeAndReturn = (val) => {
+    if (cache) cache.set('yaml', val);
+    return val;
+  };
+
   const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_YAML_PARSE_LENGTH) return null;
+  if (trimmed.length === 0 || trimmed.length > MAX_YAML_PARSE_LENGTH) return storeAndReturn(null);
 
   // 排除纯 JSON 格式（以 { 或 [ 包裹且能被 JSON.parse 解析）
   if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
     try {
       JSON.parse(trimmed);
-      return null;
+      return storeAndReturn(null);
     } catch {
       // 包含花括号但非标准 JSON，允许按 YAML 继续容错解析
     }
   }
 
-  // 启发式过滤：必须包含结构化 YAML 特征（文档头 ---、键值对 key: 或列表项 - ）
-  const hasYamlStructure =
-    /^---\s*$/m.test(trimmed) ||
-    /(?:^|\n)\s*(?:[a-zA-Z0-9_.-]+|'[^']+'|"[^"]+"):\s*(?:$|\S)/.test(trimmed) ||
-    /(?:^|\n)\s*-\s+\S/.test(trimmed);
-  if (!hasYamlStructure) return null;
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0 && !l.trim().startsWith('#'));
+  // 单行 "Error: Connection refused" 或纯 Markdown 无序列表不是结构化 YAML 配置
+  if (lines.length < 2) return storeAndReturn(null);
+  const kvLineCount = lines.filter((l) => YAML_KV_LINE_RE.test(l)).length;
+  const hasExplicitDocStart = /^---\s*$/m.test(trimmed);
+  if (!hasExplicitDocStart && kvLineCount < 2) {
+    return storeAndReturn(null);
+  }
 
   try {
+    const docs = hasExplicitDocStart ? YAML.parseAllDocuments(trimmed) : null;
+    if (docs && docs.length > 1) {
+      const validDocs = docs
+        .filter((d) => d.errors.length === 0)
+        .map((d) => d.toJSON())
+        .filter((v) => v !== null && typeof v === 'object');
+      return storeAndReturn(validDocs.length > 0 ? validDocs : null);
+    }
     const parsed = YAML.parse(trimmed);
     if (parsed !== null && typeof parsed === 'object') {
-      return parsed;
+      return storeAndReturn(parsed);
     }
-    return null;
+    return storeAndReturn(null);
   } catch {
-    return null;
+    return storeAndReturn(null);
   }
 }
 
@@ -52,12 +73,12 @@ export const yamlToJsonRule = {
   priority: 62,
   previewable: false,
 
-  match: (text) => {
-    return safeParseYaml(text) !== null;
+  match: (text, meta) => {
+    return safeParseYaml(text, meta) !== null;
   },
 
-  apply: (text) => {
-    const parsed = safeParseYaml(text);
+  apply: (text, meta) => {
+    const parsed = safeParseYaml(text, meta);
     if (parsed === null) return text;
     try {
       return JSON.stringify(parsed, null, 2);
@@ -76,8 +97,8 @@ export const yamlPrettyRule = {
   priority: 63,
   previewable: false,
 
-  match: (text) => {
-    const parsed = safeParseYaml(text);
+  match: (text, meta) => {
+    const parsed = safeParseYaml(text, meta);
     if (parsed === null) return false;
     const trimmed = text.trim();
     if (!trimmed.includes('\n')) return false;
@@ -89,8 +110,8 @@ export const yamlPrettyRule = {
     }
   },
 
-  apply: (text) => {
-    const parsed = safeParseYaml(text);
+  apply: (text, meta) => {
+    const parsed = safeParseYaml(text, meta);
     if (parsed === null) return text;
     try {
       return YAML.stringify(parsed, { indent: 2 });

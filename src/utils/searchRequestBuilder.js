@@ -9,6 +9,12 @@ export const SEARCH_REQUEST_TRIGGER_MODE = {
   ADDITIONAL_STRUCTURED_FILTER: 'additional_structured_filter',
 };
 
+const safeTranslate = (t, key, fallback) => {
+  if (typeof t !== 'function') return fallback;
+  const result = t(key, { defaultValue: fallback });
+  return typeof result === 'string' ? result : fallback;
+};
+
 const resolveTypeKeyFromDisplay = (displayText, t, typeKeys = TYPE_KEYS) => {
   const normalized = normalizeText(displayText).trim().toLowerCase();
   if (!normalized) return null;
@@ -16,8 +22,8 @@ const resolveTypeKeyFromDisplay = (displayText, t, typeKeys = TYPE_KEYS) => {
   for (const key of typeKeys) {
     const candidates = [
       key,
-      t(`tag.types.${key}`, { defaultValue: key }),
-      t(`search.typeFilter.${key}`, { defaultValue: key }),
+      safeTranslate(t, `tag.types.${key}`, key),
+      safeTranslate(t, `search.typeFilter.${key}`, key),
     ]
       .map(value => normalizeText(value).trim().toLowerCase())
       .filter(Boolean);
@@ -35,8 +41,8 @@ const buildTagFilterSets = (selectedTags, t, typeKeys = TYPE_KEYS) => {
 
   (Array.isArray(selectedTags) ? selectedTags : []).forEach((tag) => {
     const parsedTag = parseSystemTag(tag, {
-      sourcePrefix: t('tag.source'),
-      typePrefix: t('tag.type'),
+      sourcePrefix: safeTranslate(t, 'tag.source', 'Source:'),
+      typePrefix: safeTranslate(t, 'tag.type', 'Type:'),
     });
 
     if (parsedTag.kind === 'source') {

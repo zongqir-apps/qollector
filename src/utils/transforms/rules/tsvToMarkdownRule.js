@@ -26,17 +26,19 @@ export function parseTsvToMarkdown(text) {
   if (lines.some((line) => !line.includes('\t'))) return null;
 
   const matrix = lines.map((line) => line.split('\t').map(escapeMarkdownCell));
-  const colCount = matrix[0].length;
-  if (colCount < 2) return null;
+  const minCols = Math.min(...matrix.map((r) => r.length));
+  const colCount = Math.max(...matrix.map((r) => r.length));
+  if (colCount < 2 || (colCount - minCols) > 1) return null;
 
-  for (const row of matrix) {
-    if (Math.abs(row.length - colCount) > 1) return null;
+  // Reject tab-indented code lines (`\tfoo()\n\tbar()`) where column 0 is empty on every row and only 2 columns exist
+  if (colCount === 2 && matrix.every((row) => row[0] === '')) {
+    return null;
   }
 
   const normalizedMatrix = matrix.map((row) => {
     const copy = [...row];
     while (copy.length < colCount) copy.push('');
-    return copy.slice(0, colCount);
+    return copy;
   });
 
   const headerRow = `| ${normalizedMatrix[0].join(' | ')} |`;

@@ -1,22 +1,19 @@
 /**
  * Qollect Share Relay Client
- * 
+ *
  * Uploads client-side encrypted payloads to an ephemeral E2EE sharing relay.
  */
 
 export const DEFAULT_RELAY_URL = 'https://qollect-share.zongqir.com';
 
-export const DEFAULT_RELAY_TIMEOUT_MS = 30_000;
+const DEFAULT_RELAY_TIMEOUT_MS = 30_000;
 
 /**
- * Upload an encrypted payload to the share relay.
- * 
- * @param {string|null} endpointUrl - Custom relay endpoint or null for default
- * @param {Object} payload - Encrypted payload from crypto.js
- * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
- * @returns {Promise<{ downloadUrl: string, ttlSeconds: number }>}
+ * Validate a share relay base URL strictly (HTTPS only, no credentials/query/hash).
+ * @param {string|null|undefined} endpointUrl
+ * @returns {{ base: string, parsedBase: URL }}
  */
-export async function uploadToRelay(endpointUrl, payload, options = {}) {
+export function validateRelayBaseUrl(endpointUrl) {
   const base = (endpointUrl || DEFAULT_RELAY_URL).trim().replace(/\/+$/, '');
   let parsedBase;
   try {
@@ -27,6 +24,22 @@ export async function uploadToRelay(endpointUrl, payload, options = {}) {
   if (parsedBase.protocol !== 'https:') {
     throw new Error('Relay URL must use https://');
   }
+  if (parsedBase.username || parsedBase.password || parsedBase.search || parsedBase.hash) {
+    throw new Error('Relay URL must not include credentials, query parameters, or hash');
+  }
+  return { base, parsedBase };
+}
+
+/**
+ * Upload an encrypted payload to the share relay.
+ *
+ * @param {string|null} endpointUrl - Custom relay endpoint or null for default
+ * @param {Object} payload - Encrypted payload from crypto.js
+ * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
+ * @returns {Promise<{ downloadUrl: string, ttlSeconds: number }>}
+ */
+export async function uploadToRelay(endpointUrl, payload, options = {}) {
+  const { base, parsedBase } = validateRelayBaseUrl(endpointUrl);
   const url = `${base}/api/share`;
 
   const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_RELAY_TIMEOUT_MS;
@@ -48,9 +61,9 @@ export async function uploadToRelay(endpointUrl, payload, options = {}) {
     }, timeoutMs)
     : null;
 
-  let resp;
+  let json;
   try {
-    resp = await fetch(url, {
+    const resp = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -64,6 +77,14 @@ export async function uploadToRelay(endpointUrl, payload, options = {}) {
       }),
       signal: controller?.signal,
     });
+
+    // Keep timeout & abort signal armed while reading response body so stalled streams cancel cleanly.
+    if (!resp.ok) {
+      const errorText = await resp.text();
+      throw new Error(`Relay upload failed (${resp.status}): ${errorText.slice(0, 200)}`);
+    }
+
+    json = await resp.json();
   } catch (err) {
     if (timedOut) {
       throw new Error(`Relay upload timed out after ${Math.round(timeoutMs / 1000)}s`);
@@ -74,13 +95,7 @@ export async function uploadToRelay(endpointUrl, payload, options = {}) {
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 
-  if (!resp.ok) {
-    const errorText = await resp.text();
-    throw new Error(`Relay upload failed (${resp.status}): ${errorText.slice(0, 200)}`);
-  }
-
-  const json = await resp.json();
-  if (!json.url || typeof json.url !== 'string') {
+  if (!json?.url || typeof json.url !== 'string') {
     throw new Error('Invalid response from relay: missing url');
   }
 
@@ -93,16 +108,11 @@ export async function uploadToRelay(endpointUrl, payload, options = {}) {
   if (parsedReturnUrl.protocol !== 'https:' || parsedReturnUrl.origin !== parsedBase.origin) {
     throw new Error('Invalid response from relay: untrusted download url origin');
   }
+  // Clear any stray fragment returned by relay before attaching E2EE decryption key.
+  parsedReturnUrl.hash = '';
 
   return {
     downloadUrl: `${parsedReturnUrl.href}#${payload.keyB64}`,
     ttlSeconds: json.ttl_seconds || 600,
   };
 }
-
-// Backward compatibility stub for existing references
-export const FREE_PROVIDERS = {
-  Relay: {
-    ttlSeconds: 600,
-  },
-};

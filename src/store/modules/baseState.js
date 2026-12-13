@@ -1,17 +1,16 @@
 import { buildItemDerivations } from './itemsIndex.js';
 
 export const createBaseState = ({
-  initialHistorySnapshot,
-  historyRecentSearches,
-  collectionRecentSearches,
-  historyStreamEnabled,
-}) => {
-  const itemDerivations = buildItemDerivations(initialHistorySnapshot);
+  historyRecentSearches = [],
+  collectionRecentSearches = [],
+  historyStreamEnabled = true,
+} = {}) => {
+  const itemDerivations = buildItemDerivations([]);
   return {
     // ========== 历史数据 ==========
-    items: initialHistorySnapshot,
+    items: [],
     ...itemDerivations,
-    loading: initialHistorySnapshot.length === 0,
+    loading: true,
     hasMore: true,
     loadingMore: false,
     historyLoadStopReason: null,
@@ -33,6 +32,7 @@ export const createBaseState = ({
     debouncedSearchQuery: '',
     historyRecentSearches,
     collectionSearchQuery: '',
+    collectionSelectedType: 'all',
     collectionRecentSearches,
     selectedType: 'all',
     selectedTags: [],
@@ -51,8 +51,11 @@ export const createBaseState = ({
     copiedItemId: null,
     copyFeedbackSource: null,
     copyFeedbackToken: 0,
+    lastCopyFailureReason: null,
     generatingAI: null,
+    generatingAiIds: [],
     ocrProcessing: null,
+    ocrProcessingIds: [],
     showSettings: false,
     settingsInitialTab: null,
     isAlwaysOnTop: false,
@@ -71,20 +74,12 @@ export const createBaseState = ({
     rightPanelEnabled: true,
     historyStreamEnabled,
     autoPasteOnDoubleClick: false,
-    copyOnSelectEnabled: false,
-    copyOnSelectDoubleClickEnabled: true,
-    copyOnSelectSmartReplaceEnabled: true,
-    copyOnSelectKeyFallbackEnabled: false,
     copyQollectSourceItems: false,
-    filterNoiseDigitsEnabled: true,
-    ignoreSensitiveClipboardEnabled: true,
-    collapseDuplicateItemsEnabled: true,
     lastCopyWasAutoPaste: false,
     historyTagShortcutEnabled: true,
     autoCleanupEnabled: true,
     cleanupMaxItems: 50000,
     cleanupMaxAgeDays: 90,
-    startupFavoritesViewEnabled: false,
     textChunkSplitterEnabled: false,
 
     // ========== 备注编辑 ==========
@@ -98,7 +93,6 @@ export const createBaseState = ({
     // ========== 编辑弹窗与快速便签 ==========
     isQuickInputOpen: false,
     showEditModal: false,
-    editModalMode: 'edit',
     editingItem: null,
     editModalInitialFocus: null,
 

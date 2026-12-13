@@ -1,177 +1,37 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import useAppStore from '../store/useAppStore';
 import {
-  LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY,
-  WINDOW_MODE_STORAGE_KEY,
-  WINDOW_NORMAL_SIZE_STORAGE_KEY,
-} from '../constants/storageKeys';
+  LAYOUT_PRESET_DEFAULT_WIDTHS,
+  LAYOUT_PRESET_DETAIL,
+  LAYOUT_PRESET_FLOW,
+  MINI_SIZE,
+  MINI_THRESHOLD,
+  PANEL_CLOSE_THRESHOLD,
+  VIEW_MODE_ALL,
+  VIEW_MODE_LEFT,
+  VIEW_MODE_MINI,
+  VIEW_MODE_RIGHT,
+  WINDOW_MODE_MINI,
+  clampHistoryWidth,
+  computeInitialLeftWidth,
+  isValidLayoutPreset,
+  normalizeNormalWindowSize,
+  persistLastAllSplitWidth,
+  persistLayoutPreset,
+  persistLayoutPresetWidths,
+  persistNormalWindowSize,
+  persistWindowMode,
+  readLayoutPreset,
+  readLayoutPresetWidths,
+  readNormalWindowSize,
+  readStoredWindowMode,
+} from './windowLayoutStorage';
+import usePanelFlipAnimation from './usePanelFlipAnimation';
+import useSplitPaneDragResize from './useSplitPaneDragResize';
 
-const NORMAL_SIZE = { width: 800, height: 600 };
-const MINI_SIZE = { width: 320, height: 450 };
-const MINI_THRESHOLD = 450;
-const PANEL_CLOSE_THRESHOLD = 350;
-const WINDOW_MODE_MINI = 'mini';
-const WINDOW_MODE_NORMAL = 'normal';
-const LAYOUT_PRESET_STORAGE_KEY = 'qollect-layout-preset';
-const LAYOUT_PRESET_WIDTHS_STORAGE_KEY = 'qollect-layout-preset-widths';
-const LAYOUT_PRESET_FLOW = 'focus';
-const LAYOUT_PRESET_DETAIL = 'review';
-const LAYOUT_PRESET_DEFAULT = LAYOUT_PRESET_FLOW;
-const VIEW_MODE_MINI = 'mini';
-const VIEW_MODE_LEFT = 'left';
-const VIEW_MODE_RIGHT = 'right';
-const VIEW_MODE_ALL = 'all';
-const LAYOUT_PRESET_DEFAULT_WIDTHS = {
-  [LAYOUT_PRESET_FLOW]: 300,
-  [LAYOUT_PRESET_DETAIL]: 280,
-};
-const LAYOUT_PRESET_LEGACY_DEFAULT_WIDTHS = {
-  [LAYOUT_PRESET_FLOW]: 360,
-  [LAYOUT_PRESET_DETAIL]: 340,
-};
-
-const isValidLayoutPreset = (preset) => (
-  preset === LAYOUT_PRESET_FLOW
-  || preset === LAYOUT_PRESET_DETAIL
-);
-
-const clampHistoryWidth = (value) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return LAYOUT_PRESET_DEFAULT_WIDTHS[LAYOUT_PRESET_DEFAULT];
-  return Math.min(Math.max(Math.round(parsed), 220), 600);
-};
-
-const normalizeLayoutPresetWidth = (preset, value) => {
-  const width = clampHistoryWidth(value);
-  const legacyDefault = LAYOUT_PRESET_LEGACY_DEFAULT_WIDTHS[preset];
-  if (legacyDefault != null && width === legacyDefault) {
-    return LAYOUT_PRESET_DEFAULT_WIDTHS[preset] ?? width;
-  }
-  return width;
-};
-
-const readLayoutPreset = () => {
-  if (typeof window === 'undefined') return LAYOUT_PRESET_DEFAULT;
-  try {
-    const raw = localStorage.getItem(LAYOUT_PRESET_STORAGE_KEY);
-    if (!isValidLayoutPreset(raw)) return LAYOUT_PRESET_DEFAULT;
-    return raw;
-  } catch (error) {
-    console.warn('[LayoutPreset] read preset failed:', error);
-    return LAYOUT_PRESET_DEFAULT;
-  }
-};
-
-const readLayoutPresetWidths = () => {
-  const defaults = { ...LAYOUT_PRESET_DEFAULT_WIDTHS };
-  if (typeof window === 'undefined') return defaults;
-  try {
-    const raw = localStorage.getItem(LAYOUT_PRESET_WIDTHS_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return defaults;
-    const next = { ...defaults };
-    if (parsed[LAYOUT_PRESET_FLOW] != null) {
-      next[LAYOUT_PRESET_FLOW] = normalizeLayoutPresetWidth(LAYOUT_PRESET_FLOW, parsed[LAYOUT_PRESET_FLOW]);
-    }
-    if (parsed[LAYOUT_PRESET_DETAIL] != null) {
-      next[LAYOUT_PRESET_DETAIL] = normalizeLayoutPresetWidth(LAYOUT_PRESET_DETAIL, parsed[LAYOUT_PRESET_DETAIL]);
-    }
-    return next;
-  } catch (error) {
-    console.warn('[LayoutPreset] read widths failed:', error);
-    return defaults;
-  }
-};
-
-const persistLayoutPreset = (preset) => {
-  if (typeof window === 'undefined' || !isValidLayoutPreset(preset)) return;
-  try {
-    localStorage.setItem(LAYOUT_PRESET_STORAGE_KEY, preset);
-  } catch (error) {
-    console.warn('[LayoutPreset] persist preset failed:', error);
-  }
-};
-
-const persistLayoutPresetWidths = (widths) => {
-  if (typeof window === 'undefined' || !widths) return;
-  try {
-    localStorage.setItem(LAYOUT_PRESET_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
-  } catch (error) {
-    console.warn('[LayoutPreset] persist widths failed:', error);
-  }
-};
-
-const clampNormalWindowWidth = (value) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return NORMAL_SIZE.width;
-  return Math.min(Math.max(Math.round(parsed), 520), 2400);
-};
-
-const clampNormalWindowHeight = (value) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return NORMAL_SIZE.height;
-  return Math.min(Math.max(Math.round(parsed), 420), 1800);
-};
-
-const normalizeNormalWindowSize = (size) => ({
-  width: clampNormalWindowWidth(size?.width),
-  height: clampNormalWindowHeight(size?.height),
-});
-
-const readNormalWindowSize = () => {
-  if (typeof window === 'undefined') return { ...NORMAL_SIZE };
-  try {
-    const raw = localStorage.getItem(WINDOW_NORMAL_SIZE_STORAGE_KEY);
-    if (!raw) return { ...NORMAL_SIZE };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return { ...NORMAL_SIZE };
-    return normalizeNormalWindowSize(parsed);
-  } catch (error) {
-    console.warn('[WindowMode] read normal size failed:', error);
-    return { ...NORMAL_SIZE };
-  }
-};
-
-const persistNormalWindowSize = (size) => {
-  if (typeof window === 'undefined' || !size) return;
-  try {
-    localStorage.setItem(WINDOW_NORMAL_SIZE_STORAGE_KEY, JSON.stringify(normalizeNormalWindowSize(size)));
-  } catch (error) {
-    console.warn('[WindowMode] persist normal size failed:', error);
-  }
-};
-
-const readLastAllSplitWidth = () => {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY);
-    if (raw == null) return null;
-    return normalizeLayoutPresetWidth(LAYOUT_PRESET_DETAIL, raw);
-  } catch (error) {
-    console.warn('[LayoutPreset] read last split failed:', error);
-    return null;
-  }
-};
-
-const persistLastAllSplitWidth = (width) => {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY, String(clampHistoryWidth(width)));
-  } catch (error) {
-    console.warn('[LayoutPreset] persist last split failed:', error);
-  }
-};
-
-const computeInitialLeftWidth = () => {
-  const preset = readLayoutPreset();
-  const widths = readLayoutPresetWidths();
-  const fallback = LAYOUT_PRESET_DEFAULT_WIDTHS[preset] || LAYOUT_PRESET_DEFAULT_WIDTHS[LAYOUT_PRESET_DEFAULT];
-  const preferredAllWidth = preset === LAYOUT_PRESET_DETAIL ? readLastAllSplitWidth() : null;
-  return clampHistoryWidth(widths[preset] ?? preferredAllWidth ?? fallback);
-};
+const AUTO_MINI_SETTLE_MS = 260;
 
 export default function useWindowLayoutController({ t, showAppFeedback }) {
   const isAlwaysOnTop = useAppStore((s) => s.isAlwaysOnTop);
@@ -195,6 +55,7 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
   const normalWindowSizeRef = useRef(null);
   const lastAllSplitWidthRef = useRef(null);
   const autoMiniSwitchPendingRef = useRef(false);
+  const autoMiniSettleTimerRef = useRef(null);
   const leftWidthRef = useRef(leftWidth);
   const workspaceRef = useRef(null);
 
@@ -212,12 +73,27 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
     return normalWindowSizeRef.current;
   }, []);
 
+  const scheduleAutoMiniSettleRelease = useCallback(() => {
+    if (autoMiniSettleTimerRef.current != null) {
+      clearTimeout(autoMiniSettleTimerRef.current);
+    }
+    autoMiniSettleTimerRef.current = window.setTimeout(() => {
+      autoMiniSwitchPendingRef.current = false;
+      autoMiniSettleTimerRef.current = null;
+    }, AUTO_MINI_SETTLE_MS);
+  }, []);
+
+  useEffect(() => () => {
+    if (autoMiniSettleTimerRef.current != null) {
+      clearTimeout(autoMiniSettleTimerRef.current);
+      autoMiniSettleTimerRef.current = null;
+    }
+  }, []);
+
   const isPreviewingItem = panelMode === 'preview' && hasPreviewItem;
   const hasActivePanelContent = isPreviewingItem || panelMode === 'compare';
   const showMiniPanel = isMiniMode && hasActivePanelContent;
-  const showStandalonePanel = !isMiniMode
-    && !rightPanelEnabled
-    && hasActivePanelContent;
+  const showStandalonePanel = !isMiniMode && !rightPanelEnabled && hasActivePanelContent;
   const showHistoryStream = isMiniMode
     ? !showMiniPanel
     : (!hasActivePanelContent || (
@@ -229,96 +105,13 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
     : (hasActivePanelContent && (rightPanelEnabled || showStandalonePanel));
   const shouldRenderHistoryPane = true;
   const shouldRenderPanelPane = !isMiniMode || showPanelPane;
-  const previewOverlayActive = !isMiniMode
-    && showHistoryStream
-    && isPreviewingItem;
-
-  const prevPanelRectRef = useRef(null);
-  const prevOverlayActiveRef = useRef(previewOverlayActive);
+  const previewOverlayActive = !isMiniMode && showHistoryStream && isPreviewingItem;
 
   useEffect(() => {
     leftWidthRef.current = leftWidth;
   }, [leftWidth]);
 
-  useLayoutEffect(() => {
-    const workspaceEl = workspaceRef.current;
-    if (!(workspaceEl instanceof HTMLElement)) return undefined;
-    const panelEl = workspaceEl.querySelector('.polymorphic-panel');
-    if (!(panelEl instanceof HTMLElement)) {
-      prevPanelRectRef.current = null;
-      prevOverlayActiveRef.current = previewOverlayActive;
-      return undefined;
-    }
-
-    const nextRect = panelEl.getBoundingClientRect();
-    const prevRect = prevPanelRectRef.current;
-    const overlayStateChanged = prevOverlayActiveRef.current !== previewOverlayActive;
-
-    prevPanelRectRef.current = nextRect;
-    prevOverlayActiveRef.current = previewOverlayActive;
-
-    if (
-      !overlayStateChanged
-      || !prevRect
-      || prevRect.width <= 0
-      || prevRect.height <= 0
-      || nextRect.width <= 0
-      || nextRect.height <= 0
-    ) {
-      return undefined;
-    }
-
-    const deltaX = prevRect.left - nextRect.left;
-    const deltaY = prevRect.top - nextRect.top;
-    const scaleX = prevRect.width / nextRect.width;
-    const scaleY = prevRect.height / nextRect.height;
-    const easing = 'var(--ease-emphasized)';
-    const duration = 'var(--motion-slow)';
-    let rafId = null;
-
-    panelEl.style.willChange = 'transform, opacity';
-    panelEl.style.transition = 'none';
-    panelEl.style.transformOrigin = 'top left';
-    panelEl.style.transform = `translate(${deltaX}px, ${deltaY}px) scale(${scaleX}, ${scaleY})`;
-    panelEl.style.opacity = '0.9';
-
-    rafId = requestAnimationFrame(() => {
-      panelEl.style.transition = `transform ${duration} ${easing}, opacity ${duration} ${easing}`;
-      panelEl.style.transform = 'translate(0, 0) scale(1, 1)';
-      panelEl.style.opacity = '1';
-    });
-
-    const clearInlineMotionStyles = () => {
-      panelEl.style.willChange = '';
-      panelEl.style.transition = '';
-      panelEl.style.transformOrigin = '';
-      panelEl.style.transform = '';
-      panelEl.style.opacity = '';
-    };
-
-    let clearTimer = 0;
-    const handleTransitionEnd = (event) => {
-      if (event.propertyName !== 'transform' && event.propertyName !== 'opacity') return;
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearTimeout(clearTimer);
-      clearInlineMotionStyles();
-    };
-
-    clearTimer = window.setTimeout(() => {
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearInlineMotionStyles();
-    }, 520);
-
-    panelEl.addEventListener('transitionend', handleTransitionEnd);
-    return () => {
-      if (rafId != null) {
-        cancelAnimationFrame(rafId);
-      }
-      clearTimeout(clearTimer);
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearInlineMotionStyles();
-    };
-  }, [previewOverlayActive]);
+  usePanelFlipAnimation(workspaceRef, previewOverlayActive);
 
   const rememberPresetWidth = useCallback((preset, width) => {
     if (!isValidLayoutPreset(preset)) return;
@@ -346,9 +139,7 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
     const nextShowPanel = preset !== LAYOUT_PRESET_FLOW;
     const widths = getLayoutPresetWidths();
     const targetWidth = clampHistoryWidth(
-      preferredWidth
-        ?? widths[preset]
-        ?? LAYOUT_PRESET_DEFAULT_WIDTHS[preset]
+      preferredWidth ?? widths[preset] ?? LAYOUT_PRESET_DEFAULT_WIDTHS[preset],
     );
 
     setLayoutPreset(preset);
@@ -374,7 +165,6 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
   const activeDesktopViewMode = !rightPanelEnabled
     ? VIEW_MODE_LEFT
     : (!historyStreamEnabled ? VIEW_MODE_RIGHT : VIEW_MODE_ALL);
-
   const activeViewMode = isMiniMode ? VIEW_MODE_MINI : activeDesktopViewMode;
   const activeDesktopViewModeRef = useRef(activeDesktopViewMode);
   const miniTransitionTargetRef = useRef(null);
@@ -429,24 +219,24 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
         }
       }
 
-      try {
-        localStorage.setItem(
-          WINDOW_MODE_STORAGE_KEY,
-          enterMini ? WINDOW_MODE_MINI : WINDOW_MODE_NORMAL,
-        );
-      } catch (error) {
-        console.warn('[WindowMode] persist window mode failed:', error);
-      }
+      persistWindowMode(enterMini);
       setIsMiniMode(enterMini);
     } catch (error) {
       miniTransitionTargetRef.current = null;
       throw error;
     } finally {
-      requestAnimationFrame(() => {
-        autoMiniSwitchPendingRef.current = false;
-      });
+      scheduleAutoMiniSettleRelease();
     }
-  }, [getNormalWindowSize, rememberPresetWidth, setIsMiniMode]);
+  }, [getNormalWindowSize, rememberPresetWidth, scheduleAutoMiniSettleRelease, setIsMiniMode]);
+
+  const enqueueWindowSwitch = useCallback((task) => {
+    viewModeSwitchQueueRef.current = viewModeSwitchQueueRef.current
+      .catch(() => undefined)
+      .then(task)
+      .catch((error) => {
+        console.error('[WindowMode] queued mode switch failed:', error);
+      });
+  }, []);
 
   const performViewModeSwitch = useCallback(async (mode) => {
     const currentMiniMode = useAppStore.getState().isMiniMode;
@@ -462,19 +252,18 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
       await setMiniMode(false);
     }
     applyLayoutPreset(LAYOUT_PRESET_FLOW);
-    showAppFeedback(t('feedback.mode.normal', '已恢复多功能模式'), 'info');
+    showAppFeedback(t('feedback.mode.normal'), 'info');
   }, [applyLayoutPreset, setMiniMode, showAppFeedback, t]);
 
   const handleSelectViewMode = useCallback((mode) => {
-    viewModeSwitchQueueRef.current = viewModeSwitchQueueRef.current
-      .catch(() => undefined)
-      .then(() => performViewModeSwitch(mode));
-  }, [performViewModeSwitch]);
+    enqueueWindowSwitch(() => performViewModeSwitch(mode));
+  }, [enqueueWindowSwitch, performViewModeSwitch]);
 
   useEffect(() => {
     if (!initialWindowModeReady || isMiniMode) return undefined;
 
     const persistCurrentNormalSize = () => {
+      if (autoMiniSwitchPendingRef.current) return;
       const width = window.innerWidth;
       const height = window.innerHeight;
       if (width <= MINI_THRESHOLD) return;
@@ -494,49 +283,43 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
     let cancelled = false;
 
     const applyInitialWindowMode = async () => {
-      let storedWindowMode = null;
-      try {
-        storedWindowMode = localStorage.getItem(WINDOW_MODE_STORAGE_KEY);
-      } catch (error) {
-        console.warn('[WindowMode] read window mode failed:', error);
-      }
-      const mode = storedWindowMode === WINDOW_MODE_NORMAL ? WINDOW_MODE_NORMAL : WINDOW_MODE_MINI;
-      const enterMini = mode === WINDOW_MODE_MINI;
+      const enterMini = readStoredWindowMode() === WINDOW_MODE_MINI;
       const targetSize = enterMini ? MINI_SIZE : getNormalWindowSize();
+      autoMiniSwitchPendingRef.current = true;
 
       try {
         const appWindow = getCurrentWindow();
         await appWindow.setSize(new LogicalSize(targetSize.width, targetSize.height));
-        if (!cancelled) {
-          setIsMiniMode(enterMini);
-        }
       } catch (error) {
         console.error('failed to apply initial window mode:', error);
       } finally {
         if (!cancelled) {
+          // Always sync initial mini mode even if setSize threw, and keep settle window armed
+          // so WebView innerWidth catch-up cannot immediately bounce mini mode back to normal.
+          setIsMiniMode(enterMini);
           setInitialWindowModeReady(true);
+          scheduleAutoMiniSettleRelease();
         }
       }
     };
 
-    applyInitialWindowMode();
+    void applyInitialWindowMode();
 
     return () => {
       cancelled = true;
     };
-  }, [getNormalWindowSize, setIsMiniMode]);
-
-  const hasAppliedInitialResizeRef = useRef(false);
+  }, [getNormalWindowSize, scheduleAutoMiniSettleRelease, setIsMiniMode]);
 
   useEffect(() => {
     if (!initialWindowModeReady) return undefined;
 
     const handleResize = () => {
-      if (useAppStore.getState().tourActive) return;
+      const store = useAppStore.getState();
+      if (store.tourActive) return;
       if (autoMiniSwitchPendingRef.current) return;
 
       const width = window.innerWidth;
-      const liveMiniMode = useAppStore.getState().isMiniMode;
+      const liveMiniMode = store.isMiniMode;
       const skipPanelAutoToggle = liveMiniMode || miniTransitionTargetRef.current === true;
 
       if (!skipPanelAutoToggle && width <= PANEL_CLOSE_THRESHOLD && rightPanelEnabled) {
@@ -548,150 +331,46 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
       }
 
       if (width <= MINI_THRESHOLD && !liveMiniMode) {
-        setMiniMode(true).catch((error) => {
-          console.error('[AutoLayout] enter mini mode failed:', error);
-        });
+        enqueueWindowSwitch(() => setMiniMode(true));
       } else if (width > MINI_THRESHOLD && liveMiniMode) {
-        setMiniMode(false, { keepCurrentSizeOnExit: true }).catch((error) => {
-          console.error('[AutoLayout] exit mini mode failed:', error);
-        });
+        enqueueWindowSwitch(() => setMiniMode(false, { keepCurrentSizeOnExit: true }));
       }
     };
-    if (!hasAppliedInitialResizeRef.current) {
-      hasAppliedInitialResizeRef.current = true;
-      handleResize();
-    }
+
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, [
+    enqueueWindowSwitch,
     initialWindowModeReady,
-    isMiniMode,
+    rightPanelBeforeMini,
+    rightPanelEnabled,
     setMiniMode,
     setRightPanelBeforeMini,
     setRightPanelEnabled,
-    rightPanelBeforeMini,
-    rightPanelEnabled,
   ]);
 
   const toggleWindowAlwaysOnTop = useCallback(async () => {
     try {
       const appWindow = getCurrentWindow();
-      const newState = !isAlwaysOnTop;
+      const newState = !useAppStore.getState().isAlwaysOnTop;
       await appWindow.setAlwaysOnTop(newState);
       setIsAlwaysOnTop(newState);
     } catch (error) {
       console.error(t('error.toggleWindowPinFailed', { error }));
     }
-  }, [isAlwaysOnTop, setIsAlwaysOnTop, t]);
+  }, [setIsAlwaysOnTop, t]);
 
-  // ========== Split-handle drag resizing ==========
-  const isDraggingRef = useRef(false);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(0);
-  const pendingDragWidthRef = useRef(null);
-  const splitWidthRafRef = useRef(null);
-
-  const applyWorkspaceSplitWidth = useCallback((width) => {
-    const workspaceEl = workspaceRef.current;
-    if (!(workspaceEl instanceof HTMLElement)) return;
-    workspaceEl.style.setProperty('--workspace-history-split-width', `${clampHistoryWidth(width)}px`);
-  }, []);
-
-  const clearWorkspaceSplitWidth = useCallback(() => {
-    const workspaceEl = workspaceRef.current;
-    if (!(workspaceEl instanceof HTMLElement)) return;
-    workspaceEl.style.removeProperty('--workspace-history-split-width');
-  }, []);
-
-  const flushPendingDragWidth = useCallback(() => {
-    if (splitWidthRafRef.current != null) {
-      cancelAnimationFrame(splitWidthRafRef.current);
-      splitWidthRafRef.current = null;
-    }
-    if (pendingDragWidthRef.current == null) return null;
-    const nextWidth = clampHistoryWidth(pendingDragWidthRef.current);
-    applyWorkspaceSplitWidth(nextWidth);
-    return nextWidth;
-  }, [applyWorkspaceSplitWidth]);
-
-  const scheduleDragWidthUpdate = useCallback((width) => {
-    pendingDragWidthRef.current = clampHistoryWidth(width);
-    if (splitWidthRafRef.current != null) return;
-    splitWidthRafRef.current = requestAnimationFrame(() => {
-      splitWidthRafRef.current = null;
-      if (pendingDragWidthRef.current == null) return;
-      applyWorkspaceSplitWidth(pendingDragWidthRef.current);
-    });
-  }, [applyWorkspaceSplitWidth]);
-
-  useLayoutEffect(() => {
-    if (isMiniMode || !rightPanelEnabled || !showHistoryStream) {
-      clearWorkspaceSplitWidth();
-      return;
-    }
-    applyWorkspaceSplitWidth(leftWidth);
-  }, [
-    applyWorkspaceSplitWidth,
-    clearWorkspaceSplitWidth,
+  const { handleResizeStart } = useSplitPaneDragResize({
+    workspaceRef,
     isMiniMode,
-    leftWidth,
+    rightPanelEnabled,
     showHistoryStream,
-    rightPanelEnabled,
-  ]);
-
-  const handleResizeStart = useCallback((e) => {
-    e.preventDefault();
-    isDraggingRef.current = true;
-    startXRef.current = e.clientX;
-    startWidthRef.current = leftWidthRef.current;
-    pendingDragWidthRef.current = leftWidthRef.current;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-  }, []);
-
-  useEffect(() => {
-    const handleMouseMove = (e) => {
-      if (!isDraggingRef.current) return;
-      const delta = e.clientX - startXRef.current;
-      const newWidth = clampHistoryWidth(startWidthRef.current + delta);
-      scheduleDragWidthUpdate(newWidth);
-    };
-    const handleMouseUp = () => {
-      if (!isDraggingRef.current) return;
-      isDraggingRef.current = false;
-      const finalWidth = flushPendingDragWidth() ?? leftWidthRef.current;
-      pendingDragWidthRef.current = null;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      leftWidthRef.current = finalWidth;
-      setLeftWidth(finalWidth);
-      if (!isMiniMode && rightPanelEnabled && showHistoryStream) {
-        rememberPresetWidth(layoutPreset, finalWidth);
-      }
-    };
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      if (splitWidthRafRef.current != null) {
-        cancelAnimationFrame(splitWidthRafRef.current);
-        splitWidthRafRef.current = null;
-      }
-      pendingDragWidthRef.current = null;
-      isDraggingRef.current = false;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [
-    flushPendingDragWidth,
-    rightPanelEnabled,
-    isMiniMode,
+    leftWidth,
+    setLeftWidth,
+    leftWidthRef,
     layoutPreset,
     rememberPresetWidth,
-    scheduleDragWidthUpdate,
-    showHistoryStream,
-  ]);
+  });
 
   return {
     workspaceRef,

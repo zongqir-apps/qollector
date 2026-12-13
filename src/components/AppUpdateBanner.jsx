@@ -15,6 +15,7 @@ function AppUpdateBanner() {
   if (
     !updateInfo
     || updateStatus === 'upToDate'
+    || updateStatus === 'checking'
     || (
       updateBannerDismissedVersion === updateInfo.version
       && updateStatus !== 'downloading'

@@ -7,6 +7,40 @@ import { find as findLinks, registerCustomProtocol } from 'linkifyjs';
 registerCustomProtocol('ws');
 registerCustomProtocol('wss');
 
+const normalizeLocale = (language) => {
+  if (typeof language !== 'string' || !language.trim()) return undefined;
+  return language.trim().replace(/_/g, '-');
+};
+
+const rtfCache = new Map();
+
+const getRelativeTimeFormatter = (language) => {
+  const locale = normalizeLocale(language) || '__default__';
+  if (rtfCache.has(locale)) return rtfCache.get(locale);
+  let formatter = null;
+  try {
+    formatter = new Intl.RelativeTimeFormat(locale === '__default__' ? undefined : locale, { numeric: 'auto' });
+  } catch {
+    try {
+      formatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+    } catch {
+      formatter = null;
+    }
+  }
+  if (rtfCache.size > 16) rtfCache.clear();
+  rtfCache.set(locale, formatter);
+  return formatter;
+};
+
+const formatDateLocalized = (date, language, options) => {
+  const locale = normalizeLocale(language);
+  try {
+    return date.toLocaleString(locale, options);
+  } catch {
+    return date.toLocaleString(undefined, options);
+  }
+};
+
 export const formatDate = (timestamp, language) => {
   const numericTs = Number(timestamp);
   if (!Number.isFinite(numericTs)) return '';
@@ -17,7 +51,7 @@ export const formatDate = (timestamp, language) => {
 
   if (isCurrentYear) {
     // 本年：MM-DD HH:mm
-    return date.toLocaleString(language, {
+    return formatDateLocalized(date, language, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -25,7 +59,7 @@ export const formatDate = (timestamp, language) => {
     });
   }
   // 非本年：YYYY-MM-DD HH:mm
-  return date.toLocaleString(language, {
+  return formatDateLocalized(date, language, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -52,7 +86,8 @@ export const formatHistoryCardTime = (
     return formatDate(timestamp, language);
   }
 
-  const rtf = new Intl.RelativeTimeFormat(language || undefined, { numeric: 'auto' });
+  const rtf = getRelativeTimeFormatter(language);
+  if (!rtf) return formatDate(timestamp, language);
   if (diffMs < MINUTE_MS) {
     if (typeof justNowLabel === 'string' && justNowLabel.trim()) {
       return justNowLabel;
@@ -109,13 +144,15 @@ export const getContentPreview = (content, maxLength) => {
 };
 
 export const getFileList = (content) => {
-  if (!content) return [];
-  return content.split('\n').filter(p => p.trim());
+  if (!content || typeof content !== 'string') return [];
+  return content.split(/\r?\n/).map((p) => p.trim()).filter(Boolean);
 };
 
 export const getFileName = (path) => {
   if (typeof path !== 'string') return '';
-  return path.split(/[/\\]/).pop() || path;
+  const trimmed = path.trim().replace(/[/\\]+$/, '');
+  if (!trimmed) return path.trim();
+  return trimmed.split(/[/\\]/).pop() || trimmed;
 };
 
 export const parseUrl = (url) => {
@@ -132,7 +169,8 @@ export const parseUrl = (url) => {
 
 const OPENABLE_SCHEMES = new Set(['http:', 'https:']);
 const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[\\/]/;
-const POSIX_ABSOLUTE_PATH_RE = /^\/(?!\/)/;
+const POSIX_KNOWN_ROOT_RE = /^\/(?:Users|home|var|etc|tmp|opt|usr|vol\d+|mnt|media|Volumes|Applications|Library|System|private|srv|root|proc|bin|sbin)(?:\/|$)/;
+const POSIX_FILE_WITH_EXT_RE = /^\/(?!\/|\*)(?:[^/\0\s<>:"|?*]+\/)+[^/\0\s<>:"|?*]+\.[a-zA-Z0-9]{1,10}$/;
 
 const normalizePathCandidate = (line) => {
   if (typeof line !== 'string') return '';
@@ -147,10 +185,13 @@ const normalizePathCandidate = (line) => {
   return trimmed;
 };
 
-const isLikelyAbsolutePath = (candidate) => (
-  WINDOWS_DRIVE_PATH_RE.test(candidate) ||
-  POSIX_ABSOLUTE_PATH_RE.test(candidate)
-);
+const isLikelyAbsolutePath = (candidate) => {
+  if (WINDOWS_DRIVE_PATH_RE.test(candidate)) return true;
+  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.startsWith('/*')) {
+    return false;
+  }
+  return POSIX_KNOWN_ROOT_RE.test(candidate) || POSIX_FILE_WITH_EXT_RE.test(candidate);
+};
 
 const MAX_EXTRACTION_SCAN_LENGTH = 64 * 1024;
 
@@ -275,8 +316,23 @@ export const detectTimestampCandidate = (value) => {
 };
 
 const ISO_OR_DATE_RE = /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
-const CHINESE_DATE_RE = /^\d{4}年\d{1,2}月\d{1,2}日(?:\s*\d{1,2}(?::\d{2}|时\d{1,2}分)(?::\d{2}|秒)?)?$/;
+const CHINESE_DATE_RE = /^(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*(\d{1,2})(?::(\d{2})(?::(\d{2}))?|时(\d{1,2})分(?:(\d{1,2})秒)?))?$/;
 const TIME_ONLY_RE = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
+
+const isValidChineseDate = (candidate) => {
+  const m = CHINESE_DATE_RE.exec(candidate);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const hour = m[4] !== undefined ? Number(m[4]) : 0;
+  const minute = m[5] !== undefined ? Number(m[5]) : (m[7] !== undefined ? Number(m[7]) : 0);
+  const second = m[6] !== undefined ? Number(m[6]) : (m[8] !== undefined ? Number(m[8]) : 0);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const d = new Date(year, month - 1, day);
+  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
+};
 
 export const isDateTimeCandidate = (value) => {
   if (typeof value !== 'string') return false;
@@ -297,7 +353,7 @@ export const isDateTimeCandidate = (value) => {
     }
   }
 
-  if (CHINESE_DATE_RE.test(candidate)) {
+  if (isValidChineseDate(candidate)) {
     return true;
   }
 
@@ -318,7 +374,7 @@ export const formatTimestampCandidate = (candidate, language) => {
     return '';
   }
 
-  return date.toLocaleString(language, {
+  return formatDateLocalized(date, language, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -348,10 +404,7 @@ const clampByte = (value) => Math.max(0, Math.min(255, value | 0));
 
 const toHexByte = (value) => clampByte(value).toString(16).toUpperCase().padStart(2, '0');
 
-const toAlphaText = (alpha) => {
-  const rounded = Number(alpha.toFixed(3));
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
-};
+const toAlphaText = (alpha) => String(Number(alpha.toFixed(3)));
 
 const rgbToHsl = (r, g, b) => {
   const rn = r / 255;
@@ -409,12 +462,22 @@ const supportsCssColor = (candidate) => {
   return probe.style.color !== '';
 };
 
-const normalizeRawRgbTriplet = (candidate) => {
-  if (!candidate) return null;
-  const hasDelimiter = candidate.includes(',') || /\s/.test(candidate);
-  if (!hasDelimiter) return null;
+const CSS_SYSTEM_COLOR_KEYWORDS = new Set([
+  'accentcolor', 'accentcolortext', 'activetext', 'buttonborder', 'buttonface',
+  'buttontext', 'canvas', 'canvastext', 'field', 'fieldtext', 'graytext',
+  'highlight', 'highlighttext', 'linktext', 'mark', 'marktext', 'selecteditem',
+  'selecteditemtext', 'visitedtext', 'currentcolor', 'transparent',
+  'activeborder', 'activecaption', 'appworkspace', 'background', 'buttonhighlight',
+  'buttonshadow', 'captiontext', 'inactiveborder', 'inactivecaption',
+  'inactivecaptiontext', 'infobackground', 'infotext', 'menu', 'menutext',
+  'scrollbar', 'threeddarkshadow', 'threedface', 'threedhighlight',
+  'threedlightshadow', 'threedshadow', 'window', 'windowframe', 'windowtext',
+]);
 
-  const tokens = candidate.split(/[,\s]+/).filter(Boolean);
+const normalizeRawRgbTriplet = (candidate) => {
+  if (!candidate || !candidate.includes(',')) return null;
+
+  const tokens = candidate.split(',').map((token) => token.trim());
   if (tokens.length !== 3) return null;
   if (!tokens.every((token) => /^\d{1,3}$/.test(token))) return null;
 
@@ -432,6 +495,9 @@ export const parsePureColorText = (value) => {
     return null;
   }
   if (/[\r\n]/.test(candidate)) {
+    return null;
+  }
+  if (CSS_SYSTEM_COLOR_KEYWORDS.has(candidate.toLowerCase())) {
     return null;
   }
   const normalizedColor = normalizeRawRgbTriplet(candidate) || candidate;

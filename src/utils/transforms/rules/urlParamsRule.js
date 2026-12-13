@@ -2,6 +2,7 @@ import { SlidersHorizontal } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_QUERY_KEY_RE = /^[A-Za-z0-9_.\-[\]%]+$/;
 
 const coerceQueryValue = (value) => {
   if (value === 'true') return true;
@@ -36,6 +37,10 @@ export function parseQueryToJson(text) {
     if (/\s/.test(beforeQuery)) return null;
     queryString = trimmed.slice(qIndex + 1);
   } else if (trimmed.includes('&') && trimmed.includes('=')) {
+    // Reject shell commands (`export A=1 && export B=2`) and JS/C expressions (`if (a === 1 && b === 2)`)
+    if (/\s/.test(trimmed) || trimmed.includes('&&') || trimmed.includes('==')) {
+      return null;
+    }
     queryString = trimmed;
   } else {
     return null;
@@ -45,7 +50,7 @@ export function parseQueryToJson(text) {
   if (hashIndex !== -1) {
     queryString = queryString.slice(0, hashIndex);
   }
-  if (!queryString.includes('=')) return null;
+  if (!queryString.includes('=') || /\s/.test(queryString)) return null;
 
   try {
     const searchParams = new URLSearchParams(queryString);
@@ -53,6 +58,7 @@ export function parseQueryToJson(text) {
     let count = 0;
     for (const [key, value] of searchParams.entries()) {
       if (!key || FORBIDDEN_KEYS.has(key)) continue;
+      if (!VALID_QUERY_KEY_RE.test(key)) return null;
       count++;
       const parsedValue = coerceQueryValue(value);
       if (Object.prototype.hasOwnProperty.call(result, key)) {

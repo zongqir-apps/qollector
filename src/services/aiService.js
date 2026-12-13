@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getTags } from '../utils/tagHelpers.js';
 import {
-  getFilenameStemFromMetadata,
   mergeAiNamingIntoMetadata,
   mergeAiRetrievalIntoMetadata,
 } from '../utils/filenameNaming.js';
@@ -76,58 +75,8 @@ export const generateAITagsForItem = async (item) => {
   if (!updateResult) return null;
 
   await invoke('update_item', { item: updateResult.updatedItem });
-  return updateResult.tagsChanged ? updateResult.mergedTags : null;
-};
-
-export const autoGenerateAITags = async (items, processedItemIds, setProcessedItemIds) => {
-  if (processedItemIds.size > 200) {
-    setProcessedItemIds(new Set());
-    return;
-  }
-
-  let processedCount = 0;
-  const maxConcurrent = 3;
-
-  for (const item of items) {
-    if (processedCount >= maxConcurrent) break;
-
-    if (item.type_ === 'text' &&
-        item.content &&
-        !processedItemIds.has(item.id)) {
-
-      const tags = getTags(item.tags);
-      const hasAITags = tags.some(tag => tag.startsWith('AI:'));
-      const hasNamingStem = !!getFilenameStemFromMetadata(item.metadata);
-
-      // Keep auto-generation conservative to avoid request storms:
-      // only fill items that have neither AI tags nor code language nor naming stem.
-      if (!hasAITags && !item.code_language && !hasNamingStem) {
-        setProcessedItemIds(prev => new Set([...prev, item.id]));
-        processedCount++;
-
-        invoke('generate_ai_tags', { content: item.content })
-          .then(async ([aiTags, codeLanguage, aiTitle, aiQueries]) => {
-            const latestItem = await fetchLatestItemForMerge(item.id);
-            if (!latestItem) return null;
-            const updateResult = buildItemUpdateFromAIResult(latestItem, aiTags, codeLanguage, aiTitle, aiQueries);
-            if (updateResult) {
-              return invoke('update_item', { item: updateResult.updatedItem });
-            }
-            return null;
-          })
-          .catch(error => {
-            console.error('Auto AI tag generation failed (silent):', error);
-          });
-      } else {
-        setProcessedItemIds(prev => new Set([...prev, item.id]));
-      }
-    }
-  }
-};
-
-export const translateClipboardItem = async (itemId, targetLang = null) => {
-  return await invoke('translate_clipboard_item', {
-    itemId,
-    targetLang,
-  });
+  return {
+    mergedTags: updateResult.tagsChanged ? updateResult.mergedTags : null,
+    updatedItem: updateResult.updatedItem,
+  };
 };
