@@ -2,6 +2,31 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.8.0",
+      "publishedAt": "2026-12-13",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-0",
+      "summary": {
+        "zh-CN": "0.8.0 里程碑大版本：完成前端模块化架构重构与样式解耦，升级 SQLite v13 与 VACUUM 安全的 FTS5 v6 索引引擎，全面补齐锁屏隐私拦截、三平台剪贴板稳定性、全链路安全边界与服务端高可靠升级。",
+        "en-US": "Qollect 0.8.0 milestone release: completed modular frontend decomposition and CSS decoupling, upgraded to SQLite Schema v13 with VACUUM-safe FTS5 v6 indexing, and delivered end-to-end lock-screen privacy, cross-platform clipboard reliability, security boundary hardening, and server/relay upgrades."
+      },
+      "highlights": {
+        "zh-CN": [
+          "SQLite Schema v13 与 FTS5 v6 性能与原子性跃升：引入 VACUUM 安全的 clipboard_fts_map 映射实现 O(log N) 索引增删，新增清理与 Collector 同步复合索引；全写事务升级至 BEGIN IMMEDIATE，消除每次复制的 N+1 标签全表扫描，并将 Jieba 分词、zstd 压缩、文件/链接打开与退出混淆全部移出 Tokio 异步线程。",
+          "跨平台剪贴板与系统生命周期稳定性重构：补齐应用锁屏态下的剪贴板捕获、链接预览与自动 OCR 全路径拦截；根治退出托盘卸载 ABBA 死锁与快捷键持锁调用 OS 死锁；实现 Linux 持久化 arboard 剪贴板后端（保留 X11 选区与 Image-First），补齐 macOS 前台应用识别及 macOS/Windows 富文本与大图内存上限，优化聊天上下文帧哈希跳过冗余编码。",
+          "前端模块化架构与多视图交互全面精修：彻底退役遗留全局覆写样式并完成核心面板/钩子拆分，PDF Worker 切换压缩版减重约 900 KB；全链路引入 lockEpoch 并发防护与原子变更队列，修复快捷备注/标签弹层穿透、Share 中继连通测试、SMTP 凭据误清空、AI 替换保留原文、预览工具栏编辑态与 Mini/窄窗响应式布局。",
+          "全链路安全与构建供应链加固：收紧 Tauri CSP（禁用 object/base/form/frame 嵌入）并裁剪 14 项未使用前端权限，修复 IPv4-translated 与 MCP 端口段 SSRF 边界；Vite envPrefix 收紧至 TAURI_ENV_ 杜绝签名私钥打包风险，Release/Collector CI 补齐并发锁、签名隔离、JSON 校验与多架构镜像支持。",
+          "Go Collector 与加密分享中继高可靠升级：Collector 根治先去重后落盘丢数据、淘汰死循环、退出 WaitGroup 竞态与 SSRF 盲区，Docker/Caddy 启用只读根文件系统、资源限额与 HSTS；Share Worker 补齐 no-store 防缓存、流式大小限制、12 字节 AES-GCM IV 校验与 BiDi 文件名清洗，测试门禁扩展至 112 项 JS 回归与 17 项 Go 竞态测试。"
+        ],
+        "en-US": [
+          "SQLite Schema v13 & VACUUM-Safe FTS5 v6 Engine: Added clipboard_fts_map for O(log N) VACUUM-safe FTS updates/deletes plus composite cleanup and Collector sync indexes; upgraded write transactions to BEGIN IMMEDIATE, eliminated per-copy N+1 full-table tag scans, and offloaded Jieba tokenization, zstd compression, shell open/reveal, and DB obfuscation off Tokio worker threads.",
+          "Cross-Platform Clipboard & Lifecycle Hardening: Enforced app-lock privacy gates across clipboard capture, link preview, and auto-OCR; eliminated shutdown tray ABBA deadlocks and global-shortcut lock-inversion deadlocks; delivered a persistent Linux arboard clipboard backend (preserving X11 selection and Image-First policy), macOS frontmostApplication tracking, macOS/Windows rich-format & image memory caps, and frame-hash skipping in chat context capture.",
+          "Modular Frontend Refactor & Multi-View Polish: Retired legacy global override CSS, decomposed core workspace/settings hooks, and switched PDF preview to pdf.worker.min.mjs (~900 KB smaller); added lockEpoch concurrency guards and serialized mutations across copy/favorite/AI actions, fixing popover click-through, Share relay test, SMTP credential persistence, AI replace original preservation, preview edit toolbar, and Mini/narrow responsive layouts.",
+          "Security Boundary & Supply-Chain Hardening: Tightened Tauri CSP (object-src/base-uri/form-action/frame-ancestors 'none') and trimmed 14 unused frontend capabilities; patched IPv4-translated and MCP port-range SSRF checks; restricted Vite envPrefix to TAURI_ENV_ to protect signing keys and hardened Release/Collector GitHub Actions with concurrency locks, isolated signing, JSON manifest validation, and multi-arch builds.",
+          "Go Collector & E2EE Share Relay Upgrades: Fixed Collector dedup-before-write data loss, eviction loop bugs, shutdown WaitGroup races, and CGNAT/IPv6 IMDS SSRF checks with read-only Docker/Caddy hardening; added Share Worker no-store headers, streaming payload caps, 12-byte AES-GCM IV validation, and BiDi filename sanitization, backed by 112 JS regression tests and 17 Go race tests."
+        ]
+      }
+    },
+    {
       "version": "0.7.16",
       "publishedAt": "2026-12-13",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-7-16",
