@@ -495,7 +495,7 @@ impl ClipboardManager {
         }
 
         let effective_content = match &content {
-            ClipboardContent::Text { plain: text, raw_formats } => {
+            ClipboardContent::Text { plain: text, raw_formats: _ } => {
                 if let Some((session_id, index, total, payload)) = parse_qollect_chunk_frame(text) {
                     println!(
                         "[ChunkProtocol] Received chunk {}/{} for session '{}' ({} chars)",

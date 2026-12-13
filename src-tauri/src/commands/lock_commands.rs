@@ -265,7 +265,8 @@ pub async fn reset_all_data(
         .map_err(|e| format!("Failed to clear sensitive configs: {}", e))?;
 
     // Shut down running MCP server and rotate/reset all in-memory credential states.
-    if let Some(server) = mcp_state.server.lock().await.take() {
+    let old_mcp_server = mcp_state.server.lock().await.take();
+    if let Some(server) = old_mcp_server {
         server.shutdown().await;
     }
     {

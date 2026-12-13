@@ -413,8 +413,11 @@ pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
     }
 
     if let Some(mcp_state) = app.try_state::<crate::commands::mcp_commands::McpState>() {
-        let server_slot = Arc::clone(&mcp_state.server);
-        if let Some(server) = server_slot.lock().await.take() {
+        let server = {
+            let mut guard = mcp_state.server.lock().await;
+            guard.take()
+        };
+        if let Some(server) = server {
             server.shutdown().await;
         }
     }

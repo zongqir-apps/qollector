@@ -420,6 +420,7 @@ pub fn read_runtime_log_tail(tail_lines: usize) -> String {
 
 #[cfg(target_os = "windows")]
 mod windows_seh {
+    use parking_lot::Mutex;
     use std::ffi::c_void;
     use std::io::Write;
     use std::path::PathBuf;

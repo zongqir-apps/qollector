@@ -973,7 +973,15 @@ impl AIService {
         );
 
         if let Ok(err_resp) = serde_json::from_str::<ErrorResponse>(&response_text) {
-            return Err(AIError::ApiError(err_resp.error.message));
+            if let Some(code) = err_resp.code {
+                return Err(AIError::ApiError(format!(
+                    "API error code {}: {}",
+                    code, err_resp.message
+                )));
+            }
+            if !err_resp.message.trim().is_empty() {
+                return Err(AIError::ApiError(err_resp.message));
+            }
         }
 
         let chat_response: ChatResponse = serde_json::from_str(&response_text)
