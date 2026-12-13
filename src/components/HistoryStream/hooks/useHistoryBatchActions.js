@@ -42,6 +42,7 @@ export default function useHistoryBatchActions({
   }, [batchTagInput]);
 
   useEffect(() => {
+    if (!showBatchTagEditor) return undefined;
     let cancelled = false;
     getUserTags(debouncedBatchTagQuery, 120)
       .then((tags) => {
@@ -68,7 +69,7 @@ export default function useHistoryBatchActions({
     return () => {
       cancelled = true;
     };
-  }, [debouncedBatchTagQuery, itemsRevision]);
+  }, [debouncedBatchTagQuery, itemsRevision, showBatchTagEditor]);
 
   const filteredBatchTagSuggestions = useMemo(() => {
     const normalizedInput = batchTagInput.trim().toLowerCase();
@@ -180,7 +181,7 @@ export default function useHistoryBatchActions({
         }
         setBatchTagFeedback({
           type: 'error',
-          text: t('multiSelect.addTagFailed', { error: result?.error || 'Unknown error' }),
+          text: t('multiSelect.addTagFailed', { error: result?.error || t('item.unknown') }),
         });
         return;
       }
@@ -246,11 +247,12 @@ export default function useHistoryBatchActions({
     if (targets.length === 0) return;
 
     setBatchFlagPending(true);
+    let succeededCount = 0;
     try {
       for (const item of targets) {
         await invoke('toggle_favorite_item', { id: item.id });
+        succeededCount += 1;
       }
-      await loadItems();
     } catch (error) {
       const message = typeof error === 'string' ? error : (error?.message || String(error));
       setBatchAiFeedback({
@@ -258,6 +260,9 @@ export default function useHistoryBatchActions({
         text: t('multiSelect.batchActionFailed', { error: message }),
       });
     } finally {
+      if (succeededCount > 0) {
+        await loadItems().catch(() => {});
+      }
       setBatchFlagPending(false);
     }
   }, [allSelectedAreFavorite, batchFlagPending, selectedItemsForBatchActions, loadItems, t]);

@@ -45,7 +45,7 @@ function AIAssistantWorkspace({
   onItemUpdated,
   onFeedback,
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   // 根据源内容自动侦测情境（'code_log' | 'text'）
   const detectedInitialMode = useMemo(
@@ -56,7 +56,7 @@ function AIAssistantWorkspace({
 
   // 动作列表与激活项（初始不默认选中高亮任何动作，保持纯净常态）
   const [actions, setActions] = useState(() =>
-    getAiActions({ mode: detectedInitialMode, sourceText, sourceType })
+    getAiActions({ mode: detectedInitialMode, sourceText, sourceType, language: i18n.language })
   );
   const [activeActionId, setActiveActionId] = useState(null);
 
@@ -113,22 +113,22 @@ function AIAssistantWorkspace({
     actionRunSeqRef.current += 1;
     const nextMode = detectContentType(sourceText, sourceType);
     setScenarioMode(nextMode);
-    const list = getAiActions({ mode: nextMode, sourceText, sourceType });
+    const list = getAiActions({ mode: nextMode, sourceText, sourceType, language: i18n.language });
     setActions(list);
     setActiveActionId(null);
     setRunning(false);
     setResultText('');
     setErrorText('');
-  }, [item?.id, sourceText, sourceType]);
+  }, [item?.id, sourceText, sourceType, i18n.language]);
 
   // 刷新动作列表
   const reloadActions = useCallback(
     (mode = scenarioMode) => {
-      const list = getAiActions({ mode, sourceText, sourceType });
+      const list = getAiActions({ mode, sourceText, sourceType, language: i18n.language });
       setActions(list);
       return list;
     },
-    [scenarioMode, sourceText, sourceType]
+    [scenarioMode, sourceText, sourceType, i18n.language]
   );
 
   // 复制反馈计时器
@@ -226,9 +226,11 @@ function AIAssistantWorkspace({
     if (!resultText.trim()) return;
     try {
       await invoke('copy_plain_text', { text: resultText });
+      if (!mountedRef.current) return;
       setCopied(true);
       onFeedback?.(t('aiAssistant.copied'));
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorText(String(err));
     }
   };
@@ -242,6 +244,7 @@ function AIAssistantWorkspace({
     setSavingResult(true);
     try {
       const freshItem = await fetchItemByIdSafe(item.id);
+      if (!mountedRef.current) return;
       const baseItem = freshItem?.id === item.id ? freshItem : item;
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
@@ -255,13 +258,17 @@ function AIAssistantWorkspace({
       lastReplacedRef.current = { itemId: item.id, text: resultText };
       await invoke('update_item', { item: updatedItem });
       onItemUpdated?.(updatedItem);
+      if (!mountedRef.current) return;
       setReplacedSuccess(true);
       onFeedback?.(t('aiAssistant.replaceSuccess'));
     } catch (err) {
       lastReplacedRef.current = { itemId: null, text: '' };
+      if (!mountedRef.current) return;
       setErrorText(String(err));
     } finally {
-      setSavingResult(false);
+      if (mountedRef.current) {
+        setSavingResult(false);
+      }
     }
   };
 
@@ -278,12 +285,16 @@ function AIAssistantWorkspace({
         dedupeByHash: true,
       });
       await useAppStore.getState().loadItems();
+      if (!mountedRef.current) return;
       setSavedNewSuccess(true);
       onFeedback?.(t('aiAssistant.saveAsNewSuccess'));
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorText(String(err));
     } finally {
-      setSavingResult(false);
+      if (mountedRef.current) {
+        setSavingResult(false);
+      }
     }
   };
 
@@ -383,7 +394,7 @@ function AIAssistantWorkspace({
   const handleResetEditingAction = () => {
     if (!editingTarget || !editingTarget.isPreset) return;
     try {
-      resetAiAction(editingTarget.id);
+      resetAiAction(editingTarget.id, i18n.language);
       reloadActions();
       setEditModalOpen(false);
     } catch (err) {
@@ -393,7 +404,7 @@ function AIAssistantWorkspace({
 
   // 恢复全部默认预设
   const handleResetAll = () => {
-    const defaultList = resetAllAiActions(scenarioMode);
+    const defaultList = resetAllAiActions(scenarioMode, i18n.language);
     setActions(defaultList);
     setActiveActionId(defaultList[0]?.id || null);
     setShowManageMenu(false);
@@ -404,7 +415,7 @@ function AIAssistantWorkspace({
   const handleToggleScenarioMode = () => {
     const nextMode = scenarioMode === 'code_log' ? 'text' : 'code_log';
     setScenarioMode(nextMode);
-    const list = getAiActions({ mode: nextMode, sourceText, sourceType });
+    const list = getAiActions({ mode: nextMode, sourceText, sourceType, language: i18n.language });
     setActions(list);
     setActiveActionId(list[0]?.id || null);
     setShowManageMenu(false);
@@ -737,7 +748,7 @@ function AIAssistantWorkspace({
                   type="text"
                   className="ai-workspace-modal-input"
                   value={formName}
-                  maxLength={12}
+                  maxLength={24}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder={t('aiAssistant.actionNamePlaceholder')}
                 />

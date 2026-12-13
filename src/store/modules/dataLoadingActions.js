@@ -9,6 +9,7 @@ import {
 import { buildItemDerivations } from './itemsIndex.js';
 
 let loadItemsRequestSeq = 0;
+let loadMoreRequestSeq = 0;
 let lastLoadItemsCompletedAt = 0;
 const FOCUS_FULL_REFRESH_FALLBACK_MS = 60_000;
 
@@ -89,8 +90,10 @@ export const createDataLoadingActions = (set, get) => ({
       if (get().itemsRevision !== startRevision) {
         devLog('[Perf:Store] itemsRevision changed during loadItems; re-fetching fresh snapshot');
         setTimeout(() => {
+          const latestState = get();
+          if (latestState.isLocked && latestState.hasPassword) return;
           if (requestSeq === loadItemsRequestSeq) {
-            void get().loadItems();
+            void latestState.loadItems();
           }
         }, 0);
         return;
@@ -102,15 +105,40 @@ export const createDataLoadingActions = (set, get) => ({
       devLog('[Perf:Store] Setting items state at', performance.now().toFixed(1), 'ms');
       lastLoadItemsCompletedAt = Date.now();
       const reachedMemoryCap = result.length >= fetchLimit && mergedItems.length >= memoryCap;
-      set((state) => ({
-        items: mergedItems,
-        ...buildItemDerivations(mergedItems),
-        hasMore: result.length >= fetchLimit && mergedItems.length < memoryCap,
-        historyLoadStopReason: reachedMemoryCap
-          ? 'memory-cap'
-          : (result.length >= fetchLimit ? null : 'exhausted'),
-        itemsRevision: state.itemsRevision + 1,
-      }));
+      set((state) => {
+        const derivations = buildItemDerivations(mergedItems);
+        let nextPreviewItem = state.previewItem;
+        if (state.previewItem?.id) {
+          const refreshed = derivations.itemsById.get(state.previewItem.id);
+          if (refreshed) {
+            const refreshedNewer = Number(refreshed.updated_at || 0) > Number(state.previewItem.updated_at || 0);
+            const keepHydratedContent = !state.previewItem.content_truncated
+              && state.previewItem.content != null
+              && (!refreshedNewer || refreshed.content_truncated);
+            const keepHydratedOcr = !state.previewItem.ocr_truncated
+              && state.previewItem.ocr_text != null
+              && (!refreshedNewer || refreshed.ocr_truncated);
+            nextPreviewItem = {
+              ...refreshed,
+              content: keepHydratedContent ? state.previewItem.content : refreshed.content,
+              original_content: state.previewItem.original_content ?? refreshed.original_content,
+              ocr_text: keepHydratedOcr ? state.previewItem.ocr_text : refreshed.ocr_text,
+              content_truncated: keepHydratedContent ? false : Boolean(refreshed.content_truncated),
+              ocr_truncated: keepHydratedOcr ? false : Boolean(refreshed.ocr_truncated),
+            };
+          }
+        }
+        return {
+          items: mergedItems,
+          ...derivations,
+          previewItem: nextPreviewItem,
+          hasMore: result.length >= fetchLimit && mergedItems.length < memoryCap,
+          historyLoadStopReason: reachedMemoryCap
+            ? 'memory-cap'
+            : (result.length >= fetchLimit ? null : 'exhausted'),
+          itemsRevision: state.itemsRevision + 1,
+        };
+      });
 
       logItemsMemoryProbe('loadItems', mergedItems, {
         fetched: result.length,
@@ -144,6 +172,7 @@ export const createDataLoadingActions = (set, get) => ({
   loadMore: async () => {
     const { hasMore, loadingMore, items, itemsRevision } = get();
     if (!hasMore || loadingMore) return;
+    const reqSeq = ++loadMoreRequestSeq;
     set({ loadingMore: true });
     const requestOffset = items.length;
     const requestRevision = itemsRevision;
@@ -151,7 +180,7 @@ export const createDataLoadingActions = (set, get) => ({
     const memoryCap = getItemsMemoryCap();
     try {
       const more = await getMoreItems(pageSize, requestOffset);
-      if (get().itemsRevision !== requestRevision) return;
+      if (reqSeq !== loadMoreRequestSeq || get().itemsRevision !== requestRevision) return;
       let mergedItemsSnapshot = null;
       set((state) => {
         let merged = mergeUniqueById(state.items, more);
@@ -181,12 +210,15 @@ export const createDataLoadingActions = (set, get) => ({
       }
       const queueCodeLanguageUpdate = createCodeLanguageBatchUpdater(set);
       detectAndUpdateCodeLanguage(more, (id, lang) => {
+        if (reqSeq !== loadMoreRequestSeq) return;
         queueCodeLanguageUpdate(id, lang);
       });
     } catch (error) {
       console.error('加载更多失败:', error);
     } finally {
-      set({ loadingMore: false });
+      if (reqSeq === loadMoreRequestSeq) {
+        set({ loadingMore: false });
+      }
     }
   },
 

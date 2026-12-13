@@ -6,12 +6,13 @@
  */
 
 export function bytesToBase64Url(bytes) {
-  let bin = '';
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    bin += String.fromCharCode(bytes[i]);
+  const CHUNK_SIZE = 0x8000;
+  const chunks = [];
+  for (let i = 0; i < bytes.byteLength; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.byteLength));
+    chunks.push(String.fromCharCode(...slice));
   }
-  return btoa(bin)
+  return btoa(chunks.join(''))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');

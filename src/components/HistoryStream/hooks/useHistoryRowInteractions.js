@@ -1,8 +1,12 @@
 import { useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import useAppStore from '../../../store/useAppStore';
 import { resolveFilenameStemForItem } from '../../../utils/filenameNaming';
 import { hydrateItemIfNeeded } from '../../../store/modules/itemHydration';
-import { openItemPreview } from '../../../utils/previewInteractionPolicy';
+import {
+  openItemPreview,
+  shouldIgnoreCardDoubleClickTarget,
+} from '../../../utils/previewInteractionPolicy';
 import useCardClickDoubleClick from '../../../hooks/useCardClickDoubleClick';
 
 function getExternalFilePaths(item) {
@@ -61,6 +65,7 @@ export default function useHistoryRowInteractions({
 
   const handleCardClick = useCallback((item, index, e) => {
     e.stopPropagation();
+    if (shouldIgnoreCardDoubleClickTarget(e.target, e.currentTarget)) return;
     if (typeof index !== 'number' || index < 0 || index >= filteredItems.length) return;
 
     if (e.shiftKey) {
@@ -172,7 +177,7 @@ export default function useHistoryRowInteractions({
       return;
     }
     if (panelMode === 'preview') {
-      closeRightPanel();
+      useAppStore.getState().backFromPreview();
     }
   }, [selectedItemIds.length, clearSelection, panelMode, closeRightPanel]);
 

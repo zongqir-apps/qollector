@@ -21,6 +21,7 @@
   --accent-light: rgba(0, 122, 255, 0.08);
   --accent-medium: rgba(0, 122, 255, 0.15);
   --selection-color: #83d84a;
+  --selection-contrast: #1f4f0a;
   --selection-bg: rgba(131, 216, 74, 0.12);
   --selection-bg-strong: rgba(131, 216, 74, 0.19);
   --selection-border: rgba(118, 201, 62, 0.4);
@@ -149,13 +150,31 @@
   --color-danger-bg: rgba(255, 59, 48, 0.08);
   --bg-hover: rgba(0, 0, 0, 0.04);
 
-  /* Code block tokens */
-  --code-block-bg: rgba(22, 24, 31, 0.96);
-  --code-block-badge-bg: rgba(255, 255, 255, 0.08);
-  --code-block-badge-fg: rgba(255, 255, 255, 0.45);
-  --code-block-hint-bg: rgba(255, 255, 255, 0.04);
-  --code-block-hint-fg: rgba(255, 255, 255, 0.4);
-  --code-block-hint-border: rgba(255, 255, 255, 0.06);
+  /* Radius scale */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Unified overlay z-index scale */
+  --z-header: 40;
+  --z-popover: 1200;
+  --z-banner: 2000;
+  --z-modal: 3000;
+  --z-lightbox: 3500;
+  --z-toast: 3800;
+  --z-tour: 4000;
+  --z-shortcut-help: 4100;
+  --z-release-notes: 4200;
+  --z-quick-note: 4500;
+  --z-lock-screen: 10000;
+
+  /* Code block tokens (Light) */
+  --code-block-bg: rgba(246, 248, 250, 0.96);
+  --code-block-badge-bg: rgba(0, 0, 0, 0.06);
+  --code-block-badge-fg: rgba(0, 0, 0, 0.56);
+  --code-block-hint-bg: rgba(0, 0, 0, 0.035);
+  --code-block-hint-fg: rgba(0, 0, 0, 0.52);
+  --code-block-hint-border: rgba(0, 0, 0, 0.08);
 
   /* Unified state tokens */
   --state-success-fg: #0a7d3d;
@@ -1187,6 +1206,7 @@
   --accent-light: rgba(10, 132, 255, 0.12);
   --accent-medium: rgba(10, 132, 255, 0.2);
   --selection-color: #a8ee74;
+  --selection-contrast: #e8ffd8;
   --selection-bg: rgba(168, 238, 116, 0.18);
   --selection-bg-strong: rgba(168, 238, 116, 0.27);
   --selection-border: rgba(168, 238, 116, 0.5);

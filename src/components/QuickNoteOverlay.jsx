@@ -87,6 +87,8 @@ function QuickNoteOverlay({
   const hasPassword = useAppStore((s) => s.hasPassword);
   const textareaRef = useRef(null);
   const colorPanelRef = useRef(null);
+  const overlayRef = useRef(null);
+  const glassOpacityRef = useRef(readStoredGlassOpacity());
   const [prevOpenSync, setPrevOpenSync] = useState({ isOpen, hasPassword });
   const [content, setContent] = useState(() => (isOpen ? readDraftContent(hasPassword) : ''));
   const [noteColor, setNoteColor] = useState(() => {
@@ -155,6 +157,7 @@ function QuickNoteOverlay({
   }, [noteColor]);
 
   useEffect(() => {
+    glassOpacityRef.current = glassOpacity;
     applyGlassOpacity(glassOpacity);
     persistGlassOpacity(glassOpacity);
   }, [glassOpacity]);
@@ -191,16 +194,22 @@ function QuickNoteOverlay({
     if (!isOpen) return undefined;
 
     const handleWindowKeyDown = (event) => {
-      if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-      if (event.key !== 'Escape' || saving) return;
+      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      onClose?.();
+      if (showColorPanel) {
+        setShowColorPanel(false);
+        return;
+      }
+      if (!saving) {
+        onClose?.();
+      }
     };
 
     window.addEventListener('keydown', handleWindowKeyDown, true);
     return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
-  }, [isOpen, onClose, saving]);
+  }, [isOpen, onClose, saving, showColorPanel]);
 
   const activeColor = useMemo(
     () => NOTE_COLORS.find((color) => color.id === noteColor) || NOTE_COLORS[0],
@@ -255,38 +264,46 @@ function QuickNoteOverlay({
     }
   }, [handleSave, onClose, saving]);
 
-  const handleOverlayWheel = useCallback((event) => {
-    const target = event.target;
-    if (
-      target instanceof HTMLElement
-      && (
-        target.closest('.quick-note-card-textarea')
-        || target.closest('.quick-note-color-panel')
-      )
-    ) {
-      return;
-    }
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const el = overlayRef.current;
+    if (!el) return undefined;
 
-    event.preventDefault();
-    setGlassOpacity((prev) => {
+    const handleOverlayWheel = (event) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement
+        && (
+          target.closest('.quick-note-card-textarea')
+          || target.closest('.quick-note-color-panel')
+        )
+      ) {
+        return;
+      }
+
+      event.preventDefault();
       const delta = event.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
-      const next = clampGlassOpacity(prev + delta);
+      const next = clampGlassOpacity(glassOpacityRef.current + delta);
+      glassOpacityRef.current = next;
+      setGlassOpacity(next);
       broadcastGlassOpacity(next);
-      return next;
-    });
-    setShowGlassIndicator(true);
-    clearTimeout(hideTimerRef.current);
-    hideTimerRef.current = setTimeout(() => setShowGlassIndicator(false), 800);
-  }, []);
+      setShowGlassIndicator(true);
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = setTimeout(() => setShowGlassIndicator(false), 800);
+    };
+
+    el.addEventListener('wheel', handleOverlayWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleOverlayWheel);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   return (
     <div
+      ref={overlayRef}
       className={`quick-note-overlay ${isMiniMode ? 'mini' : ''}`.trim()}
       data-modal-overlay="true"
       role="presentation"
-      onWheel={handleOverlayWheel}
       onClick={() => {
         if (!saving) {
           onClose?.();
@@ -350,7 +367,8 @@ function QuickNoteOverlay({
                       type="button"
                       className={`quick-note-color-dot ${noteColor === color.id ? 'active' : ''}`}
                       style={{ '--quick-note-dot': color.swatch }}
-                      aria-label={color.id}
+                      title={t(`quickInput.colors.${color.id}`, { defaultValue: color.id })}
+                      aria-label={t(`quickInput.colors.${color.id}`, { defaultValue: color.id })}
                       data-tauri-drag-region="false"
                       onClick={() => {
                         setNoteColor(color.id);

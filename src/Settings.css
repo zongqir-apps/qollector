@@ -65,7 +65,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: var(--z-modal);
   animation: settingsOverlayIn var(--motion-base) var(--ease-standard);
 }
 
@@ -722,6 +722,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .shortcut-record-btn {
@@ -730,6 +731,8 @@
   font-size: 12px;
   font-weight: 600;
   padding: 5px 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   color: var(--accent-color);
   background: var(--accent-light);
@@ -1675,14 +1678,17 @@
 }
 
 /* ---- 代码块 ---- */
-.code-block {
+.settings-code-block {
   background: var(--cancel-btn-bg);
   border-radius: 6px;
   padding: 10px 12px;
   font-size: 11px;
   font-family: 'SF Mono', 'Menlo', 'Monaco', monospace;
   color: var(--text-secondary);
-  word-break: break-all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+  max-width: 100%;
   line-height: 1.5;
   user-select: all;
 }
@@ -1816,12 +1822,15 @@
   }
 
   .settings-search-row {
-    flex-direction: column;
-    align-items: stretch;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
   }
 
   .settings-search-jump-btn {
-    width: 100%;
+    width: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .settings-main {
@@ -1898,20 +1907,39 @@
     width: 100%;
   }
 
+  .shortcut-editor {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .setting-item-row {
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+
+  .setting-item-row > .setting-item {
+    min-width: 0;
+    width: 100%;
+  }
+
   .settings-footer {
-    padding: 10px 12px;
-    flex-direction: column-reverse;
-    align-items: stretch;
+    padding: 8px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
   }
 
   .settings-footer-error {
+    width: 100%;
     margin-right: 0;
     text-align: center;
   }
 
   .settings-footer .cancel-btn,
   .settings-footer .save-btn {
-    width: 100%;
-    min-height: 34px;
+    flex: 1 1 110px;
+    min-height: 32px;
   }
 }

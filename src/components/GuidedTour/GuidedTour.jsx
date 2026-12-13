@@ -104,17 +104,18 @@ function GuidedTour() {
     }
   }, [setIsMiniMode, setRightPanelEnabled]);
 
-  const handleNext = useCallback(() => {
-    const currentStep = TOUR_STEPS[useAppStore.getState().tourStep];
+  const handleNext = useCallback(async () => {
+    const currentStepIndex = useAppStore.getState().tourStep;
+    const currentStep = TOUR_STEPS[currentStepIndex];
     if (currentStep?.action) {
-      executeStepAction(currentStep);
+      await executeStepAction(currentStep);
     }
-    if (tourStep === TOUR_STEPS.length - 1) {
+    if (currentStepIndex === TOUR_STEPS.length - 1) {
       completeTour();
     } else {
       nextTourStep();
     }
-  }, [tourStep, executeStepAction, completeTour, nextTourStep]);
+  }, [executeStepAction, completeTour, nextTourStep]);
 
   const [spotlightRect, setSpotlightRect] = useState(null);
   const tooltipRef = useRef(null);
@@ -205,14 +206,21 @@ function GuidedTour() {
   // Keyboard navigation
   useEffect(() => {
     const handleKey = (e) => {
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.nativeEvent?.isComposing) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         completeTour();
-      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+      } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         e.stopPropagation();
-        handleNext();
+        void handleNext();
+      } else if (e.key === 'Enter') {
+        const targetEl = e.target instanceof Element ? e.target : null;
+        if (targetEl?.closest('button, a')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void handleNext();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         e.stopPropagation();
@@ -225,7 +233,11 @@ function GuidedTour() {
 
   const handleGoSettings = () => {
     completeTour();
-    setTimeout(() => setShowSettings(true, 'ai'), 300);
+    setTimeout(() => {
+      const state = useAppStore.getState();
+      if (!state.lockStatusLoaded || (state.isLocked && state.hasPassword)) return;
+      setShowSettings(true, 'ai');
+    }, 300);
   };
 
   if (!step) return null;
@@ -293,7 +305,7 @@ function GuidedTour() {
 
   // Normal spotlight + tooltip step
   return (
-    <div className="tour-overlay">
+    <div className="tour-overlay" data-modal-overlay="true">
       {maskPanels}
       <div
         ref={tooltipRef}

@@ -16,7 +16,7 @@ import { pushCopyFeedback } from './copyFeedback.js';
 import { fetchItemByIdSafe, hydrateItemIfNeeded } from './itemHydration.js';
 import { buildItemDerivations, parsePositiveOrder } from './itemsIndex.js';
 import { mergeUniqueById } from './historyListRuntime.js';
-import { applyItemPatchToState } from './itemPatchHelper.js';
+import { applyItemDeletionToState, applyItemPatchToState } from './itemPatchHelper.js';
 
 const shouldSkipInternalSourceCopy = (item, allowInternalCopy, options = {}) => {
   if (options?.bypassInternalSourceProtection) return false;
@@ -92,7 +92,11 @@ const syncCopiedItemActivity = (state, itemId, updatedAt) => {
   };
 };
 
-export const createItemActions = (set, get) => ({
+export const createItemActions = (set, get) => {
+  const favoriteSeqByItem = new Map();
+  const backgroundSeqByItem = new Map();
+
+  return ({
   handleCopy: async (item, source = 'global', options = {}) => {
     try {
       const itemForCopy = await hydrateItemIfNeeded(item);
@@ -181,9 +185,15 @@ export const createItemActions = (set, get) => ({
   },
 
   toggleFavorite: async (item) => {
+    if (!item?.id) return item?.is_favorite;
+    const reqSeq = (favoriteSeqByItem.get(item.id) || 0) + 1;
+    favoriteSeqByItem.set(item.id, reqSeq);
     try {
       const serverFavorite = await invoke('toggle_favorite_item', { id: item.id });
       const newFavorite = typeof serverFavorite === 'boolean' ? serverFavorite : !item.is_favorite;
+      if (favoriteSeqByItem.get(item.id) !== reqSeq) {
+        return newFavorite;
+      }
       set((state) => {
         const shiftFavoriteOrder = (candidate) => {
           if (!newFavorite || candidate?.id === item.id || !candidate?.is_favorite) {
@@ -222,6 +232,13 @@ export const createItemActions = (set, get) => ({
               favorite_order: newFavorite ? 1 : null,
             }
             : state.editingItem,
+          shareModalItem: state.shareModalItem?.id === item.id
+            ? {
+              ...state.shareModalItem,
+              is_favorite: newFavorite,
+              favorite_order: newFavorite ? 1 : null,
+            }
+            : state.shareModalItem,
           itemsRevision: state.itemsRevision + 1,
         };
       });
@@ -229,6 +246,10 @@ export const createItemActions = (set, get) => ({
     } catch (error) {
       console.error('Failed to toggle favorite:', error);
       return item.is_favorite;
+    } finally {
+      if (favoriteSeqByItem.get(item.id) === reqSeq) {
+        favoriteSeqByItem.delete(item.id);
+      }
     }
   },
 
@@ -239,20 +260,27 @@ export const createItemActions = (set, get) => ({
     set({ generatingAI: itemForAI.id });
     try {
       await generateAITagsForItem({ ...itemForAI, content: targetText });
+      const freshItem = await fetchItemByIdSafe(itemForAI.id);
+      if (freshItem?.id === itemForAI.id) {
+        set((state) => applyItemPatchToState(state, freshItem.id, {
+          tags: freshItem.tags,
+          metadata: freshItem.metadata,
+          updated_at: freshItem.updated_at,
+        }));
+      }
       await get().loadItems();
     } catch (error) {
       console.error('AI 标签生成失败:', error);
       throw error;
     } finally {
-      set({ generatingAI: null });
+      set((state) => (state.generatingAI === itemForAI.id ? { generatingAI: null } : {}));
     }
   },
 
   handleOCR: async (item) => {
-    if (!item.image_paths) return '';
+    if (!item?.id || !item?.image_paths) return '';
     set({ ocrProcessing: item.id });
     try {
-      if (!item?.image_paths) return null;
       let imagePath = null;
       try {
         const paths = JSON.parse(item.image_paths);
@@ -263,23 +291,17 @@ export const createItemActions = (set, get) => ({
       }
       if (!imagePath) return null;
       const text = await invoke('recognize_and_update', { itemId: item.id, imagePath });
-      const currentPreview = get().previewItem;
-      if (currentPreview?.id === item.id) {
-        set({
-          previewItem: {
-            ...currentPreview,
-            ocr_text: text,
-            ocr_truncated: false,
-          },
-        });
-      }
+      set((state) => applyItemPatchToState(state, item.id, {
+        ocr_text: text,
+        ocr_truncated: false,
+      }));
       await get().loadItems();
       return text;
     } catch (error) {
       console.error('OCR 识别失败:', error);
       throw error;
     } finally {
-      set({ ocrProcessing: null });
+      set((state) => (state.ocrProcessing === item.id ? { ocrProcessing: null } : {}));
     }
   },
 
@@ -321,15 +343,19 @@ export const createItemActions = (set, get) => ({
   },
 
   setCardBackground: async (item, backgroundId) => {
-    if (!item?.id) return;
+    if (!item?.id) return false;
     const nextBackgroundId = normalizeCardBackgroundId(backgroundId);
     const currentBackgroundId = getCardBackgroundIdFromMetadata(item.metadata);
-    if (nextBackgroundId === currentBackgroundId) return;
+    if (nextBackgroundId === currentBackgroundId) return true;
+
+    const reqSeq = (backgroundSeqByItem.get(item.id) || 0) + 1;
+    backgroundSeqByItem.set(item.id, reqSeq);
 
     const latestInStore = get().itemsById?.get(item.id)
       || get().items?.find((candidate) => candidate.id === item.id)
       || item;
     const freshItem = await fetchItemByIdSafe(item.id);
+    if (backgroundSeqByItem.get(item.id) !== reqSeq) return false;
     const baseItem = freshItem?.id === item.id ? freshItem : latestInStore;
 
     const updatedAt = Math.floor(Date.now() / 1000);
@@ -343,44 +369,35 @@ export const createItemActions = (set, get) => ({
 
     try {
       await invoke('update_item', { item: updatedItem });
+      if (backgroundSeqByItem.get(item.id) !== reqSeq) return false;
       set((state) => applyItemPatchToState(state, item.id, {
         metadata: nextMetadata,
         content_updated: false,
         updated_at: updatedAt,
       }));
+      return true;
     } catch (error) {
       console.error('set card background failed:', error);
+      return false;
+    } finally {
+      if (backgroundSeqByItem.get(item.id) === reqSeq) {
+        backgroundSeqByItem.delete(item.id);
+      }
     }
   },
 
   deleteItem: async (item) => {
+    if (!item?.id) return false;
     try {
       await deleteItemSvc(item.id);
-      set((state) => {
-        const nextItems = state.items.filter((candidate) => candidate.id !== item.id);
-        const deletedActivePreview = state.previewItem?.id === item.id;
-        const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => id !== item.id);
-        const nextCompareItems = (state.compareItemIds || []).filter((id) => id !== item.id);
-        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-          ? state.compareSourceItems.filter((candidate) => candidate?.id !== item.id)
-          : state.compareSourceItems;
-        const compareCleared = state.panelMode === 'compare' && nextCompareItems.length < 2;
-        return {
-          items: nextItems,
-          ...buildItemDerivations(nextItems),
-          selectedItemIds: (state.selectedItemIds || []).filter((id) => id !== item.id),
-          deletedItemIds: Array.from(new Set([...(state.deletedItemIds || []).slice(-199), item.id])),
-          panelMode: (deletedActivePreview || compareCleared) ? 'idle' : state.panelMode,
-          previewItem: deletedActivePreview ? null : state.previewItem,
-          previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,
-          compareCandidateIds: nextCompareCandidates,
-          compareItemIds: compareCleared ? [] : nextCompareItems,
-          compareSourceItems: compareCleared ? [] : nextCompareSourceItems,
-          itemsRevision: state.itemsRevision + 1,
-        };
-      });
+      if (get().shareModalItem?.id === item.id) {
+        get().closeShareModal?.();
+      }
+      set((state) => applyItemDeletionToState(state, item.id));
+      return true;
     } catch (error) {
       console.error('删除失败:', error);
+      return false;
     }
   },
 
@@ -424,4 +441,5 @@ export const createItemActions = (set, get) => ({
           ? indexOrUpdater(state.focusedIndex)
           : indexOrUpdater,
     })),
-});
+  });
+};

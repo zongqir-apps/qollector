@@ -24,12 +24,17 @@ export const applyItemPatchToState = (state, itemId, patch, options = {}) => {
     ? { ...state.editingItem, ...patch }
     : state.editingItem;
 
+  const nextShareModalItem = state.shareModalItem?.id === itemId
+    ? { ...state.shareModalItem, ...patch }
+    : state.shareModalItem;
+
   return {
     items: nextItems,
     ...buildItemDerivations(nextItems),
     compareSourceItems: nextCompareSourceItems,
     previewItem: nextPreviewItem,
     editingItem: nextEditingItem,
+    shareModalItem: nextShareModalItem,
     itemsRevision: (state.itemsRevision || 0) + 1,
     ...(options.extraState || {}),
   };
@@ -61,13 +66,106 @@ export const applyItemPatchesToState = (state, patchesById, options = {}) => {
     ? { ...state.editingItem, ...editingPatch }
     : state.editingItem;
 
+  const sharePatch = state.shareModalItem?.id ? patchesById.get(state.shareModalItem.id) : null;
+  const nextShareModalItem = sharePatch
+    ? { ...state.shareModalItem, ...sharePatch }
+    : state.shareModalItem;
+
   return {
     items: nextItems,
     ...buildItemDerivations(nextItems),
     compareSourceItems: nextCompareSourceItems,
     previewItem: nextPreviewItem,
     editingItem: nextEditingItem,
+    shareModalItem: nextShareModalItem,
     itemsRevision: (state.itemsRevision || 0) + 1,
     ...(options.extraState || {}),
+  };
+};
+
+export const applyItemDeletionToState = (state, deletedIdsInput) => {
+  const deletedIds = Array.isArray(deletedIdsInput)
+    ? deletedIdsInput.filter(Boolean)
+    : (deletedIdsInput ? [deletedIdsInput] : []);
+  if (deletedIds.length === 0) return {};
+
+  const deletedIdSet = new Set(deletedIds);
+  const nextItems = (state.items || []).filter((candidate) => !deletedIdSet.has(candidate.id));
+  const deletedActivePreview = Boolean(state.previewItem?.id && deletedIdSet.has(state.previewItem.id));
+  const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => !deletedIdSet.has(id));
+  const nextCompareItems = (state.compareItemIds || []).filter((id) => !deletedIdSet.has(id));
+  const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+    ? state.compareSourceItems.filter((candidate) => !deletedIdSet.has(candidate?.id))
+    : state.compareSourceItems;
+
+  const compareInvalidated = nextCompareItems.length < 2;
+  const shouldReturnToCompare = (
+    deletedActivePreview
+    && state.panelMode === 'preview'
+    && state.previewReturnMode === 'compare'
+    && !compareInvalidated
+  );
+  const shouldClearToIdle = (
+    (deletedActivePreview && !shouldReturnToCompare)
+    || (state.panelMode === 'compare' && compareInvalidated)
+  );
+
+  const deletedEditingItem = Boolean(state.editingItem?.id && deletedIdSet.has(state.editingItem.id));
+  const deletedShareItem = Boolean(state.shareModalItem?.id && deletedIdSet.has(state.shareModalItem.id));
+  const deletedEditingNote = Boolean(state.editingNoteId && deletedIdSet.has(state.editingNoteId));
+  const deletedAddingTag = Boolean(state.addingTagItemId && deletedIdSet.has(state.addingTagItemId));
+
+  const panelUpdates = shouldReturnToCompare
+    ? {
+      panelMode: 'compare',
+      previewItem: null,
+      previewReturnMode: 'preview',
+      compareCandidateIds: nextCompareCandidates,
+      compareItemIds: nextCompareItems,
+      compareSourceItems: nextCompareSourceItems,
+    }
+    : shouldClearToIdle
+      ? {
+        panelMode: 'idle',
+        previewItem: null,
+        previewReturnMode: 'preview',
+        historyStreamEnabled: true,
+        ...(state.previewReturnViewMode === 'left' ? { rightPanelEnabled: false } : {}),
+        compareCandidateIds: [],
+        compareItemIds: [],
+        compareSourceItems: [],
+      }
+      : {
+        panelMode: state.panelMode,
+        previewItem: state.previewItem,
+        previewReturnMode: compareInvalidated ? 'preview' : state.previewReturnMode,
+        compareCandidateIds: compareInvalidated ? [] : nextCompareCandidates,
+        compareItemIds: compareInvalidated ? [] : nextCompareItems,
+        compareSourceItems: compareInvalidated ? [] : nextCompareSourceItems,
+      };
+
+  return {
+    items: nextItems,
+    ...buildItemDerivations(nextItems),
+    selectedItemIds: (state.selectedItemIds || []).filter((id) => !deletedIdSet.has(id)),
+    deletedItemIds: Array.from(new Set([...(state.deletedItemIds || []).slice(-199), ...deletedIds])),
+    ...panelUpdates,
+    ...(deletedEditingItem ? {
+      showEditModal: false,
+      editingItem: null,
+      editModalInitialFocus: null,
+    } : {}),
+    ...(deletedShareItem ? {
+      shareModalItem: null,
+      shareResult: null,
+      shareLoading: false,
+      shareError: null,
+      sharePendingConfirm: false,
+      sharePendingData: null,
+      shareConfig: null,
+    } : {}),
+    ...(deletedEditingNote ? { editingNoteId: null, editNote: '' } : {}),
+    ...(deletedAddingTag ? { addingTagItemId: null, newTagInput: '' } : {}),
+    itemsRevision: (state.itemsRevision || 0) + 1,
   };
 };

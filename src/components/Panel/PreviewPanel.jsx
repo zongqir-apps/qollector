@@ -51,24 +51,38 @@ function PreviewPanel() {
     const latest = livePreviewItem;
     if (!latest) return previewItem;
 
+    const latestUpdatedAt = Number(latest.updated_at || 0);
+    const previewUpdatedAt = Number(previewItem?.updated_at || 0);
+    const latestIsNewer = latestUpdatedAt > previewUpdatedAt;
+    const latestHasFullContent = !latest.content_truncated && latest.content != null;
+    const latestHasFullOcr = !latest.ocr_truncated && latest.ocr_text != null;
+
     const hasHydratedContent = Boolean(
-      previewItem && !previewItem.content_truncated && previewItem.content != null
+      previewItem
+      && !previewItem.content_truncated
+      && previewItem.content != null
+      && !(latestIsNewer && latestHasFullContent)
     );
     const hasHydratedOcr = Boolean(
-      previewItem && !previewItem.ocr_truncated && previewItem.ocr_text != null
+      previewItem
+      && !previewItem.ocr_truncated
+      && previewItem.ocr_text != null
+      && !(latestIsNewer && latestHasFullOcr)
     );
 
     return {
       ...latest,
       content: hasHydratedContent ? previewItem.content : (latest.content ?? previewItem?.content),
-      original_content: previewItem?.original_content ?? latest.original_content,
+      original_content: (latestIsNewer && latest.original_content != null)
+        ? latest.original_content
+        : (previewItem?.original_content ?? latest.original_content),
       ocr_text: hasHydratedOcr ? previewItem.ocr_text : (latest.ocr_text ?? previewItem?.ocr_text),
       content_truncated: hasHydratedContent
         ? false
-        : Boolean(previewItem?.content_truncated ?? latest.content_truncated),
+        : (latestHasFullContent ? false : Boolean(previewItem?.content_truncated ?? latest.content_truncated)),
       ocr_truncated: hasHydratedOcr
         ? false
-        : Boolean(previewItem?.ocr_truncated ?? latest.ocr_truncated),
+        : (latestHasFullOcr ? false : Boolean(previewItem?.ocr_truncated ?? latest.ocr_truncated)),
     };
   }, [livePreviewItem, previewItem, previewItemId]);
 
@@ -165,6 +179,9 @@ function PreviewPanelContent({ item }) {
   const cancelNoteEdit = useAppStore((s) => s.cancelNoteEdit);
 
   const selectedTags = useAppStore((s) => s.selectedTags);
+  const showFavoritesOnly = useAppStore((s) => s.showFavoritesOnly);
+  const collectionSelectedTags = useAppStore((s) => s.collectionSelectedTags);
+  const toggleCollectionTag = useAppStore((s) => s.toggleCollectionTag);
   const addingTagItemId = useAppStore((s) => s.addingTagItemId);
   const newTagInput = useAppStore((s) => s.newTagInput);
   const setNewTagInput = useAppStore((s) => s.setNewTagInput);
@@ -303,13 +320,15 @@ function PreviewPanelContent({ item }) {
   }, [isEditingContent, selectPreviewContent]);
 
   const showPreviewToast = useCallback((message, duration = 2000) => {
-    if (!message) return;
+    if (!message || !isMountedRef.current) return;
     setPreviewToast(message);
     if (previewToastTimerRef.current) {
       clearTimeout(previewToastTimerRef.current);
     }
     previewToastTimerRef.current = setTimeout(() => {
-      setPreviewToast('');
+      if (isMountedRef.current) {
+        setPreviewToast('');
+      }
       previewToastTimerRef.current = null;
     }, duration);
   }, []);
@@ -407,12 +426,16 @@ function PreviewPanelContent({ item }) {
         itemId: item.id,
         recipients: [],
       });
+      if (!isMountedRef.current) return;
       showPreviewToast(t('item.sentToEmailToast', { email: recipients || emailRelayConfig.from_address }));
     } catch (err) {
       console.error('Send clipboard item via email failed:', err);
+      if (!isMountedRef.current) return;
       showPreviewToast(t('item.sendEmailFailed', { error: String(err) }));
     } finally {
-      setIsSendingEmail(false);
+      if (isMountedRef.current) {
+        setIsSendingEmail(false);
+      }
     }
   };
 
@@ -420,12 +443,14 @@ function PreviewPanelContent({ item }) {
     if (!item || item.type_ !== 'image' || ocrProcessing === item.id) return;
     try {
       const text = await handleOCR(item);
+      if (!isMountedRef.current) return;
       if (text && text.trim()) {
         showPreviewToast(t('item.recognizedText'));
       } else {
         showPreviewToast(t('item.noTextRecognized', { defaultValue: '未识别到有效文字' }));
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       const rawMsg = String(err?.message || err || '');
       const isNotConfigured = rawMsg.includes('not initialized') || rawMsg.includes('未初始化');
       showPreviewToast(
@@ -438,7 +463,7 @@ function PreviewPanelContent({ item }) {
 
   const handlePreviewCopy = useCallback(async () => {
     const copied = await handleCopy(item, 'preview');
-    if (!copied) {
+    if (!copied && isMountedRef.current) {
       showPreviewToast(t('workbench.copySkippedQollectSource'));
     }
   }, [handleCopy, item, showPreviewToast, t]);
@@ -460,9 +485,13 @@ function PreviewPanelContent({ item }) {
       }
     } catch (error) {
       console.error('保存内容失败:', error);
-      showPreviewToast(String(error?.message || error || 'Save failed'));
+      if (isMountedRef.current) {
+        showPreviewToast(t('error.saveFailed', { error: String(error?.message || error || t('item.unknown')) }));
+      }
     } finally {
-      setIsSavingContent(false);
+      if (isMountedRef.current) {
+        setIsSavingContent(false);
+      }
     }
   };
 
@@ -528,6 +557,8 @@ function PreviewPanelContent({ item }) {
     if (e.key === 'Enter' && newTagInput.trim()) {
       addTagToItem(itemObj, newTagInput.trim());
     } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
       cancelAddTag();
     }
   };
@@ -667,17 +698,22 @@ function PreviewPanelContent({ item }) {
   }, [handleRevealInFolder, item, textOpenablePaths, openFeedback]);
 
   const setToolbarCopiedFeedback = useCallback((actionKey) => {
+    if (!isMountedRef.current) return;
     setCopiedToolbarAction(actionKey);
     if (toolbarCopyTimerRef.current) clearTimeout(toolbarCopyTimerRef.current);
     toolbarCopyTimerRef.current = setTimeout(() => {
-      setCopiedToolbarAction((current) => (current === actionKey ? null : current));
+      if (isMountedRef.current) {
+        setCopiedToolbarAction((current) => (current === actionKey ? null : current));
+      }
       toolbarCopyTimerRef.current = null;
     }, 1100);
   }, []);
 
   const runToolbarCopyAction = useCallback(async (actionKey, copyAction) => {
-    await copyAction();
-    setToolbarCopiedFeedback(actionKey);
+    const ok = await copyAction();
+    if (ok !== false && isMountedRef.current) {
+      setToolbarCopiedFeedback(actionKey);
+    }
   }, [setToolbarCopiedFeedback]);
 
   const isNoteEditing = editingNoteId === item.id;
@@ -738,8 +774,8 @@ function PreviewPanelContent({ item }) {
             onToggleFavorite={toggleFavorite}
             onOpenLightbox={setLightboxSrc}
             onDeleteClick={handleDeleteClick}
-            selectedTags={selectedTags}
-            onTagClick={handleTagClick}
+            selectedTags={showFavoritesOnly ? collectionSelectedTags : selectedTags}
+            onTagClick={showFavoritesOnly ? toggleCollectionTag : handleTagClick}
             addingTagItemId={addingTagItemId}
             newTagInput={newTagInput}
             onNewTagInputChange={setNewTagInput}

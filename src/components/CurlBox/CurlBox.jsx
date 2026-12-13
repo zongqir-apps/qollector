@@ -195,7 +195,7 @@ export default function CurlBox({ item, onFeedback }) {
       setResponse(res);
     } catch (err) {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
-      setSendError(typeof err === 'string' ? err : err?.message || 'Network request failed');
+      setSendError(typeof err === 'string' ? err : err?.message || t('curl.requestFailed', { defaultValue: 'Network request failed' }));
     } finally {
       if (mountedRef.current && seq === requestSeqRef.current) {
         setIsSending(false);

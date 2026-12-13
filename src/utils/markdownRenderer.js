@@ -140,15 +140,19 @@ export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify, option
   try {
     const rawHtml = /** @type {string} */ (safeMarked.parse(textToParse, { async: false }));
     const hasSanitizer = sanitizer && typeof sanitizer.sanitize === 'function';
-    let sanitizedHtml = hasSanitizer
-      ? sanitizer.sanitize(rawHtml, PURIFY_CONFIG)
-      : rawHtml;
+    const truncatedNoticeHtml = isTruncated
+      ? `<p class="markdown-truncated-notice"><em>${escapeHtmlAttr(
+          options?.truncatedNotice || '(Markdown preview truncated for performance)',
+        )}</em></p>`
+      : '';
+    if (!hasSanitizer) {
+      // Fail closed: never return unsanitized HTML if DOMPurify is unavailable.
+      return `<pre class="markdown-error-fallback">${escapeHtmlAttr(textToParse)}</pre>${truncatedNoticeHtml}`;
+    }
+    let sanitizedHtml = sanitizer.sanitize(rawHtml, PURIFY_CONFIG);
 
-    if (isTruncated) {
-      const notice = escapeHtmlAttr(
-        options?.truncatedNotice || '(Markdown preview truncated for performance)',
-      );
-      sanitizedHtml += `<p class="markdown-truncated-notice"><em>${notice}</em></p>`;
+    if (truncatedNoticeHtml) {
+      sanitizedHtml += truncatedNoticeHtml;
     }
 
     return sanitizedHtml;

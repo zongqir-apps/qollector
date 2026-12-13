@@ -44,7 +44,9 @@ export const createTagActions = (set, get) => ({
         updated_at: updatedAt,
       }, {
         reorder: true,
-        extraState: { addingTagItemId: null, newTagInput: '' },
+        extraState: state.addingTagItemId === updatedItem.id
+          ? { addingTagItemId: null, newTagInput: '' }
+          : {},
       }));
     } catch (error) {
       console.error('添加标签失败:', error);

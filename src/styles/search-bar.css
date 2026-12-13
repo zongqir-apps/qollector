@@ -367,7 +367,8 @@
 
 @container (max-width: 460px) {
   .settings-btn {
-    display: none;
+    min-width: 26px;
+    padding: 0 6px;
   }
 }
 
@@ -560,7 +561,7 @@
   border-radius: 12px;
   position: sticky;
   top: 2px;
-  z-index: 14;
+  z-index: var(--z-header);
   box-shadow: var(--panel-rail-glass-shadow);
   -webkit-backdrop-filter: blur(var(--panel-rail-glass-blur));
   backdrop-filter: blur(var(--panel-rail-glass-blur));

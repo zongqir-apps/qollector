@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
+import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants.js';
 import { fetchItemByIdSafe, hydrateItemIfNeeded, itemNeedsHydration } from './itemHydration.js';
 import { applyItemPatchToState } from './itemPatchHelper.js';
 
@@ -74,10 +74,13 @@ export const createEditModalActions = (set, get) => ({
         }
       } else {
         let baseItem = editingItem;
+        if (!baseItem?.id) {
+          throw new Error('No item selected for editing');
+        }
         // Always fetch the latest item from DB before saving (even when not truncated)
         // so editing note/tags/content never overwrites concurrent background AI/metadata updates.
-        const freshItem = await fetchItemByIdSafe(baseItem?.id);
-        if (freshItem?.id === baseItem?.id) {
+        const freshItem = await fetchItemByIdSafe(baseItem.id);
+        if (freshItem?.id === baseItem.id) {
           baseItem = freshItem;
         } else if (itemNeedsHydration(baseItem)) {
           const hydrated = await hydrateItemIfNeeded(baseItem);
@@ -110,11 +113,11 @@ export const createEditModalActions = (set, get) => ({
           updated_at: updatedAt,
         }, {
           reorder: true,
-          extraState: {
+          extraState: state.editingItem?.id === updatedItem.id ? {
             showEditModal: false,
             editingItem: null,
             editModalInitialFocus: null,
-          },
+          } : {},
         }));
         return;
       }

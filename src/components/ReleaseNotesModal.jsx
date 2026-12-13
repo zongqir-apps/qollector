@@ -3,6 +3,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import useAppStore from '../store/useAppStore';
+import useEscapeDismiss from './hooks/useEscapeDismiss';
 
 const RELEASE_NOTES_SEEN_VERSION_KEY = 'qollect-release-notes-seen-version';
 const RELEASE_NOTES_FALLBACK_URL = 'https://qollect.zongqir.com/changelog';
@@ -111,6 +112,12 @@ function ReleaseNotesModal() {
       cancelled = true;
     };
   }, [i18n, i18n.language]);
+
+  useEscapeDismiss(
+    Boolean(!isLocked && releaseNotesModal),
+    () => dismissReleaseNotesModal(releaseNotesModal?.version),
+    { allowInModal: true },
+  );
 
   if (isLocked || !releaseNotesModal) {
     return null;

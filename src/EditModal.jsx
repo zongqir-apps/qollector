@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { X, Tag } from 'lucide-react';
 import useAppStore from './store/useAppStore';
 import { getImageThumbnail } from './utils/imageHelpers';
+import { hasReservedTagPrefix, parseSystemTag } from './utils/tagHelpers';
 import './EditModal.css';
 
 function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
@@ -159,6 +160,7 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
   const commitTag = useCallback((value) => {
     const normalized = String(value || '').trim();
     if (!normalized) return false;
+    if (hasReservedTagPrefix(normalized)) return false;
 
     const exists = tags.some((tag) => String(tag).trim().toLowerCase() === normalized.toLowerCase());
     if (exists) return false;
@@ -183,7 +185,7 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
 
   const buildTagsForSave = useCallback(() => {
     const pendingTag = String(newTag || '').trim();
-    if (!pendingTag) return tags;
+    if (!pendingTag || hasReservedTagPrefix(pendingTag)) return tags;
 
     const exists = tags.some((tag) => String(tag).trim().toLowerCase() === pendingTag.toLowerCase());
     if (exists) return tags;
@@ -210,25 +212,30 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
 
   useEffect(() => {
     const onGlobalKeyDown = (e) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !e.nativeEvent?.isComposing) {
-        e.preventDefault();
-        e.stopPropagation();
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (effectiveActiveTagSuggestionIndex >= 0) {
+        setActiveTagSuggestionIndex(-1);
+        return;
+      }
+      if (isTagInputFocused && filteredTagSuggestions.length > 0) {
+        setIsTagInputFocused(false);
+        return;
+      }
+      if (!savePending) {
         onCancel();
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown, true);
     return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
-  }, [onCancel]);
+  }, [effectiveActiveTagSuggestionIndex, filteredTagSuggestions.length, isTagInputFocused, onCancel, savePending]);
 
   const handleKeyDown = (e) => {
     if (e.isComposing || e.nativeEvent?.isComposing) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       void handleSave();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      onCancel();
     }
   };
 
@@ -278,7 +285,13 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
   const canEdit = item.type_ !== 'image';
 
   return (
-    <div className="edit-modal-overlay" data-modal-overlay="true" onClick={onCancel}>
+    <div
+      className="edit-modal-overlay"
+      data-modal-overlay="true"
+      onClick={() => {
+        if (!savePending) onCancel();
+      }}
+    >
       <div
         className={`edit-modal ${isMiniMode ? 'is-mini' : ''} ${isNoteEditMode ? 'is-focus-note' : ''}`}
         role="dialog"
@@ -291,7 +304,7 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
               ? t('editModal.editContentTitle')
               : t('editModal.editTitle')}
           </h3>
-          <button type="button" onClick={onCancel} className="edit-modal-close" title={t('common.cancel')}>
+          <button type="button" onClick={onCancel} disabled={savePending} className="edit-modal-close" title={t('common.cancel')}>
             <X size={18} />
           </button>
         </div>
@@ -320,14 +333,17 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
                 onKeyDown={handleKeyDown}
                 rows={isNoteEditMode ? 3 : 7}
               />
+              {itemContentTruncated && (
+                <small className="edit-modal-char-count">{t('editModal.truncatedReadOnlyHint')}</small>
+              )}
             </div>
           ) : item.type_ === 'image' && item.image_paths ? (
             <div className="edit-modal-field edit-modal-field-image-preview">
-              <label className="edit-modal-label">{t('editModal.imagePreview') || '图片'}</label>
+              <label className="edit-modal-label">{t('editModal.imagePreview')}</label>
               <div className="edit-modal-image-container">
                 <img
                   src={getImageThumbnail(item.image_paths)}
-                  alt="Clipboard image"
+                  alt={t('editModal.imagePreview')}
                   className="edit-modal-image"
                 />
               </div>
@@ -398,12 +414,12 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
               <div className="edit-modal-tags">
                 {tags.map((tag, index) => (
                   <span key={index} className="edit-modal-tag">
-                    {tag}
+                    {parseSystemTag(tag).displayText || tag}
                     <button
                       type="button"
                       onClick={() => handleRemoveTag(tag)}
                       className="edit-modal-tag-remove"
-                      title={t('common.delete') || '删除'}
+                      title={t('common.delete')}
                     >
                       <X size={14} />
                     </button>
@@ -421,7 +437,7 @@ function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
             <span className="hint-item">{t('editModal.cancelHint')}</span>
           </div>
           <div className="edit-modal-actions">
-            <button type="button" onClick={onCancel} className="edit-modal-btn cancel">
+            <button type="button" onClick={onCancel} disabled={savePending} className="edit-modal-btn cancel">
               {t('edit.cancel')}
             </button>
             <button

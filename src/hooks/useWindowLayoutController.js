@@ -429,13 +429,22 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
         }
       }
 
-      localStorage.setItem(
-        WINDOW_MODE_STORAGE_KEY,
-        enterMini ? WINDOW_MODE_MINI : WINDOW_MODE_NORMAL
-      );
+      try {
+        localStorage.setItem(
+          WINDOW_MODE_STORAGE_KEY,
+          enterMini ? WINDOW_MODE_MINI : WINDOW_MODE_NORMAL,
+        );
+      } catch (error) {
+        console.warn('[WindowMode] persist window mode failed:', error);
+      }
       setIsMiniMode(enterMini);
+    } catch (error) {
+      miniTransitionTargetRef.current = null;
+      throw error;
     } finally {
-      autoMiniSwitchPendingRef.current = false;
+      requestAnimationFrame(() => {
+        autoMiniSwitchPendingRef.current = false;
+      });
     }
   }, [getNormalWindowSize, rememberPresetWidth, setIsMiniMode]);
 
@@ -485,7 +494,12 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
     let cancelled = false;
 
     const applyInitialWindowMode = async () => {
-      const storedWindowMode = localStorage.getItem(WINDOW_MODE_STORAGE_KEY);
+      let storedWindowMode = null;
+      try {
+        storedWindowMode = localStorage.getItem(WINDOW_MODE_STORAGE_KEY);
+      } catch (error) {
+        console.warn('[WindowMode] read window mode failed:', error);
+      }
       const mode = storedWindowMode === WINDOW_MODE_NORMAL ? WINDOW_MODE_NORMAL : WINDOW_MODE_MINI;
       const enterMini = mode === WINDOW_MODE_MINI;
       const targetSize = enterMini ? MINI_SIZE : getNormalWindowSize();
@@ -522,7 +536,8 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
       if (autoMiniSwitchPendingRef.current) return;
 
       const width = window.innerWidth;
-      const skipPanelAutoToggle = isMiniMode || miniTransitionTargetRef.current === true;
+      const liveMiniMode = useAppStore.getState().isMiniMode;
+      const skipPanelAutoToggle = liveMiniMode || miniTransitionTargetRef.current === true;
 
       if (!skipPanelAutoToggle && width <= PANEL_CLOSE_THRESHOLD && rightPanelEnabled) {
         setRightPanelBeforeMini(true);
@@ -532,11 +547,11 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
         setRightPanelBeforeMini(null);
       }
 
-      if (width <= MINI_THRESHOLD && !isMiniMode) {
+      if (width <= MINI_THRESHOLD && !liveMiniMode) {
         setMiniMode(true).catch((error) => {
           console.error('[AutoLayout] enter mini mode failed:', error);
         });
-      } else if (width > MINI_THRESHOLD && isMiniMode) {
+      } else if (width > MINI_THRESHOLD && liveMiniMode) {
         setMiniMode(false, { keepCurrentSizeOnExit: true }).catch((error) => {
           console.error('[AutoLayout] exit mini mode failed:', error);
         });

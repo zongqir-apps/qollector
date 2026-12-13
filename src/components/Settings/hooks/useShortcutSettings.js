@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { detectClientPlatform } from '../../../store/modules/platformSupport';
+
+const SHORTCUT_CONFIG_FIELDS = [
+  'toggle_window_shortcut_enabled',
+  'toggle_window_shortcut',
+  'history_tag_shortcut_enabled',
+];
 
 function useShortcutSettings({
   t,
   activeTab,
   generalConfig,
-  setGeneralConfig,
-  reloadConfigs,
+  patchGeneralConfig,
 }) {
   const [shortcutError, setShortcutError] = useState('');
   const [recordingTarget, setRecordingTarget] = useState(null);
@@ -91,29 +95,30 @@ function useShortcutSettings({
       setShortcutError(shortcutValidationError);
       return false;
     }
-    setGeneralConfig(updated);
-    try {
-      await invoke('update_general_config', { config: updated });
-      return true;
-    } catch (error) {
-      const message = typeof error === 'string' ? error : String(error);
-      const enrichedMessage = message.includes('Failed to register shortcut')
-        ? `${message} ${t('settings.shortcuts.occupiedHintOne', {
-          platform: getPlatformLabel(getShortcutPlatform()),
-          shortcut: getDefaultSuggestedShortcut(),
-        })}`
-        : message;
-      setShortcutError(enrichedMessage);
-      console.error('Failed to save shortcut config:', error);
-      if (typeof reloadConfigs === 'function') {
-        try {
-          await reloadConfigs();
-        } catch (reloadError) {
-          console.error('Failed to reload configs after shortcut save failure:', reloadError);
-        }
+    const patch = {};
+    SHORTCUT_CONFIG_FIELDS.forEach((field) => {
+      if (Object.prototype.hasOwnProperty.call(updated, field)) {
+        patch[field] = updated[field];
       }
+    });
+    const result = await patchGeneralConfig(patch);
+    if (result?.ok) {
+      return true;
+    }
+    if (result?.skipped) {
       return false;
     }
+    const error = result?.error;
+    const message = typeof error === 'string' ? error : String(error || 'Save failed');
+    const enrichedMessage = message.includes('Failed to register shortcut')
+      ? `${message} ${t('settings.shortcuts.occupiedHintOne', {
+        platform: getPlatformLabel(getShortcutPlatform()),
+        shortcut: getDefaultSuggestedShortcut(),
+      })}`
+      : message;
+    setShortcutError(enrichedMessage);
+    console.error('Failed to save shortcut config:', error);
+    return false;
   };
 
   const getShortcutPrimaryKey = (event) => {

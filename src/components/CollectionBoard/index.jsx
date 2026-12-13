@@ -2,6 +2,7 @@ import { forwardRef, lazy, memo, Suspense, useCallback, useEffect, useMemo, useR
 import { useTranslation } from 'react-i18next';
 import { Virtuoso } from 'react-virtuoso';
 import useAppStore from '../../store/useAppStore';
+import useEscapeDismiss from '../hooks/useEscapeDismiss';
 import { withCardBackgroundInMetadata } from '../../utils/cardBackgrounds';
 import { getCardTagPreviewLimit } from '../../utils/cardDensity';
 import CollectionCard from './CollectionCard';
@@ -68,6 +69,8 @@ function CollectionBoard({
   const {
     selectedCollectionTags,
     setSelectedCollectionTags,
+    markReorderStart,
+    markReorderEnd,
     collectionTagQuery,
     setCollectionTagQuery,
     normalizedSearchQuery,
@@ -145,7 +148,10 @@ function CollectionBoard({
   } = useCollectionCardInteractions({
     isMiniMode,
     backendItems,
+    collectionItems,
     setBackendItems,
+    onReorderStart: markReorderStart,
+    onReorderEnd: markReorderEnd,
     selectedItemIds,
     selectedItemIdSet,
     collectionGridRef,
@@ -162,6 +168,10 @@ function CollectionBoard({
   });
 
   const shouldUseDndLayout = !isMiniMode && isCollectionSortMode;
+
+  useEscapeDismiss(Boolean(effectiveOpenColorPickerItemId), () => {
+    setOpenColorPickerItemId(null);
+  });
 
   useEffect(() => {
     if (!effectiveOpenColorPickerItemId) return undefined;
@@ -279,7 +289,7 @@ function CollectionBoard({
       closeTagEditor();
     } catch (error) {
       const message = typeof error === 'string' ? error : String(error?.message || error || '');
-      setTagEditorFeedback(t('multiSelect.addTagFailed', { error: message || 'Unknown error' }));
+      setTagEditorFeedback(t('multiSelect.addTagFailed', { error: message || t('item.unknown') }));
       setTagEditorBusy(false);
     }
   }, [activeItem, closeTagEditor, draftTag, onAddTagToItem, setSelectedCollectionTags, t, tagEditorBusy]);
@@ -288,6 +298,7 @@ function CollectionBoard({
     if (event.isComposing || event.nativeEvent?.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       closeTagEditor();
       return;
     }
@@ -330,7 +341,8 @@ function CollectionBoard({
     const metadata = withCardBackgroundInMetadata(item.metadata, backgroundId);
     const updatedAt = Math.floor(Date.now() / 1000);
     try {
-      await onSetCardBackground?.(item, backgroundId);
+      const ok = await onSetCardBackground?.(item, backgroundId);
+      if (ok === false) return;
       patchCollectionItem(item.id, { metadata, updated_at: updatedAt });
     } catch (error) {
       console.error('[CollectionBoard] set card background failed:', error);
@@ -450,12 +462,20 @@ function CollectionBoard({
     <section
       className={`collection-board ${isMiniMode ? 'mini-list-only' : ''}`.trim()}
       onClick={(event) => {
-        event.stopPropagation();
-        if (
-          selectedItemIds.length > 0
-          && !(event.target instanceof Element && event.target.closest('.collection-card, .collection-tag-rail-wrap'))
-        ) {
+        const clickedInteractive = event.target instanceof Element
+          && event.target.closest('.collection-card, .collection-tag-rail-wrap, .collection-retry-btn');
+        if (clickedInteractive) {
+          event.stopPropagation();
+          return;
+        }
+        if (selectedItemIds.length > 0) {
+          event.stopPropagation();
           onClearSelection?.();
+          return;
+        }
+        if (useAppStore.getState().panelMode === 'preview') {
+          event.stopPropagation();
+          useAppStore.getState().backFromPreview();
         }
       }}
     >

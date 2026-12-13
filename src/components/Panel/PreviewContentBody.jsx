@@ -141,7 +141,10 @@ function PreviewContentBody({
   const renderTranslationCard = () => {
     if (!translation?.text) return null;
     return (
-      <div className="preview-translation-card">
+      <div
+        className="preview-translation-card"
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
         <div className="preview-translation-header">
           <div className="preview-translation-title">
             <Languages size={14} />
@@ -151,9 +154,12 @@ function PreviewContentBody({
           <button
             type="button"
             className="preview-trans-copy-btn"
-            onClick={() => {
-              void onCopyPlainText(translation.text, 'preview');
-              showPreviewToast(t('item.translationCopied'), 1500);
+            onClick={async (e) => {
+              e.stopPropagation();
+              const ok = await onCopyPlainText(translation.text, 'preview');
+              if (ok !== false) {
+                showPreviewToast(t('item.translationCopied'), 1500);
+              }
             }}
           >
             <Copy size={11} /> {t('item.copyTranslation')}
@@ -293,7 +299,10 @@ function PreviewContentBody({
             <span className="preview-image-inline-hint">{t('item.imageLightboxHint')}</span>
           </div>
           {item.ocr_text && (
-            <div className="preview-ocr-card">
+            <div
+              className="preview-ocr-card"
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
               <div className="preview-ocr-header">
                 <div className="preview-ocr-title">
                   <ScanText size={14} />
@@ -302,10 +311,12 @@ function PreviewContentBody({
                 <button
                   type="button"
                   className="preview-ocr-copy-btn"
-                  onClick={(e) => {
+                  onClick={async (e) => {
                     e.stopPropagation();
-                    void onCopyPlainText(item.ocr_text, 'preview');
-                    showPreviewToast(t('item.ocrCopied', '识别文本已复制'));
+                    const ok = await onCopyPlainText(item.ocr_text, 'preview');
+                    if (ok !== false) {
+                      showPreviewToast(t('item.ocrCopied', '识别文本已复制'));
+                    }
                   }}
                   title={t('item.copyRecognizedText', '复制识别文本')}
                   aria-label={t('item.copyRecognizedText', '复制识别文本')}

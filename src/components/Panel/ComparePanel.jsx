@@ -16,6 +16,7 @@ import { hydrateItemsIfNeeded } from '../../store/modules/itemHydration';
 import { getFileList, getFileName, getContentPreview, parseUrl } from '../../utils/formatters';
 import { getImageThumbnail } from '../../utils/imageHelpers';
 import { hasActiveModalOverlay } from '../../utils/domHelpers';
+import useEscapeDismiss from '../hooks/useEscapeDismiss';
 
 const EMPTY_COMPARE_ITEMS = [];
 
@@ -155,6 +156,7 @@ function ComparePanel() {
   const [selectorActiveIndex, setSelectorActiveIndex] = useState({ left: 0, right: 0 });
   const [hydratedItemsById, setHydratedItemsById] = useState({});
   const feedbackTimerRef = useRef(null);
+  const mountedRef = useRef(true);
   const focusManagedRef = useRef(false);
   const historyVisibleBeforeFocusRef = useRef(true);
   const selectorAreaRef = useRef(null);
@@ -235,6 +237,9 @@ function ComparePanel() {
     if (!baseItem?.id) return baseItem;
     const hydrated = hydratedItemsById[baseItem.id];
     if (!hydrated) return baseItem;
+    if (Number(hydrated.updated_at || 0) < Number(baseItem.updated_at || 0)) {
+      return baseItem;
+    }
     return {
       ...baseItem,
       content: baseItem.content_truncated && hydrated.content != null ? hydrated.content : baseItem.content,
@@ -250,6 +255,7 @@ function ComparePanel() {
 
   const leftComparableText = useMemo(() => getComparableText(leftItem), [leftItem]);
   const rightComparableText = useMemo(() => getComparableText(rightItem), [rightItem]);
+  const isDiffTruncated = leftComparableText.length > 1600 || rightComparableText.length > 1600;
   const leftPreviewText = useMemo(() => getContentPreview(leftComparableText, 1600), [leftComparableText]);
   const rightPreviewText = useMemo(() => getContentPreview(rightComparableText, 1600), [rightComparableText]);
   const contentDiff = useMemo(() => buildDiffSegments(leftPreviewText, rightPreviewText), [leftPreviewText, rightPreviewText]);
@@ -260,26 +266,35 @@ function ComparePanel() {
   const isFocusCompareMode = !historyStreamEnabled;
 
   const showFeedback = useCallback((type, text) => {
+    if (!mountedRef.current) return;
     setFeedback({ type, text });
     if (feedbackTimerRef.current) {
       clearTimeout(feedbackTimerRef.current);
     }
     feedbackTimerRef.current = setTimeout(() => {
-      setFeedback(null);
+      if (mountedRef.current) {
+        setFeedback(null);
+      }
       feedbackTimerRef.current = null;
     }, 1600);
   }, []);
 
-  useEffect(() => () => {
-    if (feedbackTimerRef.current) {
-      clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = null;
-    }
-    if (focusManagedRef.current) {
-      setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
-      focusManagedRef.current = false;
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+      if (focusManagedRef.current) {
+        setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
+        focusManagedRef.current = false;
+      }
+    };
   }, [setHistoryStreamEnabled]);
+
+  useEscapeDismiss(!openSelectorSide, closeRightPanel);
 
   useEffect(() => {
     if (!openSelectorSide) return undefined;
@@ -530,7 +545,7 @@ function ComparePanel() {
       return;
     }
     const isNowFavorite = await toggleFavorite(item);
-    if (isNowFavorite) {
+    if (mountedRef.current && isNowFavorite) {
       showFeedback('success', `${sideLabel}: ${t('item.favorited')}`);
     }
   }, [toggleFavorite, showFeedback, t]);
@@ -538,6 +553,7 @@ function ComparePanel() {
   const handleCopyItem = useCallback(async (item, sideLabel) => {
     if (!item) return;
     const copied = await handleCopy(item, 'preview');
+    if (!mountedRef.current) return;
     if (copied) {
       showFeedback('success', t('panel.compareCopiedFeedback', { side: sideLabel }));
     } else {
@@ -547,9 +563,11 @@ function ComparePanel() {
 
   const handleCopyBoth = useCallback(async () => {
     const hydrated = await hydrateItemsIfNeeded([leftItem, rightItem].filter(Boolean));
+    if (!mountedRef.current) return;
     const merged = hydrated.map((item) => getComparableText(item)).filter(Boolean).join('\n\n');
     if (!merged) return;
-    await handleCopyPlainText(merged, 'preview');
+    const ok = await handleCopyPlainText(merged, 'preview');
+    if (!mountedRef.current || ok === false) return;
     showFeedback('success', t('panel.compareMergedCopiedFeedback'));
   }, [leftItem, rightItem, handleCopyPlainText, showFeedback, t]);
 
@@ -560,8 +578,8 @@ function ComparePanel() {
           <button
             className="compare-back-btn"
             onClick={closeRightPanel}
-            title={t('workbench.backToWorkbench')}
-            aria-label={t('workbench.backToWorkbench')}
+            title={t('preview.backToList')}
+            aria-label={t('preview.backToList')}
           >
             <span className="compare-back-icon" aria-hidden="true">
               <ArrowLeft size={13} />
@@ -581,8 +599,8 @@ function ComparePanel() {
         <button
           className="compare-back-btn"
           onClick={closeRightPanel}
-          title={t('workbench.backToWorkbench')}
-          aria-label={t('workbench.backToWorkbench')}
+          title={t('preview.backToList')}
+          aria-label={t('preview.backToList')}
         >
           <span className="compare-back-icon" aria-hidden="true">
             <ArrowLeft size={13} />
@@ -712,6 +730,12 @@ function ComparePanel() {
               </div>
             </section>
           </div>
+        </div>
+      )}
+
+      {isDiffTruncated && (
+        <div className="compare-truncation-notice" role="note">
+          {t('panel.compareTruncatedHint')}
         </div>
       )}
 

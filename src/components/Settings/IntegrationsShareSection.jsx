@@ -1,6 +1,9 @@
+import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, ChevronRight, ShieldCheck, ExternalLink } from 'lucide-react';
 import { DEFAULT_RELAY_URL } from '../../share/providers';
+
+const RELAY_TEST_TIMEOUT_MS = 10_000;
 
 function IntegrationsShareSection({
   t,
@@ -13,6 +16,19 @@ function IntegrationsShareSection({
   collapsed,
   onToggle,
 }) {
+  const mountedRef = useRef(true);
+  const testControllerRef = useRef(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (testControllerRef.current) {
+        testControllerRef.current.abort();
+        testControllerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleRelayUrlChange = (value) => {
     setShareConfig({
@@ -23,31 +39,42 @@ function IntegrationsShareSection({
 
   const handleRelayUrlBlur = () => {
     const trimmed = String(shareConfig.relay_url || '').trim();
-    const updated = {
-      ...shareConfig,
-      relay_url: trimmed,
-    };
-    setShareConfig(updated);
-    invoke('update_share_config', { config: updated })
-      .then(() => {
-        setShareTestResult((prev) => (prev?.isValidationError ? null : prev));
-      })
-      .catch((error) => {
-        console.error('Failed to update share config:', error);
-        setShareTestResult({
-          success: false,
-          isValidationError: true,
-          message: `${t('settings.share.testFailed')}: ${String(error)}`,
-        });
+    if (trimmed !== shareConfig.relay_url) {
+      setShareConfig({
+        ...shareConfig,
+        relay_url: trimmed,
       });
+    }
   };
 
   const handleTestRelay = async () => {
+    if (testControllerRef.current) {
+      testControllerRef.current.abort();
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    testControllerRef.current = controller;
     setShareTesting(true);
     setShareTestResult(null);
-    const targetUrl = (shareConfig.relay_url || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+    const trimmedCustom = String(shareConfig.relay_url || '').trim();
+    const targetUrl = (trimmedCustom || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+    let timedOut = false;
+    const timeoutId = controller
+      ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, RELAY_TEST_TIMEOUT_MS)
+      : null;
     try {
-      const resp = await fetch(`${targetUrl}/healthz`, { method: 'GET', mode: 'cors' });
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol !== 'https:') {
+        throw new Error('Relay URL must use https://');
+      }
+      const resp = await fetch(`${targetUrl}/healthz`, {
+        method: 'GET',
+        mode: 'cors',
+        signal: controller?.signal,
+      });
+      if (!mountedRef.current || testControllerRef.current !== controller) return;
       if (resp.ok) {
         setShareTestResult({
           success: true,
@@ -60,12 +87,22 @@ function IntegrationsShareSection({
         });
       }
     } catch (err) {
+      if (!mountedRef.current || testControllerRef.current !== controller) return;
+      const reason = timedOut
+        ? `Timeout (${Math.round(RELAY_TEST_TIMEOUT_MS / 1000)}s)`
+        : (err?.message || 'Network error');
       setShareTestResult({
         success: false,
-        message: `${t('settings.share.testFailed')}: ${err.message || 'Network error'}`,
+        message: `${t('settings.share.testFailed')}: ${reason}`,
       });
     } finally {
-      setShareTesting(false);
+      if (timeoutId != null) clearTimeout(timeoutId);
+      if (testControllerRef.current === controller) {
+        testControllerRef.current = null;
+      }
+      if (mountedRef.current) {
+        setShareTesting(false);
+      }
     }
   };
 

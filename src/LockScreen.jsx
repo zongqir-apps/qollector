@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Minus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import useAppStore from './store/useAppStore';
+import useEscapeDismiss from './components/hooks/useEscapeDismiss';
 import './LockScreen.css';
 
 function LockScreen({ onUnlock }) {
@@ -13,16 +14,21 @@ function LockScreen({ onUnlock }) {
   const [verifying, setVerifying] = useState(false);
   const [showReset, setShowReset] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const passwordInputRef = useRef(null);
   const loadItems = useAppStore(s => s.loadItems);
   const resetRuntimeStateAfterDataReset = useAppStore(s => s.resetRuntimeStateAfterDataReset);
+
+  useEscapeDismiss(showReset && !resetting, () => setShowReset(false), { allowInModal: true });
 
   const handleUnlock = async (e) => {
     e.preventDefault();
     if (!password || verifying) return;
     setVerifying(true);
+    let unlocked = false;
     try {
       const ok = await invoke('verify_lock_password', { password });
       if (ok) {
+        unlocked = true;
         onUnlock();
       } else {
         setError(t('lock.wrongPassword'));
@@ -32,6 +38,11 @@ function LockScreen({ onUnlock }) {
       setError(String(err));
     } finally {
       setVerifying(false);
+      if (!unlocked) {
+        requestAnimationFrame(() => {
+          passwordInputRef.current?.focus();
+        });
+      }
     }
   };
 
@@ -88,6 +99,7 @@ function LockScreen({ onUnlock }) {
         <h2 className="lock-screen-title">{t('lock.title')}</h2>
         <form className="lock-screen-form" onSubmit={handleUnlock}>
           <input
+            ref={passwordInputRef}
             type="password"
             className={`lock-screen-input ${error ? 'error' : ''}`}
             placeholder={t('lock.placeholder')}

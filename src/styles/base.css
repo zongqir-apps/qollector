@@ -148,7 +148,7 @@ body {
   position: fixed;
   right: 14px;
   bottom: 12px;
-  z-index: 9100;
+  z-index: var(--z-toast);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -176,6 +176,12 @@ body {
   border-color: var(--state-success-border);
   background: color-mix(in srgb, var(--state-success-bg) 90%, var(--surface-strong) 10%);
   color: var(--state-success-fg);
+}
+
+.app-feedback-toast.error {
+  border-color: var(--state-error-border);
+  background: color-mix(in srgb, var(--state-error-bg) 92%, var(--surface-strong) 8%);
+  color: var(--state-error-fg);
 }
 
 .app.mini-mode .app-feedback-toast {
@@ -274,15 +280,16 @@ body {
   bottom: 0;
   left: 0;
   right: 0;
-  z-index: 9999;
+  z-index: var(--z-banner);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 8px 16px;
+  gap: 8px 12px;
+  padding: 8px 14px;
   font-size: 13px;
   background: color-mix(in srgb, var(--accent-color) 95%, transparent);
-  color: var(--btn-primary-text, var(--text-inverse));
+  color: var(--text-on-accent);
   backdrop-filter: blur(8px);
 }
 
@@ -297,7 +304,25 @@ body {
   font-size: 13px;
 }
 
+.app-update-bar-dismiss {
+  background: transparent;
+  color: var(--text-on-accent);
+  border: 1px solid color-mix(in srgb, var(--text-on-accent) 35%, transparent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.app-update-bar-dismiss:hover {
+  background: color-mix(in srgb, var(--text-on-accent) 16%, transparent);
+}
+
 .app-update-bar-error {
-  color: var(--state-danger-fg);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--surface-strong);
+  color: var(--state-error-fg);
   font-size: 12px;
 }

@@ -11,21 +11,30 @@ function AboutSection({
   aboutUpdateError,
   onCheckUpdate,
   onDownloadAndRestart,
+  onRelaunchAfterUpdate,
 }) {
   const [contactCopied, setContactCopied] = useState(false);
   const copyTimerRef = useRef(null);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    clearTimeout(copyTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   const handleCopyContactEmail = async (e) => {
     e.preventDefault();
     try {
       await invoke('copy_plain_text', { text: 'hi@zongqir.com' });
+      if (!mountedRef.current) return;
       setContactCopied(true);
       clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setContactCopied(false), 1600);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setContactCopied(false);
+      }, 1600);
     } catch (err) {
       console.warn('[About] Failed to copy contact email:', err);
     }
@@ -117,7 +126,14 @@ function AboutSection({
           <span style={{ fontSize: 13, opacity: 0.6 }}>{t('update.installing')}</span>
         )}
         {aboutUpdateStatus === 'ready' && (
-          <span style={{ fontSize: 13, color: '#22c55e' }}>{t('update.ready')}</span>
+          <button
+            type="button"
+            onClick={onRelaunchAfterUpdate}
+            className="save-btn"
+            style={{ fontSize: 13 }}
+          >
+            {t('update.ready')}
+          </button>
         )}
         {aboutUpdateStatus === 'upToDate' && (
           <span style={{ fontSize: 13, color: '#22c55e' }}>{t('update.upToDate')}</span>

@@ -46,8 +46,11 @@ export const createPanelActions = (set, get) => ({
       const explicitReturnViewMode = typeof options.returnViewMode === 'string'
         ? options.returnViewMode
         : null;
+      const allowToggle = options.allowToggle !== false;
       if (currentState.panelMode === 'preview' && currentState.previewItem?.id === item.id) {
-        get().backFromPreview();
+        if (allowToggle) {
+          get().backFromPreview();
+        }
         return;
       }
       set((state) => {
@@ -123,7 +126,10 @@ export const createPanelActions = (set, get) => ({
           panelMode: 'compare',
           previewItem: null,
           previewReturnMode: 'preview',
-          previewReturnViewMode: inferPreviewReturnViewMode(state),
+          previewReturnViewMode: state.panelMode === 'compare'
+            ? state.previewReturnViewMode
+            : inferPreviewReturnViewMode(state),
+          rightPanelEnabled: state.isMiniMode ? state.rightPanelEnabled : true,
           compareCandidateIds,
           compareItemIds: canKeepCurrentPair ? state.compareItemIds : fallbackCompareItemIds,
           compareSourceItems: nextSourceItems,

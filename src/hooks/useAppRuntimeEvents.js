@@ -11,6 +11,7 @@ export default function useAppRuntimeEvents({
   t,
   i18n,
   showAppFeedback,
+  showShortcutHelp = false,
   setShowShortcutHelp,
 }) {
   const loadItems = useAppStore((s) => s.loadItems);
@@ -23,22 +24,23 @@ export default function useAppRuntimeEvents({
   const isOrderLocked = useAppStore((s) => s.isOrderLocked);
 
   useEffect(() => {
+    let disposed = false;
     if (import.meta.env.DEV) {
       console.log('[Perf:App] Init useEffect START at', performance.now().toFixed(1), 'ms');
       console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
     }
     loadConfigs({ applyStartupView: true }).then((result) => {
-      if (!result?.locked) {
-        if (import.meta.env.DEV) {
-          console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
-        }
-        loadItems();
+      if (disposed || result?.stale || result?.locked) return;
+      if (import.meta.env.DEV) {
+        console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
       }
+      loadItems();
     });
 
     let prewarmTimer = null;
     let idleHandle = null;
     const warmup = () => {
+      if (disposed) return;
       prewarmCodeLanguageDetection();
     };
     if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
@@ -52,41 +54,57 @@ export default function useAppRuntimeEvents({
       return !state.lockStatusLoaded || (state.isLocked && state.hasPassword);
     };
 
-    const unlistenClipboardPromise = listen('clipboard-changed', async () => {
+    const activeUnlisteners = [];
+    const registerTauriListener = (eventName, handler) => {
+      listen(eventName, (event) => {
+        if (disposed) return;
+        handler(event);
+      })
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+            return;
+          }
+          activeUnlisteners.push(unlisten);
+        })
+        .catch(() => {});
+    };
+
+    registerTauriListener('clipboard-changed', () => {
       if (isAppLocked()) return;
       loadItems();
     });
-    const unlistenChunkProgressPromise = listen('clipboard-chunk-progress', (event) => {
+    registerTauriListener('clipboard-chunk-progress', (event) => {
       if (isAppLocked()) return;
       const { index, total } = event.payload || {};
       showAppFeedback(i18n.t('item.chunkReceivedProgress', { index, total }), 'info', 1600);
     });
-    const unlistenChunkCompletePromise = listen('clipboard-chunk-complete', (event) => {
+    registerTauriListener('clipboard-chunk-complete', (event) => {
       if (isAppLocked()) return;
       const { total, char_count } = event.payload || {};
       showAppFeedback(i18n.t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
       loadItems();
     });
-    const unlistenChunkTimeoutPromise = listen('clipboard-chunk-timeout', (event) => {
+    registerTauriListener('clipboard-chunk-timeout', (event) => {
       if (isAppLocked()) return;
       const { received, total } = event.payload || {};
       showAppFeedback(i18n.t('item.chunkTimeoutWarning', { received, total }), 'error', 3600);
     });
-    const unlistenQuickInputPromise = listen(QUICK_NOTE_SAVED_EVENT, () => {
+    registerTauriListener(QUICK_NOTE_SAVED_EVENT, () => {
       if (isAppLocked()) return;
       loadItems();
     });
-    const unlistenOpenSettingsPromise = listen('open-settings', () => {
+    registerTauriListener('open-settings', () => {
       if (isAppLocked()) return;
       setShowSettings(true);
     });
-    const unlistenAppLockedPromise = listen('app-locked', () => {
+    registerTauriListener('app-locked', () => {
       lockAppState();
     });
 
     let lastWindowRefreshAt = 0;
     const refreshOnWindowActivate = () => {
-      if (isAppLocked()) return;
+      if (disposed || isAppLocked()) return;
       const now = Date.now();
       if (now - lastWindowRefreshAt < 1500) return;
       lastWindowRefreshAt = now;
@@ -120,13 +138,14 @@ export default function useAppRuntimeEvents({
     let tourTimer = null;
     if (!localStorage.getItem(TOUR_COMPLETED_STORAGE_KEY)) {
       tourTimer = setTimeout(() => {
-        if (!isAppLocked()) {
+        if (!disposed && !isAppLocked()) {
           startTour();
         }
       }, 1500);
     }
 
     return () => {
+      disposed = true;
       if (idleHandle != null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
         window.cancelIdleCallback(idleHandle);
       }
@@ -135,13 +154,14 @@ export default function useAppRuntimeEvents({
       window.removeEventListener('focus', refreshOnWindowActivate);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('keydown', handleDevToolsShortcut);
-      unlistenClipboardPromise.then((unlisten) => unlisten()).catch(() => {});
-      unlistenChunkProgressPromise.then((unlisten) => unlisten()).catch(() => {});
-      unlistenChunkCompletePromise.then((unlisten) => unlisten()).catch(() => {});
-      unlistenChunkTimeoutPromise.then((unlisten) => unlisten()).catch(() => {});
-      unlistenQuickInputPromise.then((unlisten) => unlisten()).catch(() => {});
-      unlistenOpenSettingsPromise.then((unlisten) => unlisten()).catch(() => {});
-      unlistenAppLockedPromise.then((unlisten) => unlisten()).catch(() => {});
+      activeUnlisteners.forEach((unlisten) => {
+        try {
+          unlisten();
+        } catch {
+          // Ignore unlisten errors on teardown.
+        }
+      });
+      activeUnlisteners.length = 0;
     };
   }, [i18n, loadConfigs, loadItems, lockAppState, setShowSettings, showAppFeedback, startTour, syncItemsIfStale]);
 
@@ -183,6 +203,11 @@ export default function useAppRuntimeEvents({
     };
   }, []);
 
+  const showShortcutHelpRef = useRef(showShortcutHelp);
+  useEffect(() => {
+    showShortcutHelpRef.current = showShortcutHelp;
+  }, [showShortcutHelp]);
+
   useEffect(() => {
     const handleShortcutHelpHotkey = (event) => {
       if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
@@ -192,13 +217,10 @@ export default function useAppRuntimeEvents({
       if (isEditableElement(event.target)) return;
       const isQuestionMark = event.key === '?' || (event.key === '/' && event.shiftKey);
       if (!isQuestionMark) return;
-      setShowShortcutHelp((current) => {
-        if (!current && hasActiveModalOverlay()) {
-          return current;
-        }
-        event.preventDefault();
-        return !current;
-      });
+      const isCurrentlyOpen = Boolean(showShortcutHelpRef.current);
+      if (!isCurrentlyOpen && hasActiveModalOverlay()) return;
+      event.preventDefault();
+      setShowShortcutHelp(!isCurrentlyOpen);
     };
 
     window.addEventListener('keydown', handleShortcutHelpHotkey);

@@ -1,5 +1,12 @@
+import {
+  COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
+  HISTORY_RECENT_SEARCHES_STORAGE_KEY,
+  QUICK_NOTE_DRAFT_STORAGE_KEY,
+} from '../../constants/storageKeys.js';
+
 export const createLoadConfigsAction = ({
   set,
+  get = null,
   invoke,
   applyAccentColor,
   onLanguageSync,
@@ -11,7 +18,12 @@ export const createLoadConfigsAction = ({
 
   return async (options = {}) => {
     const requestSeq = ++loadConfigsSeq;
+    const startLockEpoch = typeof get === 'function' ? get()?.lockEpoch : undefined;
     const applyStartupView = options?.applyStartupView === true;
+    const isStaleRequest = () => (
+      requestSeq !== loadConfigsSeq
+      || (startLockEpoch !== undefined && typeof get === 'function' && get()?.lockEpoch !== startLockEpoch)
+    );
     const safeInvoke = (cmd, fallback = null) => (
       Promise.resolve()
         .then(() => invoke(cmd))
@@ -37,9 +49,9 @@ export const createLoadConfigsAction = ({
         ? lockStatusRaw.has_password
         : await safeInvoke('has_lock_password', null);
 
-      // Drop stale responses so a slow startup hydration cannot re-lock an already-unlocked session.
-      if (requestSeq !== loadConfigsSeq) {
-        return { locked: false, stale: true };
+      // Drop stale responses so a slow startup hydration or pre-lock fetch cannot bypass LockScreen.
+      if (isStaleRequest()) {
+        return { locked: true, stale: true };
       }
 
       const hasPasswordResolved = hasLockRaw === null ? null : Boolean(hasLockRaw);
@@ -49,7 +61,9 @@ export const createLoadConfigsAction = ({
         }
         if (typeof localStorage !== 'undefined') {
           try {
-            localStorage.removeItem('qollect-quick-input-draft-v1');
+            localStorage.removeItem(QUICK_NOTE_DRAFT_STORAGE_KEY);
+            localStorage.removeItem(HISTORY_RECENT_SEARCHES_STORAGE_KEY);
+            localStorage.removeItem(COLLECTION_RECENT_SEARCHES_STORAGE_KEY);
           } catch {
             // Ignore storage failures.
           }
@@ -57,23 +71,35 @@ export const createLoadConfigsAction = ({
       }
 
       let nextLocked = false;
+      let droppedByLockEpoch = false;
       set((state) => {
+        if (startLockEpoch !== undefined && state.lockEpoch !== startLockEpoch) {
+          droppedByLockEpoch = true;
+          nextLocked = true;
+          return {};
+        }
         const isInitialHydration = !state.lockStatusLoaded;
         // Fail closed if initial lock probe completely failed so a transient IPC error
         // cannot bypass LockScreen (`isLocked && hasPassword` must evaluate true).
         const effectiveHasPassword = hasPasswordResolved === null
           ? (isInitialHydration ? true : state.hasPassword)
           : hasPasswordResolved;
-        const effectiveIsLocked = hasLockStatusObj
+        let effectiveIsLocked = hasLockStatusObj
           ? Boolean(lockStatusRaw.is_locked)
           : hasPasswordResolved === null
             ? (isInitialHydration ? true : state.isLocked)
             : effectiveHasPassword
               ? (isInitialHydration ? true : state.isLocked)
               : false;
+        // Never allow a background config refresh to silently unlock an already-locked session.
+        if (!isInitialHydration && state.isLocked && state.hasPassword && !options?.allowUnlock) {
+          effectiveIsLocked = true;
+        }
         nextLocked = effectiveIsLocked;
 
-        const effectiveEmailConfig = emailRelayConfig || state.emailRelayConfig || null;
+        const effectiveEmailConfig = effectiveIsLocked
+          ? null
+          : (emailRelayConfig || state.emailRelayConfig || null);
         return {
           aiEnabled: aiConfig ? Boolean(aiConfig.enabled) : state.aiEnabled,
           ocrEnabled: ocrConfig ? ocrConfig.enabled !== false : state.ocrEnabled,
@@ -82,6 +108,10 @@ export const createLoadConfigsAction = ({
           lockStatusLoaded: true,
           hasPassword: effectiveHasPassword,
           isLocked: effectiveIsLocked,
+          ...(effectiveHasPassword ? {
+            historyRecentSearches: [],
+            collectionRecentSearches: [],
+          } : {}),
           ...(generalConfig ? {
             // Legacy compatibility: Rust GeneralConfig stores right-panel state as `workbench_panel_enabled`.
             rightPanelEnabled: generalConfig.workbench_panel_enabled !== false,
@@ -111,6 +141,10 @@ export const createLoadConfigsAction = ({
         };
       });
 
+      if (droppedByLockEpoch) {
+        return { locked: true, stale: true };
+      }
+
       if (generalConfig?.theme_mode) {
         set({ themeMode: generalConfig.theme_mode });
       }
@@ -129,8 +163,8 @@ export const createLoadConfigsAction = ({
       return { locked: nextLocked };
     } catch (error) {
       console.error('加载配置失败:', error);
-      if (requestSeq !== loadConfigsSeq) {
-        return { locked: false, stale: true };
+      if (isStaleRequest()) {
+        return { locked: true, stale: true };
       }
       let nextLocked = true;
       set((state) => {

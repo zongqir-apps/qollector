@@ -386,3 +386,149 @@ test('monolith decomposition guard: no frontend JS/JSX module exceeds 1020 lines
   walk(path.join(root, 'src'));
   assert.deepEqual(offenders, [], `oversized modules found: ${offenders.join(', ')}`);
 });
+
+test('applyItemPatchToState atomically updates all views without redundant loadItems reload', async () => {
+  const { applyItemPatchToState } = await import('../src/store/modules/itemPatchHelper.js');
+  const itemA = { id: 'a', content: 'older', user_note: '', tags: '[]', updated_at: 100 };
+  const itemB = { id: 'b', content: 'newer', user_note: '', tags: '[]', updated_at: 200 };
+  const baseState = {
+    items: [itemB, itemA],
+    ...buildItemDerivations([itemB, itemA]),
+    previewItem: itemA,
+    editingItem: itemA,
+    compareSourceItems: [itemB, itemA],
+    isOrderLocked: false,
+    itemsRevision: 5,
+  };
+
+  // Unlocked: patching itemA with newer updated_at reorders it to top and syncs all projections
+  const nextUnlocked = applyItemPatchToState(baseState, 'a', { user_note: 'pinned note', updated_at: 300 }, { reorder: true });
+  assert.equal(nextUnlocked.items[0].id, 'a');
+  assert.equal(nextUnlocked.items[0].user_note, 'pinned note');
+  assert.equal(nextUnlocked.previewItem.user_note, 'pinned note');
+  assert.equal(nextUnlocked.editingItem.user_note, 'pinned note');
+  assert.equal(nextUnlocked.compareSourceItems[1].user_note, 'pinned note');
+  assert.equal(nextUnlocked.itemsRevision, 6);
+
+  // Order locked: keeps original order while still syncing all projections
+  const nextLocked = applyItemPatchToState(
+    { ...baseState, isOrderLocked: true },
+    'a',
+    { user_note: 'locked note', updated_at: 300 },
+    { reorder: true },
+  );
+  assert.equal(nextLocked.items[0].id, 'b');
+  assert.equal(nextLocked.items[1].user_note, 'locked note');
+
+  // Verify saveNote & addTagToItem do NOT invoke redundant full-table loadItems
+  let loadItemsCalls = 0;
+  const store = createStoreHarness({
+    items: [itemA],
+    ...buildItemDerivations([itemA]),
+    previewItem: itemA,
+    editingItem: itemA,
+    editNote: 'single-pass note',
+    itemsRevision: 1,
+    loadItems: async () => { loadItemsCalls += 1; },
+  });
+
+  await withMockTauriInvoke(async (cmd) => {
+    if (cmd === 'get_item_by_id') return itemA;
+    return null;
+  }, async () => {
+    const noteActions = createNoteActions(store.set, store.get);
+    await noteActions.saveNote(itemA);
+    const tagActions = createTagActions(store.set, store.get);
+    store.set({ ...tagActions });
+    await tagActions.addTagToItem(itemA, 'fresh-tag');
+  });
+
+  assert.equal(loadItemsCalls, 0, 'in-place edits should not trigger redundant loadItems reload');
+  assert.equal(store.get().itemsRevision, 3);
+  assert.equal(store.get().editingItem.user_note, 'single-pass note');
+  assert.deepEqual(JSON.parse(store.get().editingItem.tags), ['fresh-tag']);
+});
+
+test('createSerializedGeneralConfigPatcher serializes rapid toggles and rolls back only failed fields', async () => {
+  const { createSerializedGeneralConfigPatcher, mapGeneralConfigToStorePatch } = await import(
+    '../src/components/Settings/hooks/generalConfigPatcherCore.js'
+  );
+
+  let config = {
+    auto_cleanup_enabled: true,
+    cleanup_max_items: 50000,
+    copy_on_select_enabled: false,
+    text_chunk_splitter_enabled: false,
+  };
+  const savedPayloads = [];
+  const storePatches = [];
+
+  const patch = createSerializedGeneralConfigPatcher({
+    getCurrentConfig: () => config,
+    setConfigState: (next) => { config = next; },
+    syncToStore: (p) => storePatches.push(mapGeneralConfigToStorePatch(p)),
+    invokeSave: async (payload) => {
+      savedPayloads.push({ ...payload });
+      if (payload.text_chunk_splitter_enabled === true && savedPayloads.length === 2) {
+        throw new Error('IPC disk error');
+      }
+    },
+  });
+
+  // Fire 3 rapid updates concurrently: 1 succeeds, 2 fails, 3 succeeds
+  const [r1, r2, r3] = await Promise.all([
+    patch({ copy_on_select_enabled: true }),
+    patch({ text_chunk_splitter_enabled: true }),
+    patch({ cleanup_max_items: 1000 }),
+  ]);
+
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, false);
+  assert.equal(r3.ok, true);
+
+  // Patch 1 and Patch 3 must BOTH be preserved; ONLY failed Patch 2 rolled back!
+  assert.equal(config.copy_on_select_enabled, true);
+  assert.equal(config.text_chunk_splitter_enabled, false);
+  assert.equal(config.cleanup_max_items, 1000);
+  // Third save payload must already include Patch 1 and have rolled-back Patch 2
+  assert.equal(savedPayloads[2].copy_on_select_enabled, true);
+  assert.equal(savedPayloads[2].text_chunk_splitter_enabled, false);
+  assert.equal(savedPayloads[2].cleanup_max_items, 1000);
+  assert.equal(storePatches.some((p) => p.cleanupMaxItems === 1000), true);
+});
+
+test('Escape hierarchy, unified QuickNote entry, and card single-click child guard invariants', async () => {
+  const root = process.cwd();
+
+  // 1. Escape capture + preventDefault guards
+  const ctxMenuSrc = fs.readFileSync(path.join(root, 'src/components/HistoryStream/hooks/useHistoryContextMenu.js'), 'utf8');
+  assert.equal(ctxMenuSrc.includes('event.preventDefault()') && ctxMenuSrc.includes('event.stopPropagation()'), true);
+  const escDismissSrc = fs.readFileSync(path.join(root, 'src/components/hooks/useEscapeDismiss.js'), 'utf8');
+  assert.equal(escDismissSrc.includes("addEventListener('keydown', handleKeyDown, true)"), true);
+  assert.equal(escDismissSrc.includes('hasActiveModalOverlay()'), true);
+  const compareActSrc = fs.readFileSync(path.join(root, 'src/components/HistoryStream/hooks/useHistoryCompareActions.js'), 'utf8');
+  assert.equal(compareActSrc.includes('hasActiveModalOverlay()'), true);
+
+  // 2. Shared card click/double-click state machine guards single-click preview against interactive sub-elements
+  const cardClickSrc = fs.readFileSync(path.join(root, 'src/hooks/useCardClickDoubleClick.js'), 'utf8');
+  const ignoreIdx = cardClickSrc.indexOf('shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)');
+  const timerIdx = cardClickSrc.indexOf('setTimeout(');
+  assert.ok(ignoreIdx > 0 && timerIdx > 0 && ignoreIdx < timerIdx);
+
+  // 3. CollectionBoard filter effect no longer depends on backendItems.length (prevents double searchItemIds)
+  const collDataSrc = fs.readFileSync(path.join(root, 'src/components/CollectionBoard/hooks/useCollectionBackendData.js'), 'utf8');
+  assert.equal(collDataSrc.includes('backendItems.length'), false);
+
+  // 4. Unified QuickNote entry: openEditModal() routes to isQuickInputOpen and EditModal has no legacy floating mode
+  const { createEditModalActions } = await import('../src/store/modules/editModalActions.js');
+  let modalState = { isQuickInputOpen: false, showEditModal: false, editingItem: null };
+  const modalActions = createEditModalActions(
+    (u) => { modalState = { ...modalState, ...(typeof u === 'function' ? u(modalState) : u) }; },
+    () => modalState,
+  );
+  modalActions.openEditModal();
+  assert.equal(modalState.isQuickInputOpen, true);
+  assert.equal(modalState.showEditModal, false);
+  const editModalSrc = fs.readFileSync(path.join(root, 'src/EditModal.jsx'), 'utf8');
+  assert.equal(editModalSrc.includes('quick-add-floating'), false);
+});

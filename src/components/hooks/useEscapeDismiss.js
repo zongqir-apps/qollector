@@ -1,22 +1,30 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { hasActiveModalOverlay } from '../../utils/domHelpers';
 
-function useEscapeDismiss(enabled, onDismiss) {
+function useEscapeDismiss(enabled, onDismiss, options = {}) {
+  const allowInModal = Boolean(options?.allowInModal);
+  const onDismissRef = useRef(onDismiss);
+
   useEffect(() => {
-    if (!enabled || typeof onDismiss !== 'function') return undefined;
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    if (!enabled) return undefined;
 
     const handleKeyDown = (event) => {
       if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
       if (event.key !== 'Escape') return;
-      if (hasActiveModalOverlay()) return;
+      if (!allowInModal && hasActiveModalOverlay()) return;
+      if (typeof onDismissRef.current !== 'function') return;
       event.preventDefault();
       event.stopPropagation();
-      onDismiss(event);
+      onDismissRef.current(event);
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [enabled, onDismiss]);
+  }, [enabled, allowInModal]);
 }
 
 export default useEscapeDismiss;

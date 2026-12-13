@@ -291,7 +291,7 @@ function FeatureModulesSection({
                           </div>
                           <img
                             src={`data:image/jpeg;base64,${chatProbeResult.result.image_preview_base64}`}
-                            alt="Captured Preview"
+                            alt={t('settings.general.chatContextProbePreviewAlt', { defaultValue: 'Captured Preview' })}
                             style={{
                               maxWidth: '100%',
                               maxHeight: '180px',

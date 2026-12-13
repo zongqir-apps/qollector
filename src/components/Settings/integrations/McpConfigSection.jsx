@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 
@@ -15,6 +15,29 @@ function McpConfigSection({
 }) {
   const [portDraftOverride, setPortDraftOverride] = useState(null);
   const mcpPortDraft = portDraftOverride ?? String(mcpConfig.port || 38470);
+  const copyTimerRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const triggerCopyFeedback = () => {
+    if (!mountedRef.current) return;
+    setCopySuccess(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setCopySuccess(false);
+      copyTimerRef.current = null;
+    }, 2000);
+  };
 
   if (!mcpConfig.enabled) return null;
 
@@ -97,7 +120,7 @@ function McpConfigSection({
             <div className="info-box">
               <strong>{t('settings.mcp.usage.title')}</strong>
               <p>{t('settings.mcp.usage.description')}</p>
-              <pre className="code-block">
+              <pre className="settings-code-block">
 {`{
   "mcpServers": {
     "qollect": {
@@ -124,14 +147,12 @@ function McpConfigSection({
                   }, null, 2);
                   try {
                     await invoke('copy_plain_text', { text: config });
-                    setCopySuccess(true);
-                    setTimeout(() => setCopySuccess(false), 2000);
+                    triggerCopyFeedback();
                   } catch (err) {
                     console.error('Failed to copy MCP config:', err);
                     try {
                       await navigator.clipboard?.writeText(config);
-                      setCopySuccess(true);
-                      setTimeout(() => setCopySuccess(false), 2000);
+                      triggerCopyFeedback();
                     } catch {
                       // ignore fallback failure
                     }

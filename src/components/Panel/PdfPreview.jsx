@@ -26,28 +26,16 @@ function PdfPreview({ src }) {
 
         loadingTask = pdfjsLib.getDocument(src);
         pdfDoc = await loadingTask.promise;
-        if (cancelled) {
-          void pdfDoc.destroy();
-          return;
-        }
+        if (cancelled) return;
 
         const page = await pdfDoc.getPage(1);
-        if (cancelled) {
-          void pdfDoc.destroy();
-          return;
-        }
+        if (cancelled) return;
 
         const canvas = canvasRef.current;
-        if (!canvas) {
-          void pdfDoc.destroy();
-          return;
-        }
+        if (!canvas) return;
 
         const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          void pdfDoc.destroy();
-          return;
-        }
+        if (!ctx) return;
 
         const containerWidth = containerRef.current?.clientWidth || 0;
         const desiredCssWidth = containerWidth > 0 ? Math.min(480, Math.max(220, containerWidth - 16)) : 400;
@@ -70,19 +58,21 @@ function PdfPreview({ src }) {
         });
         await renderTask.promise;
 
-        // Release PDF document & worker memory immediately after first-page rasterization.
-        const docToDestroy = pdfDoc;
-        pdfDoc = null;
-        if (docToDestroy) {
-          void docToDestroy.destroy().catch(() => {});
-        }
-
         if (!cancelled) {
           setRenderStatus({ src, error: false });
         }
       } catch {
         if (!cancelled) {
           setRenderStatus({ src, error: true });
+        }
+      } finally {
+        // Always release PDF document & worker memory after first-page rasterization or error.
+        const docToDestroy = pdfDoc;
+        pdfDoc = null;
+        if (docToDestroy) {
+          try {
+            void docToDestroy.destroy()?.catch?.(() => {});
+          } catch {}
         }
       }
     })();

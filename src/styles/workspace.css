@@ -683,6 +683,16 @@
   color: var(--text-primary);
 }
 
+.compare-truncation-notice {
+  border: 1px solid var(--surface-border-soft);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--surface-muted) 80%, transparent);
+}
+
 .compare-feedback {
   border: 1px solid var(--surface-border-soft);
   border-radius: 8px;

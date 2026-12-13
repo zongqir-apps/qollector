@@ -8,7 +8,10 @@ registerCustomProtocol('ws');
 registerCustomProtocol('wss');
 
 export const formatDate = (timestamp, language) => {
-  const date = new Date(timestamp * 1000);
+  const numericTs = Number(timestamp);
+  if (!Number.isFinite(numericTs)) return '';
+  const date = new Date(numericTs * 1000);
+  if (Number.isNaN(date.getTime())) return '';
   const now = new Date();
   const isCurrentYear = date.getFullYear() === now.getFullYear();
 
@@ -111,6 +114,7 @@ export const getFileList = (content) => {
 };
 
 export const getFileName = (path) => {
+  if (typeof path !== 'string') return '';
   return path.split(/[/\\]/).pop() || path;
 };
 
@@ -148,12 +152,17 @@ const isLikelyAbsolutePath = (candidate) => (
   POSIX_ABSOLUTE_PATH_RE.test(candidate)
 );
 
+const MAX_EXTRACTION_SCAN_LENGTH = 64 * 1024;
+
 export const extractOpenableUrls = (content, maxUrls = 5) => {
   if (!content || typeof content !== 'string') return [];
 
+  const scanText = content.length > MAX_EXTRACTION_SCAN_LENGTH
+    ? content.slice(0, MAX_EXTRACTION_SCAN_LENGTH)
+    : content;
   const urls = [];
   const seen = new Set();
-  const links = findLinks(content);
+  const links = findLinks(scanText);
 
   for (const link of links) {
     if (urls.length >= maxUrls) break;
@@ -177,9 +186,12 @@ export const extractOpenableUrls = (content, maxUrls = 5) => {
 export const extractOpenableFilePaths = (content, maxPaths = 5) => {
   if (!content || typeof content !== 'string') return [];
 
+  const scanText = content.length > MAX_EXTRACTION_SCAN_LENGTH
+    ? content.slice(0, MAX_EXTRACTION_SCAN_LENGTH)
+    : content;
   const paths = [];
   const seen = new Set();
-  const lines = content.split(/\r?\n/);
+  const lines = scanText.split(/\r?\n/);
 
   for (const line of lines) {
     if (paths.length >= maxPaths) break;

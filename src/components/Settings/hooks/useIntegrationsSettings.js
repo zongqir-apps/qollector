@@ -7,7 +7,7 @@ const normalizeOcrProvider = (provider) => (
   SUPPORTED_OCR_PROVIDERS.has(provider) ? provider : 'Native'
 );
 
-function useIntegrationsSettings({ t, onConfigChange }) {
+function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
   const [aiConfig, setAiConfig] = useState({
     current_provider: { SiliconFlow: null },
     credentials: {},
@@ -87,6 +87,34 @@ function useIntegrationsSettings({ t, onConfigChange }) {
   });
   const [aiConfigLoadedVersion, setAiConfigLoadedVersion] = useState(0);
   const aiModelsLoadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const configsLoadedRef = useRef(configsLoaded);
+  const loadedSectionsRef = useRef({
+    ai: false,
+    ocr: false,
+    mcp: false,
+    collector: false,
+    share: false,
+    emailRelay: false,
+  });
+  const refreshModelsTimerRef = useRef(null);
+  const aiSaveQueueRef = useRef(Promise.resolve());
+
+  useEffect(() => {
+    configsLoadedRef.current = configsLoaded;
+  }, [configsLoaded]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      aiModelsLoadSeqRef.current += 1;
+      if (refreshModelsTimerRef.current) {
+        clearTimeout(refreshModelsTimerRef.current);
+        refreshModelsTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const toggleSection = (key) => {
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -186,67 +214,90 @@ function useIntegrationsSettings({ t, onConfigChange }) {
   }
 
   const loadIntegrationConfigs = async () => {
-    const [ai, ocr, mcp, collector, collectorStatus, liveMcpPort, share, emailRelay] = await Promise.all([
-      invoke('get_ai_config'),
-      invoke('get_ocr_config'),
-      invoke('get_mcp_config'),
-      invoke('get_collector_config').catch(() => ({ enabled: false, endpoint: '', token: '' })),
-      invoke('get_collector_upload_status').catch(() => ({
-        today_uploaded: 0,
-        pending: 0,
-        last_sync_at: null,
-      })),
-      invoke('get_mcp_current_port').catch(() => null),
-      invoke('get_share_config').catch(() => ({
-        provider: 'Relay',
-        relay_url: '',
-      })),
-      invoke('get_email_relay_config').catch((err) => {
-        console.warn('Failed to load email relay config in settings:', err);
-        return null;
-      }),
-    ]);
+    const safeLoad = (cmd) => invoke(cmd).then((value) => ({ ok: true, value })).catch((err) => {
+      console.warn(`Failed to load ${cmd} in settings:`, err);
+      return { ok: false, value: null };
+    });
 
-    const effectiveEmailRelay = emailRelay || useAppStore.getState().emailRelayConfig;
+    const [aiRes, ocrRes, mcpRes, collectorRes, collectorStatusRes, liveMcpPortRes, shareRes, emailRelayRes] = await Promise.all([
+      safeLoad('get_ai_config'),
+      safeLoad('get_ocr_config'),
+      safeLoad('get_mcp_config'),
+      safeLoad('get_collector_config'),
+      safeLoad('get_collector_upload_status'),
+      safeLoad('get_mcp_current_port'),
+      safeLoad('get_share_config'),
+      safeLoad('get_email_relay_config'),
+    ]);
+    if (!mountedRef.current) return;
+
+    loadedSectionsRef.current = {
+      ai: aiRes.ok,
+      ocr: ocrRes.ok,
+      mcp: mcpRes.ok,
+      collector: collectorRes.ok,
+      share: shareRes.ok,
+      emailRelay: emailRelayRes.ok || Boolean(useAppStore.getState().emailRelayConfig),
+    };
+
+    const effectiveEmailRelay = emailRelayRes.value || useAppStore.getState().emailRelayConfig;
     if (effectiveEmailRelay) {
       setEmailRelayConfig(effectiveEmailRelay);
     }
 
-    setAiConfig(ai);
-    setAiConfigLoadedVersion((v) => v + 1);
-    if (ai.current_provider?.Custom) {
-      setCustomName(ai.current_provider.Custom.name || '');
-      setCustomUrl(ai.current_provider.Custom.base_url || '');
-    } else if (typeof ai.current_provider === 'object' && ai.current_provider.Custom) {
-      setCustomName(ai.current_provider.Custom.name || '');
-      setCustomUrl(ai.current_provider.Custom.base_url || '');
+    if (aiRes.ok && aiRes.value) {
+      const ai = aiRes.value;
+      aiConfigRef.current = ai;
+      setAiConfig(ai);
+      setAiConfigLoadedVersion((v) => v + 1);
+      if (ai.current_provider?.Custom) {
+        setCustomName(ai.current_provider.Custom.name || '');
+        setCustomUrl(ai.current_provider.Custom.base_url || '');
+      }
     }
 
-    setOcrConfig({
-      ...ocr,
-      current_provider: normalizeOcrProvider(ocr.current_provider),
-    });
-    setMcpConfig(mcp);
-    setCollectorConfig(collector);
-    setCollectorStatus(collectorStatus);
-    setActualMcpPort(liveMcpPort ?? mcp?.port ?? 38470);
-
-    const normalizedShareConfig = {
-      relay_url: share.relay_url || '',
-      provider: 'Relay',
-    };
-    setShareConfig(normalizedShareConfig);
+    if (ocrRes.ok && ocrRes.value) {
+      setOcrConfig({
+        ...ocrRes.value,
+        current_provider: normalizeOcrProvider(ocrRes.value.current_provider),
+      });
+    }
+    if (mcpRes.ok && mcpRes.value) {
+      setMcpConfig(mcpRes.value);
+      setActualMcpPort(liveMcpPortRes.value ?? mcpRes.value?.port ?? 38470);
+    } else if (liveMcpPortRes.ok && liveMcpPortRes.value != null) {
+      setActualMcpPort(liveMcpPortRes.value);
+    }
+    if (collectorRes.ok && collectorRes.value) {
+      setCollectorConfig(collectorRes.value);
+    }
+    if (collectorStatusRes.ok && collectorStatusRes.value) {
+      setCollectorStatus(collectorStatusRes.value);
+    }
+    if (shareRes.ok && shareRes.value) {
+      setShareConfig({
+        relay_url: shareRes.value.relay_url || '',
+        provider: 'Relay',
+      });
+    }
   };
 
   const handleCollectorEnabledChange = async (enabled) => {
-    const updated = { ...collectorConfig, enabled };
+    if (!configsLoadedRef.current || !loadedSectionsRef.current.collector) return;
+    const prev = collectorConfig;
+    const updated = { ...prev, enabled };
     setCollectorConfig(updated);
+    setCollectorTestResult(null);
     try {
       await invoke('update_collector_config', { config: updated });
       const status = await invoke('get_collector_upload_status');
-      setCollectorStatus(status);
+      if (mountedRef.current) setCollectorStatus(status);
     } catch (error) {
       console.error('save collector config failed:', error);
+      if (mountedRef.current) {
+        setCollectorConfig(prev);
+        setCollectorTestResult({ success: false, message: t('settings.collector.testFailed', { error: String(error) }) });
+      }
     }
   };
 
@@ -300,67 +351,91 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     }
   };
 
-  const handleAiEnabledChange = async (enabled) => {
-    const updated = { ...aiConfig, enabled };
-    setAiConfig(updated);
-    try {
-      await invoke('update_ai_config', { config: updated });
-      if (onConfigChange) onConfigChange();
-    } catch (error) {
-      console.error('save ai config failed:', error);
-    }
+  const patchAiConfigImmediate = (patch) => {
+    if (!configsLoadedRef.current || !loadedSectionsRef.current.ai) return Promise.resolve();
+    const run = aiSaveQueueRef.current.catch(() => undefined).then(async () => {
+      const current = aiConfigRef.current;
+      const providerKey = getProviderKey(current.current_provider);
+      const previous = current;
+      const updated = {
+        ...current,
+        ...patch,
+        credentials: {
+          ...current.credentials,
+          [providerKey]: {
+            api_key: currentAiApiKey,
+            model: currentAiModel,
+          },
+        },
+      };
+      aiConfigRef.current = updated;
+      if (mountedRef.current) setAiConfig(updated);
+      try {
+        await invoke('update_ai_config', { config: updated });
+        if (onConfigChange) onConfigChange();
+      } catch (error) {
+        console.error('save ai config failed:', error);
+        aiConfigRef.current = previous;
+        if (mountedRef.current) {
+          setAiConfig(previous);
+          setAiTestResult({ success: false, message: t('error.updateFailed', { error: String(error) }) });
+        }
+      }
+    });
+    aiSaveQueueRef.current = run;
+    return run;
   };
 
-  const handleAutoTranslateEnabledChange = async (auto_translate_enabled) => {
-    const updated = { ...aiConfig, auto_translate_enabled };
-    setAiConfig(updated);
-    try {
-      await invoke('update_ai_config', { config: updated });
-      if (onConfigChange) onConfigChange();
-    } catch (error) {
-      console.error('save ai auto translate failed:', error);
-    }
-  };
+  const handleAiEnabledChange = (enabled) => patchAiConfigImmediate({ enabled });
 
-  const handleAutoTranslateSourceLangChange = async (auto_translate_source_lang) => {
-    const updated = { ...aiConfig, auto_translate_source_lang };
-    setAiConfig(updated);
-    try {
-      await invoke('update_ai_config', { config: updated });
-      if (onConfigChange) onConfigChange();
-    } catch (error) {
-      console.error('save ai auto translate source lang failed:', error);
-    }
-  };
+  const handleAutoTranslateEnabledChange = (auto_translate_enabled) => (
+    patchAiConfigImmediate({ auto_translate_enabled })
+  );
 
-  const handleAutoTranslateTargetLangChange = async (auto_translate_target_lang) => {
-    const updated = { ...aiConfig, auto_translate_target_lang };
-    setAiConfig(updated);
-    try {
-      await invoke('update_ai_config', { config: updated });
-      if (onConfigChange) onConfigChange();
-    } catch (error) {
-      console.error('save ai auto translate target lang failed:', error);
+  const handleAutoTranslateSourceLangChange = (auto_translate_source_lang) => (
+    patchAiConfigImmediate({ auto_translate_source_lang })
+  );
+
+  const handleAutoTranslateTargetLangChange = (auto_translate_target_lang) => (
+    patchAiConfigImmediate({ auto_translate_target_lang })
+  );
+
+  const refreshMcpRuntimeState = async (fallbackPort) => {
+    const [latestMcp, livePort] = await Promise.all([
+      invoke('get_mcp_config').catch(() => null),
+      invoke('get_mcp_current_port').catch(() => null),
+    ]);
+    if (!mountedRef.current) return;
+    if (latestMcp) {
+      setMcpConfig(latestMcp);
     }
+    setActualMcpPort(livePort ?? latestMcp?.port ?? fallbackPort ?? 38470);
   };
 
   const handleMcpEnabledChange = async (enabled) => {
-    const updated = { ...mcpConfig, enabled };
+    if (!configsLoadedRef.current || !loadedSectionsRef.current.mcp) return;
+    const prev = mcpConfig;
+    const updated = { ...prev, enabled };
     setMcpConfig(updated);
     try {
       await invoke('update_mcp_config', { config: updated });
+      await refreshMcpRuntimeState(updated.port);
     } catch (error) {
       console.error('save mcp config failed:', error);
+      if (mountedRef.current) {
+        setMcpConfig(prev);
+      }
     }
   };
 
   const saveIntegrations = async () => {
     try {
-      const aiProviderKey = getProviderKey(aiConfig.current_provider);
+      const latestAi = aiConfigRef.current;
+      const aiProviderKey = getProviderKey(latestAi.current_provider);
       const aiConfigToSave = {
-        ...aiConfig,
+        ...latestAi,
         credentials: {
-          ...aiConfig.credentials,
+          ...latestAi.credentials,
           [aiProviderKey]: {
             api_key: currentAiApiKey,
             model: currentAiModel,
@@ -381,26 +456,47 @@ function useIntegrationsSettings({ t, onConfigChange }) {
         },
       };
 
+      const normalizedShare = {
+        ...shareConfig,
+        relay_url: String(shareConfig.relay_url || '').trim(),
+      };
+
+      const loaded = loadedSectionsRef.current;
       const saveTasks = [
-        { name: 'AI', run: () => invoke('update_ai_config', { config: aiConfigToSave }) },
-        { name: 'OCR', run: () => invoke('update_ocr_config', { config: ocrConfigToSave }) },
-        { name: 'MCP', run: () => invoke('update_mcp_config', { config: mcpConfig }) },
-        { name: 'Collector', run: () => invoke('update_collector_config', { config: collectorConfig }) },
-        { name: 'Share', run: () => invoke('update_share_config', { config: shareConfig }) },
-        { name: 'Email Relay', run: () => invoke('update_email_relay_config', { config: emailRelayConfig }) },
-      ];
+        loaded.ai && { key: 'ai', name: 'AI', run: () => invoke('update_ai_config', { config: aiConfigToSave }) },
+        loaded.ocr && { key: 'ocr', name: 'OCR', run: () => invoke('update_ocr_config', { config: ocrConfigToSave }) },
+        loaded.mcp && { key: 'mcp', name: 'MCP', run: () => invoke('update_mcp_config', { config: mcpConfig }) },
+        loaded.collector && { key: 'collector', name: 'Collector', run: () => invoke('update_collector_config', { config: collectorConfig }) },
+        loaded.share && { key: 'share', name: 'Share', run: () => invoke('update_share_config', { config: normalizedShare }) },
+        loaded.emailRelay && { key: 'emailRelay', name: 'Email Relay', run: () => invoke('update_email_relay_config', { config: emailRelayConfig }) },
+      ].filter(Boolean);
+
       const results = await Promise.allSettled(saveTasks.map((task) => task.run()));
       const failedSections = [];
+      let mcpSaved = false;
       results.forEach((result, index) => {
+        const task = saveTasks[index];
         if (result.status === 'rejected') {
-          failedSections.push(`${saveTasks[index].name}: ${String(result.reason)}`);
+          failedSections.push(`${task.name}: ${String(result.reason)}`);
+          return;
+        }
+        if (task.key === 'ai') {
+          aiConfigRef.current = aiConfigToSave;
+          if (mountedRef.current) setAiConfig(aiConfigToSave);
+        } else if (task.key === 'ocr' && mountedRef.current) {
+          setOcrConfig(ocrConfigToSave);
+        } else if (task.key === 'mcp') {
+          mcpSaved = true;
+        } else if (task.key === 'share' && mountedRef.current) {
+          setShareConfig(normalizedShare);
+        } else if (task.key === 'emailRelay') {
+          useAppStore.getState().setEmailRelayConfig(emailRelayConfig);
         }
       });
 
-      if (results[0].status === 'fulfilled') setAiConfig(aiConfigToSave);
-      if (results[1].status === 'fulfilled') setOcrConfig(ocrConfigToSave);
-      if (results[3].status === 'fulfilled') setCollectorConfig(collectorConfig);
-      if (results[5].status === 'fulfilled') useAppStore.getState().setEmailRelayConfig(emailRelayConfig);
+      if (mcpSaved) {
+        await refreshMcpRuntimeState(mcpConfig.port);
+      }
 
       if (failedSections.length > 0) {
         return { success: false, error: failedSections.join('\n') };
@@ -480,44 +576,48 @@ function useIntegrationsSettings({ t, onConfigChange }) {
   };
 
   const handleAiProviderChange = async (value) => {
+    if (!configsLoadedRef.current || !loadedSectionsRef.current.ai) return;
+    const seq = ++aiModelsLoadSeqRef.current;
     try {
-      const oldProviderKey = getProviderKey(aiConfig.current_provider);
-      const configToSave = {
-        ...aiConfig,
+      const current = aiConfigRef.current;
+      const oldProviderKey = getProviderKey(current.current_provider);
+      const resolvedCustomName = customName.trim() || t('settings.ai.providers.Custom');
+      const newProvider = value === 'Custom'
+        ? { Custom: { name: resolvedCustomName, base_url: customUrl || '' } }
+        : value;
+      // Combine credential preservation and provider switch in one atomic update so an invalid
+      // Custom URL never traps the user from switching away to a built-in provider.
+      const newConfig = {
+        ...current,
+        current_provider: newProvider,
         credentials: {
-          ...aiConfig.credentials,
+          ...current.credentials,
           [oldProviderKey]: {
             api_key: currentAiApiKey,
             model: currentAiModel,
           },
         },
       };
-      await invoke('update_ai_config', { config: configToSave });
-
-      let newProvider;
-      if (value === 'Custom') {
-        newProvider = { Custom: { name: customName || t('settings.ai.providers.Custom'), base_url: customUrl || '' } };
-      } else {
-        newProvider = value;
-      }
-      const newConfig = {
-        ...configToSave,
-        current_provider: newProvider,
-      };
       await invoke('update_ai_config', { config: newConfig });
       const loadedConfig = await invoke('get_ai_config');
+      if (!mountedRef.current || seq !== aiModelsLoadSeqRef.current) return;
       aiConfigRef.current = loadedConfig;
       setAiConfig(loadedConfig);
-      // Bump loaded version so the sequenced useEffect fetches models & restores
-      // provider credentials once without issuing duplicate parallel IPC calls.
+      if (loadedConfig?.current_provider?.Custom) {
+        setCustomName(loadedConfig.current_provider.Custom.name || '');
+        setCustomUrl(loadedConfig.current_provider.Custom.base_url || '');
+      }
+      setAiTestResult(null);
       setAiConfigLoadedVersion((v) => v + 1);
       setModelInputMode('select');
     } catch (error) {
       console.error('Settings operation failed:', error);
-      setAiTestResult({
-        success: false,
-        message: t('error.updateFailed', { error: String(error) }),
-      });
+      if (mountedRef.current) {
+        setAiTestResult({
+          success: false,
+          message: t('error.updateFailed', { error: String(error) }),
+        });
+      }
     }
   };
 
@@ -534,17 +634,31 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     return urls[provider] || '';
   };
 
+  const scheduleClearRefreshResult = () => {
+    if (refreshModelsTimerRef.current) {
+      clearTimeout(refreshModelsTimerRef.current);
+    }
+    refreshModelsTimerRef.current = setTimeout(() => {
+      refreshModelsTimerRef.current = null;
+      if (mountedRef.current) {
+        setRefreshModelsResult(null);
+      }
+    }, 3000);
+  };
+
   const handleRefreshModels = async () => {
     const baseUrl = getProviderBaseUrl();
     if (!baseUrl || !currentAiApiKey) {
       setRefreshModelsResult({ success: false, message: t('settings.ai.refreshFailed') });
-      setTimeout(() => setRefreshModelsResult(null), 3000);
+      scheduleClearRefreshResult();
       return;
     }
+    const seq = ++aiModelsLoadSeqRef.current;
     setRefreshingModels(true);
     setRefreshModelsResult(null);
     try {
       const models = await invoke('fetch_remote_models', { baseUrl, apiKey: currentAiApiKey });
+      if (!mountedRef.current || seq !== aiModelsLoadSeqRef.current) return;
       if (models && models.length > 0) {
         setAvailableModels(models);
         setRefreshModelsResult({ success: true, message: t('settings.ai.refreshSuccess') });
@@ -552,23 +666,41 @@ function useIntegrationsSettings({ t, onConfigChange }) {
         setRefreshModelsResult({ success: false, message: t('settings.ai.refreshFailed') });
       }
     } catch (error) {
+      if (!mountedRef.current || seq !== aiModelsLoadSeqRef.current) return;
       console.error('Fetch remote models failed:', error);
       setRefreshModelsResult({ success: false, message: t('settings.ai.refreshFailed') });
     } finally {
-      setRefreshingModels(false);
-      setTimeout(() => setRefreshModelsResult(null), 3000);
+      if (mountedRef.current && seq === aiModelsLoadSeqRef.current) {
+        setRefreshingModels(false);
+        scheduleClearRefreshResult();
+      }
     }
   };
 
   const handleEmailRelayEnabledChange = async (enabled) => {
-    const updated = { ...emailRelayConfig, enabled };
+    if (!configsLoadedRef.current || !loadedSectionsRef.current.emailRelay) return;
+    const prev = emailRelayConfig;
+    const updated = { ...prev, enabled };
     setEmailRelayConfig(updated);
+    setEmailRelayTestResult(null);
+    if (enabled) {
+      setCollapsedSections((sections) => ({ ...sections, emailRelay: false }));
+      // When enabling before SMTP host / from_address are filled in, keep locally expanded
+      // so the user can fill credentials and click Save instead of failing backend validation immediately.
+      if (!String(updated.smtp_host || '').trim() || !String(updated.from_address || '').trim()) {
+        return;
+      }
+    }
     try {
       await invoke('update_email_relay_config', { config: updated });
       useAppStore.getState().setEmailRelayConfig(updated);
       onConfigChange?.();
     } catch (err) {
       console.error('Failed to update email relay config', err);
+      if (mountedRef.current) {
+        setEmailRelayConfig(prev);
+        setEmailRelayTestResult({ success: false, message: String(err) });
+      }
     }
   };
 

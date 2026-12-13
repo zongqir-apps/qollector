@@ -95,6 +95,7 @@ function CompactCard({
   const colorPickerRef = useRef(null);
   const copyTranslationTimerRef = useRef(null);
   const dragOutCleanupRef = useRef(null);
+  const mountedRef = useRef(true);
 
   const translation = useMemo(() => getTranslationFromMetadata(item.metadata), [item.metadata]);
   const timelineColor = getTimelineColor(item.updated_at);
@@ -172,7 +173,11 @@ function CompactCard({
       ? rawContent
       : getRenderTruncatedContent(rawContent)
   ), [rawContent, isTooLong, isContentExpanded]);
-  const contentPreview = useMemo(() => getContentPreview(contentToDisplay), [contentToDisplay]);
+  const contentPreview = useMemo(() => (
+    isContentExpanded
+      ? getContentPreview(contentToDisplay, 20000)
+      : getContentPreview(contentToDisplay)
+  ), [contentToDisplay, isContentExpanded]);
   const translatedPreview = useMemo(
     () => (showTranslation && translation?.text ? getContentPreview(translation.text) : ''),
     [showTranslation, translation],
@@ -196,15 +201,19 @@ function CompactCard({
   const searchSnippet = typeof searchExplain?.snippet === 'string' ? searchExplain.snippet : '';
   const searchHighlightTerm = typeof searchExplain?.highlightTerm === 'string' ? searchExplain.highlightTerm : '';
 
-  useEffect(() => () => {
-    if (copyTranslationTimerRef.current) {
-      clearTimeout(copyTranslationTimerRef.current);
-      copyTranslationTimerRef.current = null;
-    }
-    if (dragOutCleanupRef.current) {
-      dragOutCleanupRef.current();
-      dragOutCleanupRef.current = null;
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTranslationTimerRef.current) {
+        clearTimeout(copyTranslationTimerRef.current);
+        copyTranslationTimerRef.current = null;
+      }
+      if (dragOutCleanupRef.current) {
+        dragOutCleanupRef.current();
+        dragOutCleanupRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -432,7 +441,7 @@ function CompactCard({
 
     return (
       <div className="compact-card-text-wrapper">
-        <div className="compact-card-text panel-card-content-text">
+        <div className={`compact-card-text panel-card-content-text ${isContentExpanded ? 'is-content-expanded' : ''}`.trim()}>
           {contentPreview}
         </div>
         {renderTruncationBanner()}
@@ -598,13 +607,15 @@ function CompactCard({
                 onClick={async (e) => {
                   stopActionClick(e);
                   const ok = await handleCopyPlainText(translation.text, 'history');
-                  if (!ok) return;
+                  if (!ok || !mountedRef.current) return;
                   setCopiedTranslation(true);
                   if (copyTranslationTimerRef.current) {
                     clearTimeout(copyTranslationTimerRef.current);
                   }
                   copyTranslationTimerRef.current = setTimeout(() => {
-                    setCopiedTranslation(false);
+                    if (mountedRef.current) {
+                      setCopiedTranslation(false);
+                    }
                     copyTranslationTimerRef.current = null;
                   }, 1500);
                 }}
@@ -643,7 +654,7 @@ function CompactCard({
                 stopActionClick(e);
                 onToggleFavorite?.(item);
               }}
-              title={t('item.favorite')}
+              title={item.is_favorite ? t('item.unfavorite') : t('item.favorite')}
               aria-label={item.is_favorite ? t('item.unfavorite') : t('item.favorite')}
             >
               <Star size={10} fill={item.is_favorite ? 'currentColor' : 'none'} />

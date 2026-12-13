@@ -5,8 +5,7 @@ import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
 import { getTags, hasReservedTagPrefix } from '../../utils/tagHelpers';
 import { pushCopyFeedback } from './copyFeedback';
 import { fetchItemByIdSafe, hydrateItemsIfNeeded } from './itemHydration.js';
-import { buildItemDerivations } from './itemsIndex.js';
-import { applyItemPatchesToState } from './itemPatchHelper.js';
+import { applyItemDeletionToState, applyItemPatchesToState } from './itemPatchHelper.js';
 
 const sortItemsByChronologicalAscending = (items) => (
   [...items].sort((a, b) => {
@@ -17,7 +16,10 @@ const sortItemsByChronologicalAscending = (items) => (
   })
 );
 
-export const createSelectionActions = (set, get) => ({
+export const createSelectionActions = (set, get) => {
+  let deletingSelectionInFlight = false;
+
+  return ({
   setSelectedItemIds: (itemIds) => {
     if (!Array.isArray(itemIds)) {
       set({ selectedItemIds: [] });
@@ -126,42 +128,32 @@ export const createSelectionActions = (set, get) => ({
   },
 
   deleteSelectedItems: async () => {
+    if (deletingSelectionInFlight) return { deletedCount: 0, failedCount: 0 };
     const selectedIdsSnapshot = [...get().selectedItemIds];
-    if (selectedIdsSnapshot.length === 0) return;
+    if (selectedIdsSnapshot.length === 0) return { deletedCount: 0, failedCount: 0 };
+    deletingSelectionInFlight = true;
     const deletedIds = [];
-    for (const id of selectedIdsSnapshot) {
-      try {
-        await deleteItemSvc(id);
-        deletedIds.push(id);
-      } catch (error) {
-        console.error('batch delete failed for item:', id, error);
+    let failedCount = 0;
+    try {
+      for (const id of selectedIdsSnapshot) {
+        try {
+          await deleteItemSvc(id);
+          deletedIds.push(id);
+        } catch (error) {
+          failedCount += 1;
+          console.error('batch delete failed for item:', id, error);
+        }
       }
-    }
-    if (deletedIds.length > 0) {
-      const deletedIdSet = new Set(deletedIds);
-      set((state) => {
-        const nextItems = state.items.filter((item) => !deletedIdSet.has(item.id));
-        const deletedActivePreview = state.previewItem && deletedIdSet.has(state.previewItem.id);
-        const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => !deletedIdSet.has(id));
-        const nextCompareItems = (state.compareItemIds || []).filter((id) => !deletedIdSet.has(id));
-        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-          ? state.compareSourceItems.filter((candidate) => !deletedIdSet.has(candidate?.id))
-          : state.compareSourceItems;
-        const compareCleared = state.panelMode === 'compare' && nextCompareItems.length < 2;
-        return {
-          items: nextItems,
-          ...buildItemDerivations(nextItems),
-          selectedItemIds: (state.selectedItemIds || []).filter((id) => !deletedIdSet.has(id)),
-          deletedItemIds: Array.from(new Set([...(state.deletedItemIds || []).slice(-199), ...deletedIds])),
-          panelMode: (deletedActivePreview || compareCleared) ? 'idle' : state.panelMode,
-          previewItem: deletedActivePreview ? null : state.previewItem,
-          previewReturnMode: deletedActivePreview ? 'idle' : state.previewReturnMode,
-          compareCandidateIds: nextCompareCandidates,
-          compareItemIds: compareCleared ? [] : nextCompareItems,
-          compareSourceItems: compareCleared ? [] : nextCompareSourceItems,
-          itemsRevision: state.itemsRevision + 1,
-        };
-      });
+      if (deletedIds.length > 0) {
+        const activeShareId = get().shareModalItem?.id;
+        if (activeShareId && deletedIds.includes(activeShareId)) {
+          get().closeShareModal?.();
+        }
+        set((state) => applyItemDeletionToState(state, deletedIds));
+      }
+      return { deletedCount: deletedIds.length, failedCount };
+    } finally {
+      deletingSelectionInFlight = false;
     }
   },
 
@@ -235,4 +227,5 @@ export const createSelectionActions = (set, get) => ({
       return { ok: false, count: 0 };
     }
   },
-});
+  });
+};

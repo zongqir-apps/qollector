@@ -82,12 +82,17 @@ function CollectionCard({
   const [copiedTranslation, setCopiedTranslation] = useState(false);
   const [isContentExpanded, setIsContentExpanded] = useState(false);
   const copiedTimerRef = useRef(null);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    if (copiedTimerRef.current) {
-      clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = null;
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
   }, []);
 
   const itemTags = useMemo(() => getUserTags(item), [item]);
@@ -159,11 +164,13 @@ function CollectionCard({
     stopActionClick(event);
     if (!translation?.text) return;
     const ok = await onCopyTranslation?.(translation.text);
-    if (!ok) return;
+    if (!ok || !mountedRef.current) return;
     setCopiedTranslation(true);
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => {
-      setCopiedTranslation(false);
+      if (mountedRef.current) {
+        setCopiedTranslation(false);
+      }
       copiedTimerRef.current = null;
     }, 1500);
   }, [onCopyTranslation, translation]);
@@ -183,7 +190,11 @@ function CollectionCard({
       ? rawBodyText
       : getRenderTruncatedContent(rawBodyText)
   ), [rawBodyText, isTooLong, isContentExpanded]);
-  const textPreview = useMemo(() => getContentPreview(contentToDisplay), [contentToDisplay]);
+  const textPreview = useMemo(() => (
+    isContentExpanded
+      ? getContentPreview(contentToDisplay, 20000)
+      : getContentPreview(contentToDisplay)
+  ), [contentToDisplay, isContentExpanded]);
   const translatedPreview = useMemo(
     () => (showTranslation && translation?.text ? getContentPreview(translation.text) : ''),
     [showTranslation, translation],
@@ -316,7 +327,7 @@ function CollectionCard({
 
     return (
       <div className="compact-card-text-wrapper">
-        <div className="collection-card-text panel-card-content-text">
+        <div className={`collection-card-text panel-card-content-text ${isContentExpanded ? 'is-content-expanded' : ''}`.trim()}>
           {userNote && (
             <div
               className="compact-card-alias-header"

@@ -20,14 +20,21 @@ test('isSafeMarkdownImageSrc allows inline raster data URIs and blob URLs only',
 });
 
 test('renderMarkdownToHtml blocks remote Markdown images from rendering <img> tags', () => {
-  const html = renderMarkdownToHtml('![tracking pixel](https://tracker.evil/px.png)');
+  const passthroughSanitizer = { sanitize: (html) => html };
+  const html = renderMarkdownToHtml('![tracking pixel](https://tracker.evil/px.png)', passthroughSanitizer);
   assert.equal(html.includes('<img'), false);
   assert.equal(html.includes('tracker.evil'), false);
   assert.equal(html.includes('data-blocked-image="true"'), true);
 
   const safeDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
-  const safeHtml = renderMarkdownToHtml(`![diagram](${safeDataUrl})`);
+  const safeHtml = renderMarkdownToHtml(`![diagram](${safeDataUrl})`, passthroughSanitizer);
   assert.equal(safeHtml.includes(`<img src="${safeDataUrl}"`), true);
+
+  // Fail closed when sanitizer is unavailable: raw HTML must be escaped into <pre>
+  const failClosedHtml = renderMarkdownToHtml('<img src=x onerror=alert(1)>', null);
+  assert.equal(failClosedHtml.startsWith('<pre class="markdown-error-fallback">'), true);
+  assert.equal(failClosedHtml.includes('<img'), false);
+  assert.equal(failClosedHtml.includes('&lt;img'), true);
 });
 
 test('registerMarkdownPurifyHooks strips unsafe raw HTML img src and hardens anchor rel', () => {

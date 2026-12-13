@@ -1,5 +1,6 @@
 import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { getOverlayPortalTarget } from '../../utils/domHelpers';
 import { useTranslation } from 'react-i18next';
 import { Pencil, X, Check } from 'lucide-react';
 import '../../styles/quick-note-popover.css';
@@ -167,13 +168,14 @@ function QuickNotePopover({
         top: `${top}px`,
         left: `${left}px`,
         width: `${POPOVER_WIDTH}px`,
-        zIndex: 9999,
+        zIndex: 'var(--z-popover)',
       },
       placement: currentPlacement,
     };
   }, [anchorPosition, isMiniMode]);
 
-  if (typeof document === 'undefined') return null;
+  const portalTarget = getOverlayPortalTarget();
+  if (!portalTarget) return null;
 
   return createPortal(
     <div
@@ -253,7 +255,7 @@ function QuickNotePopover({
         </div>
       </div>
     </div>,
-    document.body,
+    portalTarget,
   );
 }
 

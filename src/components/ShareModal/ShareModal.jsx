@@ -18,20 +18,28 @@ function ShareModal({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailSentResult, setEmailSentResult] = useState(null);
   const copyTimerRef = useRef(null);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
     const handleKeyDown = (event) => {
-      if (event.key !== 'Escape' || shareLoading) return;
+      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
+      if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      onClose?.();
+      if (!shareLoading) {
+        onClose?.();
+      }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
@@ -43,17 +51,21 @@ function ShareModal({
     setEmailSentResult(null);
     try {
       const res = await sendClipboardItemViaEmail({ itemId: item.id });
+      if (!mountedRef.current) return;
       setEmailSentResult({
         success: true,
         message: t('item.sentToEmailToast', { email: res || emailRelayConfig?.from_address || '' }),
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       setEmailSentResult({
         success: false,
         message: t('item.sendEmailFailed', { error: String(err) }),
       });
     } finally {
-      setIsSendingEmail(false);
+      if (mountedRef.current) {
+        setIsSendingEmail(false);
+      }
     }
   };
 
@@ -61,12 +73,13 @@ function ShareModal({
     if (!shareResult?.url) return;
     try {
       await invoke('copy_plain_text', { text: shareResult.url });
+      if (!mountedRef.current) return;
       setLinkCopied(true);
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
       }
       copyTimerRef.current = setTimeout(() => {
-        setLinkCopied(false);
+        if (mountedRef.current) setLinkCopied(false);
         copyTimerRef.current = null;
       }, 2000);
     } catch (err) {
@@ -93,7 +106,7 @@ function ShareModal({
         <div className="share-modal-header">
           <Share2 size={16} />
           <span>{t('share.title')}</span>
-          <button className="share-close-btn" onClick={onClose} aria-label={t('common.close')}>
+          <button type="button" className="share-close-btn" onClick={onClose} disabled={shareLoading} aria-label={t('common.close')}>
             <X size={16} />
           </button>
         </div>
@@ -140,7 +153,7 @@ function ShareModal({
           {shareResult && (
             <div className="share-result">
               <div className="share-qr-container">
-                <img src={shareResult.qr_code} alt="QR Code" className="share-qr-image" />
+                <img src={shareResult.qr_code} alt={t('share.title')} className="share-qr-image" />
               </div>
               <div className="share-info">
                 {shareResult.method === 'LocalQr' ? (

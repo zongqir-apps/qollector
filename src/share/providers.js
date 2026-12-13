@@ -6,14 +6,17 @@
 
 export const DEFAULT_RELAY_URL = 'https://qollect-share.zongqir.com';
 
+export const DEFAULT_RELAY_TIMEOUT_MS = 30_000;
+
 /**
  * Upload an encrypted payload to the share relay.
  * 
  * @param {string|null} endpointUrl - Custom relay endpoint or null for default
  * @param {Object} payload - Encrypted payload from crypto.js
+ * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
  * @returns {Promise<{ downloadUrl: string, ttlSeconds: number }>}
  */
-export async function uploadToRelay(endpointUrl, payload) {
+export async function uploadToRelay(endpointUrl, payload, options = {}) {
   const base = (endpointUrl || DEFAULT_RELAY_URL).trim().replace(/\/+$/, '');
   let parsedBase;
   try {
@@ -26,19 +29,50 @@ export async function uploadToRelay(endpointUrl, payload) {
   }
   const url = `${base}/api/share`;
 
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Qollect-Client': 'qollect-desktop',
-    },
-    body: JSON.stringify({
-      ciphertext: payload.ciphertext,
-      iv: payload.iv,
-      type: payload.type || 'text',
-      filename: payload.filename || null,
-    }),
-  });
+  const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_RELAY_TIMEOUT_MS;
+  const externalSignal = options?.signal;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  const onExternalAbort = () => controller?.abort();
+  if (externalSignal && controller) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timeoutId = controller
+    ? setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs)
+    : null;
+
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Qollect-Client': 'qollect-desktop',
+      },
+      body: JSON.stringify({
+        ciphertext: payload.ciphertext,
+        iv: payload.iv,
+        type: payload.type || 'text',
+        filename: payload.filename || null,
+      }),
+      signal: controller?.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Relay upload timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    if (timeoutId != null) clearTimeout(timeoutId);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
 
   if (!resp.ok) {
     const errorText = await resp.text();

@@ -7,12 +7,25 @@ function AppUpdateBanner() {
   const updateStatus = useAppStore((s) => s.updateStatus);
   const updateProgress = useAppStore((s) => s.updateProgress);
   const updateError = useAppStore((s) => s.updateError);
+  const updateBannerDismissedVersion = useAppStore((s) => s.updateBannerDismissedVersion);
+  const dismissUpdateBanner = useAppStore((s) => s.dismissUpdateBanner);
   const downloadAndInstallUpdate = useAppStore((s) => s.downloadAndInstallUpdate);
   const relaunchAfterUpdate = useAppStore((s) => s.relaunchAfterUpdate);
 
-  if (!updateInfo || updateStatus === 'upToDate') {
+  if (
+    !updateInfo
+    || updateStatus === 'upToDate'
+    || (
+      updateBannerDismissedVersion === updateInfo.version
+      && updateStatus !== 'downloading'
+      && updateStatus !== 'installing'
+      && updateStatus !== 'ready'
+    )
+  ) {
     return null;
   }
+
+  const canDismiss = updateStatus !== 'downloading' && updateStatus !== 'installing';
 
   return (
     <div className="app-update-bar" role="status" aria-live="polite">
@@ -47,6 +60,17 @@ function AppUpdateBanner() {
         </>
       )}
       {updateError && <span className="app-update-bar-error">{updateError}</span>}
+      {canDismiss && (
+        <button
+          type="button"
+          onClick={dismissUpdateBanner}
+          className="app-update-bar-dismiss"
+          aria-label={t('common.close')}
+          title={t('common.close')}
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 }

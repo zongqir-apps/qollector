@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { hasActiveModalOverlay, isEditableElement } from '../../../utils/domHelpers';
 
 const sameStringArray = (a, b) => {
@@ -12,36 +12,14 @@ const sameStringArray = (a, b) => {
 };
 
 export default function useHistoryCompareActions({
-  t,
   selectedItemIds,
   contextMenuItems,
   itemsById,
   panelMode,
   compareCandidateIds,
-  rightPanelEnabled,
-  setRightPanelEnabled,
   setPanelMode,
 }) {
-  const compareFeedbackTimerRef = useRef(null);
-  const [compareFeedback, setCompareFeedback] = useState(null);
-
-  const effectiveCompareFeedback = selectedItemIds.length > 0 ? compareFeedback : null;
-
-  const showCompareFeedback = useCallback((type, text) => {
-    setCompareFeedback({ type, text });
-    if (compareFeedbackTimerRef.current) clearTimeout(compareFeedbackTimerRef.current);
-    compareFeedbackTimerRef.current = setTimeout(() => {
-      setCompareFeedback(null);
-      compareFeedbackTimerRef.current = null;
-    }, 1800);
-  }, []);
-
-  useEffect(() => () => {
-    if (compareFeedbackTimerRef.current) {
-      clearTimeout(compareFeedbackTimerRef.current);
-      compareFeedbackTimerRef.current = null;
-    }
-  }, []);
+  const effectiveCompareFeedback = null;
 
   const selectedItemsForCompare = useMemo(() => {
     if (selectedItemIds.length < 2) return [];
@@ -62,12 +40,8 @@ export default function useHistoryCompareActions({
 
   const handleCompareSelected = useCallback(() => {
     if (selectedItemsForCompare.length < 2) return;
-    if (!rightPanelEnabled) {
-      setRightPanelEnabled(true);
-      showCompareFeedback('success', t('panel.comparePanelAutoOpened'));
-    }
     setPanelMode('compare', selectedItemsForCompare);
-  }, [selectedItemsForCompare, rightPanelEnabled, setRightPanelEnabled, showCompareFeedback, t, setPanelMode]);
+  }, [selectedItemsForCompare, setPanelMode]);
 
   useEffect(() => {
     if (panelMode !== 'compare') return;
@@ -78,12 +52,8 @@ export default function useHistoryCompareActions({
 
   const handleQuickCompareTopVisible = useCallback((targetItems) => {
     if (!Array.isArray(targetItems) || targetItems.length < 2) return;
-    if (!rightPanelEnabled) {
-      setRightPanelEnabled(true);
-      showCompareFeedback('success', t('panel.comparePanelAutoOpened'));
-    }
     setPanelMode('compare', targetItems.slice(0, 2));
-  }, [rightPanelEnabled, setRightPanelEnabled, showCompareFeedback, t, setPanelMode]);
+  }, [setPanelMode]);
 
   useEffect(() => {
     const handleQuickCompareShortcut = (event) => {
@@ -91,7 +61,9 @@ export default function useHistoryCompareActions({
       if (hasActiveModalOverlay()) return;
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
       if (isEditableElement(event.target)) return;
-      if (event.key !== '2') return;
+      // Shift+2 produces '@' (or layout variants) in event.key, so check physical Digit2 first.
+      const isDigitTwo = event.code === 'Digit2' || event.key === '2' || event.key === '@';
+      if (!isDigitTwo) return;
       if (selectedItemIds.length > 0) return;
       if (contextMenuItems.length < 2) return;
       event.preventDefault();

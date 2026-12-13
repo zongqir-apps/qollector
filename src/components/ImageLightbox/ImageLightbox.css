@@ -8,7 +8,7 @@
   --lightbox-hint-fg: rgba(255, 255, 255, 0.92);
   position: fixed;
   inset: 0;
-  z-index: 10000;
+  z-index: var(--z-lightbox);
   background: var(--lightbox-scrim);
   display: flex;
   align-items: center;

@@ -134,7 +134,6 @@ function HistoryStream({ style }) {
   const copySelectedItemsMerged = useAppStore((s) => s.copySelectedItemsMerged);
   const mergeSelectedItemsToNote = useAppStore((s) => s.mergeSelectedItemsToNote);
   const rightPanelEnabled = useAppStore((s) => s.rightPanelEnabled);
-  const setRightPanelEnabled = useAppStore((s) => s.setRightPanelEnabled);
   const autoPasteOnDoubleClick = useAppStore((s) => s.autoPasteOnDoubleClick);
   const deleteItem = useAppStore((s) => s.deleteItem);
   const handleTagClick = useAppStore((s) => s.handleTagClick);
@@ -730,14 +729,11 @@ function HistoryStream({ style }) {
     canCompareSelected,
     handleCompareSelected,
   } = useHistoryCompareActions({
-    t,
     selectedItemIds,
     contextMenuItems,
     itemsById,
     panelMode,
     compareCandidateIds,
-    rightPanelEnabled,
-    setRightPanelEnabled,
     setPanelMode,
   });
 
@@ -827,7 +823,10 @@ function HistoryStream({ style }) {
       {isOrderLocked && (
         <div
           className="order-locked-banner"
-          onClick={toggleOrderLocked}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleOrderLocked();
+          }}
           role="button"
           tabIndex={0}
           title={t('titlebar.unlockOrder')}
@@ -921,7 +920,10 @@ function HistoryStream({ style }) {
           <button
             type="button"
             className="history-jump-top-btn"
-            onClick={handleJumpToLatest}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleJumpToLatest();
+            }}
             title={t('history.backToTop')}
             aria-label={t('history.backToTop')}
           >
@@ -944,7 +946,7 @@ function HistoryStream({ style }) {
                   onClick={handleUndoAddFromSearch}
                   disabled={quickAddUndoPending}
                 >
-                  {quickAddUndoPending ? t('app.loading') : (t('app.undo', { defaultValue: t('workbench.undo') }))}
+                  {quickAddUndoPending ? t('app.loading') : t('app.undo')}
                 </button>
               )}
             </div>

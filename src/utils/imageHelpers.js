@@ -17,6 +17,9 @@ export const getImageThumbnail = (imagePathsStr) => {
     return convertFileSrc(thumbnailPath);
   } catch (e) {
     console.error('Error parsing image paths:', e);
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      return '';
+    }
     return convertFileSrc(trimmed);
   }
 };
@@ -34,6 +37,9 @@ export const getImageOriginal = (imagePathsStr) => {
     return convertFileSrc(originalPath);
   } catch (e) {
     console.error('Error parsing image paths:', e);
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      return '';
+    }
     return convertFileSrc(trimmed);
   }
 };

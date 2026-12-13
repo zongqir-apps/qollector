@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   buildDiagnosticReportText,
@@ -16,53 +16,80 @@ function DiagnosticsDoctorCard({ t }) {
   const [logContent, setLogContent] = useState('');
   const [logLoading, setLogLoading] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
+  const mountedRef = useRef(true);
+  const healthReportSeqRef = useRef(0);
+  const logRequestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      healthReportSeqRef.current += 1;
+      logRequestSeqRef.current += 1;
+    };
+  }, []);
+
+  const mergeHealthReport = useCallback((result, runQuickCheck) => {
+    setError('');
+    setReport((prev) => {
+      if (
+        !runQuickCheck
+        && result?.database?.quick_check_message === 'skipped'
+        && prev?.database
+        && prev.database.quick_check_message !== 'skipped'
+      ) {
+        return {
+          ...result,
+          database: {
+            ...result.database,
+            quick_check_ok: prev.database.quick_check_ok,
+            quick_check_message: prev.database.quick_check_message,
+          },
+        };
+      }
+      return result;
+    });
+  }, []);
 
   const loadHealthReport = useCallback(async (runQuickCheck = true) => {
+    const reqSeq = ++healthReportSeqRef.current;
     setLoading(true);
     setError('');
     try {
       const result = await invoke('get_health_report', { runQuickCheck });
-      setReport((prev) => {
-        if (
-          !runQuickCheck
-          && result?.database?.quick_check_message === 'skipped'
-          && prev?.database
-          && prev.database.quick_check_message !== 'skipped'
-        ) {
-          return {
-            ...result,
-            database: {
-              ...result.database,
-              quick_check_ok: prev.database.quick_check_ok,
-              quick_check_message: prev.database.quick_check_message,
-            },
-          };
-        }
-        return result;
-      });
+      if (!mountedRef.current || reqSeq !== healthReportSeqRef.current) return;
+      mergeHealthReport(result, runQuickCheck);
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== healthReportSeqRef.current) return;
       setError(String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqSeq === healthReportSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [mergeHealthReport]);
 
   useEffect(() => {
-    let active = true;
+    let cancelled = false;
+    const reqSeq = ++healthReportSeqRef.current;
     invoke('get_health_report', { runQuickCheck: true })
       .then((result) => {
-        if (active) setReport(result);
+        if (cancelled || !mountedRef.current || reqSeq !== healthReportSeqRef.current) return;
+        mergeHealthReport(result, true);
       })
       .catch((err) => {
-        if (active) setError(String(err));
+        if (cancelled || !mountedRef.current || reqSeq !== healthReportSeqRef.current) return;
+        setError(String(err));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!cancelled && mountedRef.current && reqSeq === healthReportSeqRef.current) {
+          setLoading(false);
+        }
       });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, []);
+  }, [mergeHealthReport]);
 
   const trippedBreakers = useMemo(
     () => (report?.circuit_breakers || []).filter((cb) => cb.state !== 'closed'),
@@ -74,8 +101,10 @@ function DiagnosticsDoctorCard({ t }) {
   );
 
   const handleToggleLogTab = async (tab) => {
+    const reqSeq = ++logRequestSeqRef.current;
     if (activeLogTab === tab) {
       setActiveLogTab(null);
+      setLogLoading(false);
       return;
     }
     setActiveLogTab(tab);
@@ -83,11 +112,15 @@ function DiagnosticsDoctorCard({ t }) {
     try {
       const cmd = tab === 'crash' ? 'get_crash_log' : 'get_runtime_log';
       const text = await invoke(cmd, { tailLines: 200 });
+      if (!mountedRef.current || reqSeq !== logRequestSeqRef.current) return;
       setLogContent(typeof text === 'string' ? text : '');
     } catch (err) {
+      if (!mountedRef.current || reqSeq !== logRequestSeqRef.current) return;
       setLogContent(String(err));
     } finally {
-      setLogLoading(false);
+      if (mountedRef.current && reqSeq === logRequestSeqRef.current) {
+        setLogLoading(false);
+      }
     }
   };
 

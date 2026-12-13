@@ -1,5 +1,6 @@
 import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { getOverlayPortalTarget } from '../../utils/domHelpers';
 import { useTranslation } from 'react-i18next';
 import { Tag, X, Plus, Sparkles, Check } from 'lucide-react';
 import { getTags, hasReservedTagPrefix } from '../../utils/tagHelpers';
@@ -268,11 +269,12 @@ function QuickTagPopover({
       top: `${top}px`,
       left: `${left}px`,
       width: `${POPOVER_WIDTH}px`,
-      zIndex: 9999,
+      zIndex: 'var(--z-popover)',
     };
   }, [anchorPosition, isMiniMode]);
 
-  if (typeof document === 'undefined') return null;
+  const portalTarget = getOverlayPortalTarget();
+  if (!portalTarget) return null;
 
   return createPortal(
     <div
@@ -441,7 +443,7 @@ function QuickTagPopover({
         </div>
       </div>
     </div>,
-    document.body,
+    portalTarget,
   );
 }
 

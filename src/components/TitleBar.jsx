@@ -52,13 +52,16 @@ function TitleBar({
   }, [lockAppState]);
 
   const [glassOpacity, setGlassOpacity] = useState(() => readStoredGlassOpacity());
+  const glassOpacityRef = useRef(glassOpacity);
   const [showIndicator, setShowIndicator] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const hideTimerRef = useRef(null);
+  const titlebarRef = useRef(null);
   const titlebarButtonsRef = useRef(null);
   const [statusRightOffset, setStatusRightOffset] = useState(18);
 
   useEffect(() => {
+    glassOpacityRef.current = glassOpacity;
     applyGlassOpacity(glassOpacity);
     persistGlassOpacity(glassOpacity);
   }, [glassOpacity]);
@@ -170,21 +173,26 @@ function TitleBar({
     };
   }, []);
 
-  const handleWheel = useCallback((e) => {
-    e.preventDefault();
-    setGlassOpacity(prev => {
+  useEffect(() => {
+    const el = titlebarRef.current;
+    if (!el) return undefined;
+    const handleWheel = (e) => {
+      e.preventDefault();
       const delta = e.deltaY > 0 ? -GLASS_STEP : GLASS_STEP;
-      const next = clampGlassOpacity(prev + delta);
+      const next = clampGlassOpacity(glassOpacityRef.current + delta);
+      glassOpacityRef.current = next;
+      setGlassOpacity(next);
       broadcastGlassOpacity(next);
-      return next;
-    });
-    setShowIndicator(true);
-    clearTimeout(hideTimerRef.current);
-    hideTimerRef.current = setTimeout(() => setShowIndicator(false), 800);
+      setShowIndicator(true);
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = setTimeout(() => setShowIndicator(false), 800);
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
   }, []);
 
   return (
-    <div className="titlebar" onWheel={handleWheel}>
+    <div ref={titlebarRef} className="titlebar">
       <div className="titlebar-drag-area" data-tauri-drag-region>
         <div className="titlebar-brand">
           <div className="titlebar-mode-cluster" data-tauri-drag-region="false">

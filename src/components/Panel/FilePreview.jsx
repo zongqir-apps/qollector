@@ -91,6 +91,7 @@ function FilePreviewItem({ filePath }) {
     if (!entry?.path) return;
 
     if (!entry.is_directory) {
+      if (clickDetail > 1) return;
       handleOpenFile(entry.path);
       return;
     }
@@ -160,6 +161,7 @@ function FilePreviewItem({ filePath }) {
               type="button"
               className="directory-nav-back"
               onClick={handleNavigateBack}
+              onDoubleClick={(event) => event.stopPropagation()}
               disabled={pathStack.length === 0}
               title={t('filePreview.back')}
             >
@@ -207,8 +209,11 @@ function FilePreviewItem({ filePath }) {
         return <img src={assetSrc} alt={data.file_name} loading="lazy" />;
 
       case 'text':
-        if (!data.text_content) {
+        if (data.text_content == null) {
           return <div className="file-preview-error">{t('filePreview.fileTooLarge')}</div>;
+        }
+        if (data.text_content.length === 0) {
+          return <div className="file-preview-text">{t('filePreview.emptyFile')}</div>;
         }
         if (isMarkdownFile(renderFileName)) {
           return (

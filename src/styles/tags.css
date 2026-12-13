@@ -440,7 +440,7 @@
 }
 
 .quick-tag-input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   font-size: 11px;
 }
 
@@ -490,7 +490,7 @@
 
 .quick-tag-empty-hint {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   font-style: italic;
 }
 

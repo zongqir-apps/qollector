@@ -435,19 +435,6 @@
   border-color: color-mix(in srgb, var(--collection-card-accent) 54%, var(--accent-color) 46%);
 }
 
-.collection-card.pinned {
-  border-color: color-mix(in srgb, var(--accent-color) 32%, var(--surface-border-soft) 68%);
-  background: linear-gradient(
-    168deg,
-    color-mix(in srgb, var(--card-pinned-bg) 76%, var(--surface-elevated) 24%),
-    color-mix(in srgb, var(--card-pinned-bg) 62%, var(--surface-muted) 38%)
-  );
-}
-
-.collection-card.pinned:hover {
-  border-color: color-mix(in srgb, var(--accent-color) 44%, transparent);
-}
-
 @keyframes collection-sort-anchor-pulse {
   0% {
     box-shadow:
@@ -507,16 +494,6 @@
   justify-content: center;
   flex-shrink: 0;
   margin-top: 1px;
-}
-
-.collection-card-state-chip.pin {
-  color: color-mix(in srgb, var(--accent-color) 86%, var(--text-primary) 14%);
-  border-color: color-mix(in srgb, var(--accent-color) 34%, transparent);
-  background: color-mix(in srgb, var(--accent-light) 72%, transparent);
-}
-
-.collection-card:has(.panel-card-action-btn.pin.is-active) .collection-card-state-chip.pin {
-  display: none;
 }
 
 .collection-sort-grip {
@@ -636,12 +613,6 @@
   background: color-mix(in srgb, var(--surface-elevated) 88%, var(--surface-muted) 12%);
 }
 
-.collection-card-actions > button.pin.is-active {
-  color: color-mix(in srgb, var(--accent-color) 88%, var(--text-primary) 12%);
-  border-color: color-mix(in srgb, var(--accent-color) 38%, transparent);
-  background: color-mix(in srgb, var(--accent-light) 62%, var(--surface-elevated) 38%);
-}
-
 .collection-card-actions > button.favorite.is-active {
   color: color-mix(in srgb, var(--state-warning-fg) 92%, var(--text-primary) 8%);
   border-color: color-mix(in srgb, var(--state-warning-border) 66%, transparent);
@@ -694,6 +665,14 @@
 .collection-card-body .code-language-badge {
   top: 1px;
   font-size: 8px;
+}
+
+.collection-card-text.is-content-expanded {
+  display: block;
+  white-space: pre-wrap;
+  -webkit-line-clamp: unset;
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .collection-card-image {
@@ -1407,6 +1386,16 @@
 .density-compact .collection-card.list-mode .collection-card-image {
   grid-template-columns: 56px minmax(0, 1fr);
   gap: 6px;
+}
+
+.collection-card.list-mode .collection-card-text.is-content-expanded,
+.density-compact .collection-card.list-mode .collection-card-text.is-content-expanded {
+  display: block;
+  white-space: pre-wrap;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .density-compact .collection-card.list-mode .collection-card-image img {

@@ -1,4 +1,5 @@
 import { memo, useCallback } from 'react';
+import { shouldIgnoreCardDoubleClickTarget } from '../../utils/previewInteractionPolicy';
 import CompactCard from './CompactCard';
 
 function HistoryVirtualRow({
@@ -37,6 +38,7 @@ function HistoryVirtualRow({
       style={{ paddingBottom: `${rowGap}px` }}
       onMouseDownCapture={(e) => {
         if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return;
+        if (shouldIgnoreCardDoubleClickTarget(e.target, e.currentTarget)) return;
         e.stopPropagation();
         e.preventDefault();
         onCardClick(item, index, e);

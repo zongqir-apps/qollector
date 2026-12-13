@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../store/useAppStore';
 import { clearHistorySnapshot } from '../../store/modules/historySnapshot';
@@ -19,6 +20,7 @@ function DataSecuritySecuritySection({
   setLockHasPassword,
 }) {
   const setStoreHasPassword = useAppStore((s) => s.setHasPassword);
+  const [lockSubmitting, setLockSubmitting] = useState(false);
   return (
     <div className="settings-content domain-section">
       <div className="domain-section-header">{t('settings.tabs.security')}</div>
@@ -74,15 +76,22 @@ function DataSecuritySecuritySection({
 
       <div className="setting-btn-row">
         <button
+          type="button"
           className="test-btn"
           onClick={async () => {
+            if (lockSubmitting) return;
             setLockError('');
             setLockSuccess('');
+            if (lockHasPassword && !lockOldPassword) {
+              setLockError(t('lock.needOldPassword'));
+              return;
+            }
             if (lockNewPassword) {
               if (lockNewPassword !== lockConfirmPassword) {
                 setLockError(t('lock.mismatch'));
                 return;
               }
+              setLockSubmitting(true);
               try {
                 await invoke('set_lock_password', { oldPassword: lockOldPassword, newPassword: lockNewPassword });
                 setStoreHasPassword(true);
@@ -99,23 +108,29 @@ function DataSecuritySecuritySection({
                 setLockConfirmPassword('');
               } catch (err) {
                 setLockError(String(err));
+              } finally {
+                setLockSubmitting(false);
               }
             }
           }}
-          disabled={!lockNewPassword || !lockConfirmPassword}
+          disabled={lockSubmitting || !lockNewPassword || !lockConfirmPassword || (lockHasPassword && !lockOldPassword)}
         >
           {lockHasPassword ? t('lock.changePassword') : t('lock.enableLock')}
         </button>
         {lockHasPassword && (
           <button
+            type="button"
             className="test-btn danger"
+            disabled={lockSubmitting || !lockOldPassword}
             onClick={async () => {
+              if (lockSubmitting) return;
               setLockError('');
               setLockSuccess('');
               if (!lockOldPassword) {
                 setLockError(t('lock.needOldPassword'));
                 return;
               }
+              setLockSubmitting(true);
               try {
                 await invoke('set_lock_password', { oldPassword: lockOldPassword, newPassword: '' });
                 setStoreHasPassword(false);
@@ -126,6 +141,8 @@ function DataSecuritySecuritySection({
                 setLockConfirmPassword('');
               } catch (err) {
                 setLockError(String(err));
+              } finally {
+                setLockSubmitting(false);
               }
             }}
           >

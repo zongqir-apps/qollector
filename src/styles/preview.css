@@ -329,7 +329,7 @@
 .preview-transform-pill {
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.2;
   padding: 2px 8px;
@@ -344,7 +344,7 @@
 }
 
 .preview-transform-pill.active {
-  background: var(--primary-color);
+  background: var(--accent-color);
   color: var(--text-on-accent);
 }
 
@@ -1312,13 +1312,13 @@
   font-weight: 500;
   cursor: pointer;
   border: 1px solid var(--surface-border-strong);
-  background: var(--surface-card);
+  background: var(--bg-card);
   color: var(--text-primary);
   transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .preview-empty-back-btn:hover {
-  background: var(--surface-hover);
+  background: var(--bg-hover);
   border-color: var(--surface-border-soft);
   color: var(--text-primary);
 }
@@ -1350,7 +1350,7 @@
 }
 
 .preview-chunk-toggle-header:hover {
-  background: var(--surface-hover);
+  background: var(--bg-hover);
 }
 
 .preview-chunk-title-group {
@@ -1383,7 +1383,7 @@
   font-size: 10px;
   font-weight: 600;
   color: var(--color-success);
-  background: var(--surface-hover);
+  background: var(--bg-hover);
   border: 1px solid var(--border-light);
   border-radius: 999px;
   flex-shrink: 0;
@@ -1460,7 +1460,7 @@
 
 .preview-chunk-item.ready {
   border-color: var(--accent-color);
-  box-shadow: 0 0 0 1px var(--accent-color-transparent);
+  box-shadow: 0 0 0 1px var(--accent-border-soft);
 }
 
 .preview-chunk-item.copied {
@@ -1486,7 +1486,7 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--text-primary);
-  background: var(--surface-hover);
+  background: var(--bg-hover);
   padding: 1px 6px;
   border-radius: 4px;
 }
@@ -1543,7 +1543,7 @@
   padding: 4px 6px;
   font-size: 11px;
   line-height: 1.3;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1607,12 +1607,12 @@
   gap: 6px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--primary-color);
+  color: var(--accent-color);
 }
 
 .preview-translation-langs {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-weight: 400;
 }
 

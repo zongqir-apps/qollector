@@ -28,3 +28,8 @@ export function hasActiveModalOverlay() {
   if (typeof document === 'undefined') return false;
   return Boolean(document.querySelector(MODAL_OVERLAY_SELECTOR));
 }
+
+export function getOverlayPortalTarget() {
+  if (typeof document === 'undefined') return null;
+  return document.querySelector('.app') || document.body;
+}

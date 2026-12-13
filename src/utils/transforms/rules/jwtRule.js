@@ -4,10 +4,13 @@ import { TRANSFORM_CATEGORIES } from '../types.js';
 /**
  * 诊断并解码 JWT Token
  * @param {string} text
+ * @param {string} [language]
  * @returns {string|null}
  */
-export function safeJwtDecode(text) {
+export function safeJwtDecode(text, language = 'zh-CN') {
   if (typeof text !== 'string') return null;
+  const isZh = typeof language !== 'string' || language.toLowerCase().startsWith('zh');
+  const locale = isZh ? 'zh-CN' : 'en-US';
   const trimmed = text.trim();
   const parts = trimmed.split('.');
   if (parts.length !== 3) return null;
@@ -46,7 +49,7 @@ export function safeJwtDecode(text) {
       if (typeof ts !== 'number' || ts <= 0) return null;
       const d = new Date(ts > 1e11 ? ts : ts * 1000);
       if (isNaN(d.getTime())) return null;
-      return d.toLocaleString('zh-CN', { hour12: false });
+      return d.toLocaleString(locale, { hour12: false });
     };
 
     const meta = {};
@@ -59,7 +62,15 @@ export function safeJwtDecode(text) {
       const diffMin = Math.round(diffSec / 60);
       const diffHours = (diffSec / 3600).toFixed(1);
       meta.expires_at = expDate;
-      meta.status = isExpired ? `EXPIRED (已过期 ${diffHours} 小时前)` : `VALID (剩余约 ${diffMin > 120 ? diffHours + '小时' : diffMin + '分钟'})`;
+      if (isZh) {
+        meta.status = isExpired
+          ? `EXPIRED (已过期 ${diffHours} 小时前)`
+          : `VALID (剩余约 ${diffMin > 120 ? diffHours + '小时' : diffMin + '分钟'})`;
+      } else {
+        meta.status = isExpired
+          ? `EXPIRED (${diffHours}h ago)`
+          : `VALID (${diffMin > 120 ? diffHours + 'h' : diffMin + 'm'} remaining)`;
+      }
     }
 
     if (typeof payload.iat === 'number') {
@@ -90,8 +101,8 @@ export const jwtRule = {
     return safeJwtDecode(text) !== null;
   },
 
-  apply: (text) => {
-    const decoded = safeJwtDecode(text);
+  apply: (text, meta) => {
+    const decoded = safeJwtDecode(text, meta?.language);
     return decoded !== null ? decoded : text;
   },
 };

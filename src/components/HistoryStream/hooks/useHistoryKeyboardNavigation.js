@@ -38,6 +38,8 @@ export default function useHistoryKeyboardNavigation({
       ? (dir === 1 ? 0 : total - 1)
       : Math.max(0, Math.min(total - 1, focusedIndex + dir));
 
+    if (next === focusedIndex) return;
+
     setFocusedIndex(next);
     virtuosoRef.current?.scrollIntoView({ index: next, behavior: 'auto', align: 'end' });
 
@@ -45,7 +47,7 @@ export default function useHistoryKeyboardNavigation({
     if (!nextItem) return;
 
     if (!isMiniMode) {
-      setPanelMode('preview', nextItem);
+      setPanelMode('preview', nextItem, { allowToggle: false });
     }
   }, [filteredItems, focusedIndex, setFocusedIndex, isMiniMode, setPanelMode, virtuosoRef]);
 

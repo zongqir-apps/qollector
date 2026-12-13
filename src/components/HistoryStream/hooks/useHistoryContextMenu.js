@@ -124,22 +124,23 @@ export default function useHistoryContextMenu({
       event.stopPropagation();
       closeContextMenu();
     };
-    const handleScroll = () => closeContextMenu();
-
-    const scroller = historyRootRef.current?.querySelector('.history-stream-scroller');
+    const handleScroll = (event) => {
+      if (contextMenuRef.current?.contains(event.target)) return;
+      closeContextMenu();
+    };
 
     document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('resize', handleWindowResize);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('keydown', handleEscape, true);
-    scroller?.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('scroll', handleScroll, true);
 
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('keydown', handleEscape, true);
-      scroller?.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   }, [effectiveContextMenuState, clearDeleteConfirmTimer, closeContextMenu]);
 

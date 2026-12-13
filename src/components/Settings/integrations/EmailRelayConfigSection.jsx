@@ -52,11 +52,24 @@ function EmailRelayConfigSection({
                   <label>{t('settings.emailRelay.smtpPort')}</label>
                   <input
                     type="number"
+                    min={0}
+                    max={65535}
                     value={emailRelayConfig.smtp_port || ''}
                     placeholder={t('common.defaultPortPlaceholder', {
                       port: emailRelayConfig.encryption === 'tls' ? 465 : emailRelayConfig.encryption === 'starttls' ? 587 : 25,
                     })}
-                    onChange={(e) => setEmailRelayConfig({ ...emailRelayConfig, smtp_port: e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0 })}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === '') {
+                        setEmailRelayConfig({ ...emailRelayConfig, smtp_port: 0 });
+                        return;
+                      }
+                      const parsed = parseInt(raw, 10);
+                      const clamped = Number.isFinite(parsed)
+                        ? Math.max(0, Math.min(65535, parsed))
+                        : 0;
+                      setEmailRelayConfig({ ...emailRelayConfig, smtp_port: clamped });
+                    }}
                     className="setting-input"
                   />
                 </div>

@@ -61,7 +61,9 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const [activeTab, setActiveTab] = useState(() => normalizeSettingsTab(settingsInitialTab));
   const settingsPanelsRef = useRef(null);
   const [settingsSaveError, setSettingsSaveError] = useState('');
+  const [generalConfigLoaded, setGeneralConfigLoaded] = useState(false);
   const [configsLoaded, setConfigsLoaded] = useState(false);
+  const [isSavingIntegrations, setIsSavingIntegrations] = useState(false);
 
   if (settingsInitialTab !== prevInitialTab) {
     setPrevInitialTab(settingsInitialTab);
@@ -74,6 +76,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     generalConfig,
     setGeneralConfig,
     patchGeneralConfig,
+    flushGeneralConfigWrites,
   } = useGeneralConfigPatcher(() => ({
     max_pinned_items: 10,
     language: 'zh-CN',
@@ -89,7 +92,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     startup_favorites_view_enabled: false,
     autostart_enabled: true,
     auto_layout_switch_enabled: true,
-  }));
+  }), { isReady: generalConfigLoaded });
 
   // About / Update (unified store source of truth shared with App.jsx)
   const [appVersion, setAppVersion] = useState('');
@@ -99,6 +102,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const aboutUpdateError = useAppStore((s) => s.updateError);
   const checkForUpdate = useAppStore((s) => s.checkForUpdate);
   const downloadAndInstallUpdate = useAppStore((s) => s.downloadAndInstallUpdate);
+  const relaunchAfterUpdate = useAppStore((s) => s.relaunchAfterUpdate);
   const aboutUpdateVersion = updateInfo?.version || '';
   const aboutUpdateRef = updateInfo?.update || null;
 
@@ -114,6 +118,10 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     await downloadAndInstallUpdate({ autoRelaunch: true });
   }, [downloadAndInstallUpdate]);
 
+  const handleRelaunchAfterUpdate = useCallback(async () => {
+    await relaunchAfterUpdate();
+  }, [relaunchAfterUpdate]);
+
   const search = useSettingsSearch({
     t,
     activeTab,
@@ -124,28 +132,13 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   const dataSecurity = useDataSecurityActions({ t, onConfigChange });
   const { setLockHasPassword } = dataSecurity;
 
-  const integrations = useIntegrationsSettings({ t, onConfigChange });
+  const integrations = useIntegrationsSettings({ t, onConfigChange, configsLoaded });
   const { loadIntegrationConfigs, saveIntegrations } = integrations;
 
   const loadIntegrationConfigsRef = useRef(loadIntegrationConfigs);
   useEffect(() => {
     loadIntegrationConfigsRef.current = loadIntegrationConfigs;
   }, [loadIntegrationConfigs]);
-
-  const loadConfigs = useCallback(async () => {
-    try {
-      const [general, hasLock] = await Promise.all([
-        invoke('get_general_config'),
-        invoke('has_lock_password'),
-      ]);
-      setGeneralConfig(general);
-      setLockHasPassword(hasLock);
-      await loadIntegrationConfigsRef.current?.();
-      setConfigsLoaded(true);
-    } catch (error) {
-      console.error('Settings operation failed:', error);
-    }
-  }, [setLockHasPassword]);
 
   const {
     normalizeShortcutText,
@@ -160,20 +153,22 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     t,
     activeTab,
     generalConfig,
-    setGeneralConfig,
-    reloadConfigs: loadConfigs,
+    patchGeneralConfig,
   });
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       invoke('get_general_config'),
-      invoke('has_lock_password'),
+      invoke('has_lock_password').catch(() => null),
     ])
       .then(async ([general, hasLock]) => {
         if (cancelled) return;
         setGeneralConfig(general);
-        setLockHasPassword(hasLock);
+        setGeneralConfigLoaded(true);
+        if (typeof hasLock === 'boolean') {
+          setLockHasPassword(hasLock);
+        }
         await loadIntegrationConfigsRef.current?.();
         if (!cancelled) {
           setConfigsLoaded(true);
@@ -181,14 +176,17 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
       })
       .catch((error) => {
         console.error('Settings operation failed:', error);
+        if (!cancelled) {
+          setSettingsSaveError(t('error.saveFailed', { error: String(error) }));
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [setLockHasPassword]);
+  }, [setGeneralConfig, setLockHasPassword, t]);
 
   const changeLanguage = async (lng) => {
-    if (!configsLoaded) return;
+    if (!generalConfigLoaded) return;
     i18n.changeLanguage(lng);
     localStorage.setItem('language', lng);
     const result = await patchGeneralConfig({ language: lng });
@@ -199,9 +197,13 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
 
   const handleClose = useCallback(() => {
     setSettingsSaveError('');
-    if (onConfigChange) onConfigChange();
+    if (onConfigChange) {
+      void flushGeneralConfigWrites().finally(() => {
+        onConfigChange();
+      });
+    }
     onClose();
-  }, [onClose, onConfigChange]);
+  }, [flushGeneralConfigWrites, onClose, onConfigChange]);
 
   const { settingsSearchDropdownOpen, setSettingsSearchDropdownOpen } = search;
   useEffect(() => {
@@ -223,14 +225,19 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   }, [handleClose, recordingTarget, setSettingsSearchDropdownOpen, settingsSearchDropdownOpen]);
 
   const handleIntegrationsSave = async () => {
-    if (!configsLoaded) return;
+    if (!configsLoaded || isSavingIntegrations) return;
+    setIsSavingIntegrations(true);
     setSettingsSaveError('');
-    const result = await saveIntegrations();
-    if (result.success) {
-      handleClose();
-      return;
+    try {
+      const result = await saveIntegrations();
+      if (result.success) {
+        handleClose();
+        return;
+      }
+      setSettingsSaveError(t('error.saveFailed', { error: String(result.error) }));
+    } finally {
+      setIsSavingIntegrations(false);
     }
-    setSettingsSaveError(t('error.saveFailed', { error: String(result.error) }));
   };
 
   return (
@@ -475,6 +482,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                   aboutUpdateError={aboutUpdateError}
                   onCheckUpdate={handleCheckUpdate}
                   onDownloadAndRestart={handleDownloadAndRestart}
+                  onRelaunchAfterUpdate={handleRelaunchAfterUpdate}
                 />
               </div>
             )}
@@ -492,7 +500,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
             <button
               type="button"
               onClick={handleIntegrationsSave}
-              disabled={!configsLoaded}
+              disabled={!configsLoaded || isSavingIntegrations}
               className="save-btn"
             >
               {t('settings.save')}

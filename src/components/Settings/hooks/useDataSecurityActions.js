@@ -25,6 +25,7 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
   const [clearing, setClearing] = useState(false);
 
   const handleExport = useCallback(async () => {
+    if (exporting) return;
     setImportResult(null);
     if (exportEncrypt) {
       if (!exportPassword) {
@@ -53,9 +54,10 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
     } finally {
       setExporting(false);
     }
-  }, [exportConfirmPassword, exportEncrypt, exportIncludeImages, exportPassword, t]);
+  }, [exportConfirmPassword, exportEncrypt, exportIncludeImages, exportPassword, exporting, t]);
 
   const handleImport = useCallback(async (pwd, path) => {
+    if (importing) return;
     setExportResult(null);
     setImporting(true);
     setImportResult(null);
@@ -84,9 +86,10 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
     } finally {
       setImporting(false);
     }
-  }, [onConfigChange, t]);
+  }, [importing, onConfigChange, t]);
 
   const handleClearAllData = useCallback(async () => {
+    if (clearing) return;
     if (!clearDataConfirm) {
       setClearDataConfirm(true);
       return;
@@ -96,7 +99,7 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
     setClearDataResult(null);
     try {
       await invoke('clear_all_data');
-      useAppStore.getState().resetRuntimeStateAfterDataReset();
+      useAppStore.getState().resetClipboardDataState();
       setClearDataResult({ success: true, message: t('export.clearSuccess') });
       setClearDataConfirm(false);
       if (onConfigChange) onConfigChange();
@@ -105,7 +108,7 @@ export default function useDataSecurityActions({ t, onConfigChange }) {
     } finally {
       setClearing(false);
     }
-  }, [clearDataConfirm, onConfigChange, t]);
+  }, [clearDataConfirm, clearing, onConfigChange, t]);
 
   return {
     lockHasPassword,

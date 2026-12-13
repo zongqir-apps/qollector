@@ -2,13 +2,26 @@ import { invoke } from '@tauri-apps/api/core';
 import { uploadToRelay } from '../../share/providers';
 import { encryptPayload } from '../../share/crypto';
 import { hydrateItemIfNeeded } from './itemHydration';
-import { buildItemDerivations } from './itemsIndex';
+import { applyItemPatchToState } from './itemPatchHelper.js';
 import { getShareCache, saveShareCache } from './shareCache';
 
 let shareRequestSeq = 0;
+let activeUploadController = null;
+
+const abortActiveUpload = () => {
+  if (activeUploadController) {
+    try {
+      activeUploadController.abort();
+    } catch {
+      // Ignore abort errors.
+    }
+    activeUploadController = null;
+  }
+};
 
 export const createShareActions = (set, get) => ({
   openShareModal: async (item) => {
+    abortActiveUpload();
     const requestSeq = ++shareRequestSeq;
     const latestItem = (item?.id && get().itemsById?.get(item.id)) || item;
     set({
@@ -62,7 +75,10 @@ export const createShareActions = (set, get) => ({
     const { shareModalItem: item, sharePendingData: itemData, shareConfig } = get();
     if (!item || !itemData) return;
 
+    abortActiveUpload();
     const requestSeq = ++shareRequestSeq;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeUploadController = controller;
     set({ sharePendingConfirm: false, shareLoading: true, shareError: null });
 
     try {
@@ -79,10 +95,11 @@ export const createShareActions = (set, get) => ({
         filename: itemData.filename,
       });
 
-      // 2. Upload to E2EE Relay
+      // 2. Upload to E2EE Relay (with abort & timeout protection)
       const { downloadUrl, ttlSeconds } = await uploadToRelay(
         shareConfig?.relay_url,
-        encrypted
+        encrypted,
+        { signal: controller?.signal },
       );
       if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item.id) return;
 
@@ -98,22 +115,9 @@ export const createShareActions = (set, get) => ({
         shareConfig?.relay_url,
       );
       if (updatedMetadata) {
-        set((state) => {
-          const nextItems = state.items.map((candidate) => (
-            candidate.id === fullItem.id ? { ...candidate, metadata: updatedMetadata } : candidate
-          ));
-          return {
-            items: nextItems,
-            ...buildItemDerivations(nextItems),
-            shareModalItem: state.shareModalItem?.id === fullItem.id
-              ? { ...state.shareModalItem, metadata: updatedMetadata }
-              : state.shareModalItem,
-            previewItem: state.previewItem?.id === fullItem.id
-              ? { ...state.previewItem, metadata: updatedMetadata }
-              : state.previewItem,
-            itemsRevision: state.itemsRevision + 1,
-          };
-        });
+        set((state) => applyItemPatchToState(state, fullItem.id, {
+          metadata: updatedMetadata,
+        }));
       }
 
       if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item.id) return;
@@ -128,10 +132,15 @@ export const createShareActions = (set, get) => ({
         shareLoading: false,
         sharePendingConfirm: true,
       });
+    } finally {
+      if (activeUploadController === controller) {
+        activeUploadController = null;
+      }
     }
   },
 
   closeShareModal: () => {
+    abortActiveUpload();
     shareRequestSeq += 1;
     set({
       shareModalItem: null,

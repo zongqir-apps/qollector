@@ -411,7 +411,8 @@
       "chatContextProbeUploadSuccess": "已成功同步发送到 Collector",
       "chatContextProbeLocalOcrCount": "({{count}} 条)",
       "chatContextProbeUploadFailed": "发送失败：{{error}}",
-      "chatContextProbePreview": "捕获画面实时预览："
+      "chatContextProbePreview": "捕获画面实时预览：",
+      "chatContextProbePreviewAlt": "聊天上下文截图预览"
     },
     "collector": {
       "title": "自托管分析收集",
@@ -519,6 +520,13 @@
     "closeHint": "Esc 关闭",
     "saving": "保存中...",
     "colorPanel": "颜色面板",
+    "colors": {
+      "default": "默认",
+      "amber": "琥珀",
+      "mint": "薄荷",
+      "sky": "天青",
+      "rose": "蔷薇"
+    },
     "failed": "添加失败: {{error}}"
   },
   "tag": {
@@ -528,7 +536,8 @@
       "text": "文本",
       "image": "图片",
       "file": "文件",
-      "link": "链接"
+      "link": "链接",
+      "code": "代码"
     }
   },
   "code": {
@@ -792,12 +801,14 @@
     "compareActionCopyBoth": "复制合并",
     "compareCopiedFeedback": "已复制 {{side}}",
     "compareMergedCopiedFeedback": "已复制 A + B 合并内容",
-    "comparePanelAutoOpened": "侧边面板已自动打开，可查看对比详情。"
+    "comparePanelAutoOpened": "侧边面板已自动打开，可查看对比详情。",
+    "compareTruncatedHint": "内容较长，差异高亮仅基于前 1600 字预览（复制仍为全文）"
   },
   "filePreview": {
     "loading": "加载预览...",
     "textTruncated": "仅显示前 10KB 内容",
     "fileTooLarge": "文件过大，无法预览",
+    "emptyFile": "空文件",
     "pdfFirstPage": "PDF 第一页预览",
     "pdfLoadFailed": "PDF 加载失败",
     "fileNotFound": "文件不存在",
@@ -852,8 +863,8 @@
     "step2Desc": "当前是迷你模式，很多功能看不到。强烈建议点击这个按钮切换到完整视图，体验全部功能！",
     "stepShowPanelTitle": "打开侧边面板",
     "stepShowPanelDesc": "侧边面板当前已隐藏。点击「下一步」展开侧边面板，体验预览与对比功能。",
-    "step3Title": "收起侧边面板",
-    "step3Desc": "不需要侧边面板时可以点这里收起，专注浏览历史流与收藏。",
+    "step3Title": "切换到迷你模式",
+    "step3Desc": "需要更轻巧的悬浮窗口时，可点这里切换到迷你模式，随时快速取用历史与收藏。",
     "step4Title": "调整窗口透明度",
     "step4Desc": "在标题栏上滚动鼠标滚轮，可以实时调整窗口透明度，打造你喜欢的视觉效果。",
     "step5Title": "窗口置顶",
@@ -935,7 +946,8 @@
   "preview": {
     "noItemSelected": "未选择条目",
     "selectHint": "在左侧点击或使用方向键选中条目以查看高保真预览与详情",
-    "backToList": "返回列表"
+    "backToList": "返回列表",
+    "moreActions": "操作"
   },
   "curl": {
     "badge": "cURL",
@@ -972,7 +984,8 @@
     "status": "状态",
     "time": "耗时",
     "size": "大小",
-    "error": "请求出错"
+    "error": "请求出错",
+    "requestFailed": "网络请求失败"
   },
   "transforms": {
     "unicodeDecode": "解码 Unicode",

@@ -20,7 +20,7 @@ function MarkdownView({
   );
 
   const handleContainerClick = useCallback((event) => {
-    const link = event.target.closest('a');
+    const link = event.target instanceof Element ? event.target.closest('a') : null;
     if (!link) return;
 
     event.preventDefault();

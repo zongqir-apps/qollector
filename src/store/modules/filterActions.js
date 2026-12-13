@@ -26,7 +26,9 @@ export const createFilterActions = (set, get) => ({
     let nextEntries = [];
     set((state) => {
       nextEntries = recordHistoryRecentSearch(state.historyRecentSearches, normalizedQuery);
-      persistHistoryRecentSearches(nextEntries);
+      if (!state.hasPassword) {
+        persistHistoryRecentSearches(nextEntries);
+      }
       return {
         historyRecentSearches: nextEntries,
       };
@@ -36,7 +38,9 @@ export const createFilterActions = (set, get) => ({
   removeHistoryRecentSearch: (query) => {
     set((state) => {
       const nextEntries = removeHistoryRecentSearch(state.historyRecentSearches, query);
-      persistHistoryRecentSearches(nextEntries);
+      if (!state.hasPassword) {
+        persistHistoryRecentSearches(nextEntries);
+      }
       return {
         historyRecentSearches: nextEntries,
       };
@@ -55,7 +59,9 @@ export const createFilterActions = (set, get) => ({
     let nextEntries = [];
     set((state) => {
       nextEntries = recordHistoryRecentSearch(state.collectionRecentSearches, normalizedQuery);
-      persistCollectionRecentSearches(nextEntries);
+      if (!state.hasPassword) {
+        persistCollectionRecentSearches(nextEntries);
+      }
       return {
         collectionRecentSearches: nextEntries,
       };
@@ -65,7 +71,9 @@ export const createFilterActions = (set, get) => ({
   removeCollectionRecentSearch: (query) => {
     set((state) => {
       const nextEntries = removeHistoryRecentSearch(state.collectionRecentSearches, query);
-      persistCollectionRecentSearches(nextEntries);
+      if (!state.hasPassword) {
+        persistCollectionRecentSearches(nextEntries);
+      }
       return {
         collectionRecentSearches: nextEntries,
       };
@@ -81,6 +89,28 @@ export const createFilterActions = (set, get) => ({
     state.selectedType === t ? {} : { selectedType: t, selectedItemIds: [] }
   )),
   setSelectedTags: (tags) => set({ selectedTags: tags, selectedItemIds: [] }),
+  setCollectionSelectedTags: (tagsOrUpdater) => set((state) => {
+    const next = typeof tagsOrUpdater === 'function'
+      ? tagsOrUpdater(state.collectionSelectedTags || [])
+      : tagsOrUpdater;
+    return {
+      collectionSelectedTags: Array.isArray(next) ? next : [],
+      selectedItemIds: [],
+    };
+  }),
+  toggleCollectionTag: (tag) => {
+    const normalized = typeof tag === 'string' ? tag.trim() : '';
+    if (!normalized) return;
+    set((state) => {
+      const current = Array.isArray(state.collectionSelectedTags) ? state.collectionSelectedTags : [];
+      return {
+        collectionSelectedTags: current.includes(normalized)
+          ? current.filter((value) => value !== normalized)
+          : [...current, normalized],
+        selectedItemIds: [],
+      };
+    });
+  },
   setShowFavoritesOnly: (v) => set((state) => {
     const next = resolveBooleanUpdate(v, state.showFavoritesOnly);
     return next === state.showFavoritesOnly

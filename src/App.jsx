@@ -37,7 +37,7 @@ function AppLockGate({ children }) {
         <LockScreen
           onUnlock={() => {
             setIsLocked(false);
-            loadConfigs({ applyStartupView: true }).catch(() => {});
+            loadConfigs({ applyStartupView: true, allowUnlock: true }).catch(() => {});
             loadItems();
           }}
         />
@@ -93,7 +93,6 @@ function AppUiOverlayHost({
   const showSettings = useAppStore((s) => s.showSettings);
   const showEditModal = useAppStore((s) => s.showEditModal);
   const editingItem = useAppStore((s) => s.editingItem);
-  const editModalMode = useAppStore((s) => s.editModalMode);
   const editModalInitialFocus = useAppStore((s) => s.editModalInitialFocus);
   const isMiniMode = useAppStore((s) => s.isMiniMode);
   const themeMode = useAppStore((s) => s.themeMode);
@@ -139,7 +138,6 @@ function AppUiOverlayHost({
         <Suspense fallback={null}>
           <EditModal
             item={editingItem}
-            mode={editModalMode}
             initialFocus={editModalInitialFocus}
             isMiniMode={isMiniMode}
             onSave={handleEditModalSave}
@@ -151,6 +149,7 @@ function AppUiOverlayHost({
       {shareModalItem && (
         <Suspense fallback={null}>
           <ShareModal
+            key={shareModalItem.id}
             item={shareModalItem}
             shareResult={shareResult}
             shareLoading={shareLoading}
@@ -217,6 +216,7 @@ function App() {
     t,
     i18n,
     showAppFeedback,
+    showShortcutHelp,
     setShowShortcutHelp,
   });
 

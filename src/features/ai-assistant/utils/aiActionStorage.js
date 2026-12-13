@@ -68,6 +68,78 @@ export const CODE_LOG_AI_ACTIONS = Object.freeze([
   },
 ]);
 
+const EN_DEFAULT_AI_ACTIONS = Object.freeze([
+  {
+    id: 'builtin_summary',
+    name: 'Key Points',
+    prompt:
+      'Extract and summarize the key points and main conclusions from this content in clear, prioritized bullets. Be concise and direct.',
+    isPreset: true,
+    category: 'text',
+    order: 0,
+  },
+  {
+    id: 'builtin_polish',
+    name: 'Polish Text',
+    prompt:
+      'Polish and clean up this text: remove repetition and filler, fix typos and grammar, and format it cleanly while preserving the original meaning.',
+    isPreset: true,
+    category: 'text',
+    order: 1,
+  },
+  {
+    id: 'builtin_explain',
+    name: 'Plain Explain',
+    prompt:
+      'Explain the core meaning, background, and logic of this content in plain, everyday language that a non-specialist can understand immediately.',
+    isPreset: true,
+    category: 'text',
+    order: 2,
+  },
+]);
+
+const EN_CODE_LOG_AI_ACTIONS = Object.freeze([
+  {
+    id: 'builtin_code_explain',
+    name: 'Explain Code',
+    prompt:
+      'Clearly explain the execution flow, key inputs, and design intent of this code or command.',
+    isPreset: true,
+    category: 'code_log',
+    order: 0,
+  },
+  {
+    id: 'builtin_debug_diagnose',
+    name: 'Diagnose Bug',
+    prompt:
+      'Analyze the root cause of this error log, stack trace, or code defect, pinpoint where it occurs, and provide a concrete fix or troubleshooting steps.',
+    isPreset: true,
+    category: 'code_log',
+    order: 1,
+  },
+  {
+    id: 'builtin_code_refactor',
+    name: 'Refactor Code',
+    prompt:
+      'Refactor this code for clarity and robustness: remove code smells, improve naming and edge-case handling, and output the complete improved code.',
+    isPreset: true,
+    category: 'code_log',
+    order: 2,
+  },
+]);
+
+function isEnglishLanguage(language) {
+  return typeof language === 'string' && language.trim().length > 0 && !language.toLowerCase().startsWith('zh');
+}
+
+function getLocalizedPresets(detectedMode, language) {
+  const useEnglish = isEnglishLanguage(language);
+  if (detectedMode === 'code_log') {
+    return useEnglish ? EN_CODE_LOG_AI_ACTIONS : CODE_LOG_AI_ACTIONS;
+  }
+  return useEnglish ? EN_DEFAULT_AI_ACTIONS : DEFAULT_AI_ACTIONS;
+}
+
 /**
  * 轻量且高准确率的内容特征探测器
  * 判断文本是否属于代码片段、执行命令、异常堆栈或格式化数据
@@ -217,16 +289,16 @@ function saveCustomActions(actions) {
  * @param {string} [options.mode] 'auto' | 'text' | 'code_log'
  * @param {string} [options.sourceText] 当前卡片文本
  * @param {string} [options.sourceType] 当前卡片类型
+ * @param {string} [options.language] 当前界面语言
  */
 export function getAiActions(options = {}) {
-  const { mode = 'auto', sourceText = '', sourceType = 'text' } =
+  const { mode = 'auto', sourceText = '', sourceType = 'text', language = 'zh-CN' } =
     typeof options === 'string' ? { mode: options } : options;
 
   const detectedMode =
     mode === 'auto' ? detectContentType(sourceText, sourceType) : mode;
 
-  const basePresets =
-    detectedMode === 'code_log' ? CODE_LOG_AI_ACTIONS : DEFAULT_AI_ACTIONS;
+  const basePresets = getLocalizedPresets(detectedMode, language);
 
   const overrides = getPresetOverrides();
   const customActions = getCustomActions();
@@ -330,24 +402,26 @@ export function deleteAiAction(id) {
 /**
  * 恢复指定预设动作的默认提示词与名称
  */
-export function resetAiAction(id) {
+export function resetAiAction(id, language = 'zh-CN') {
   const overrides = getPresetOverrides();
   if (overrides[id]) {
     delete overrides[id];
     savePresetOverrides(overrides);
   }
 
-  const allPresets = [...DEFAULT_AI_ACTIONS, ...CODE_LOG_AI_ACTIONS];
+  const allPresets = isEnglishLanguage(language)
+    ? [...EN_DEFAULT_AI_ACTIONS, ...EN_CODE_LOG_AI_ACTIONS]
+    : [...DEFAULT_AI_ACTIONS, ...CODE_LOG_AI_ACTIONS];
   return allPresets.find((p) => p.id === id) || null;
 }
 
 /**
  * 重置当前情境下的所有预设覆盖，恢复为初始默认
  */
-export function resetAllAiActions(mode = 'auto') {
+export function resetAllAiActions(mode = 'auto', language = 'zh-CN') {
   // 清除预设覆盖
   if (typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.removeItem(AI_PRESET_OVERRIDES_KEY);
   }
-  return getAiActions({ mode });
+  return getAiActions({ mode, language });
 }

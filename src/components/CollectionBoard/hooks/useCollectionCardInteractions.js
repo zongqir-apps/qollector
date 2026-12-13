@@ -6,6 +6,7 @@ import {
 import {
   SORT_MODE_LONG_PRESS_MOVE_PX,
   SORT_MODE_LONG_PRESS_MS,
+  shouldIgnoreCardDoubleClickTarget,
   shouldIgnoreLongPressTarget,
 } from '../../../utils/previewInteractionPolicy';
 import { hasActiveModalOverlay } from '../../../utils/domHelpers';
@@ -21,7 +22,10 @@ const moveItemInArray = (list, fromIndex, toIndex) => {
 export default function useCollectionCardInteractions({
   isMiniMode,
   backendItems,
+  collectionItems = backendItems,
   setBackendItems,
+  onReorderStart = null,
+  onReorderEnd = null,
   selectedItemIds,
   selectedItemIdSet,
   collectionGridRef,
@@ -45,7 +49,9 @@ export default function useCollectionCardInteractions({
   const collectionSortEntryToastTimerRef = useRef(null);
   const collectionSortLongPressPointerRef = useRef({ pointerId: null, x: 0, y: 0 });
   const suppressNextCardClickRef = useRef(false);
+  const selectionAnchorIndexRef = useRef(-1);
   const reorderSeqRef = useRef(0);
+  const reorderQueueRef = useRef(Promise.resolve());
   const isMountedRef = useRef(true);
 
   const isCollectionSortMode = !isMiniMode && collectionSortMode;
@@ -188,18 +194,27 @@ export default function useCollectionCardInteractions({
     const orderedIds = nextOrderedItems
       .filter((item) => item.is_favorite !== false)
       .map((item) => item.id);
-    reorderCollectionFavoriteItems(orderedIds).catch(async (error) => {
-      console.error('[CollectionBoard] persist favorite order failed:', error);
-      if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
-      try {
-        const latest = await getCollectionFavoriteItems();
-        if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
-        setBackendItems(Array.isArray(latest) ? latest : []);
-      } catch (refreshError) {
-        console.error('[CollectionBoard] refresh favorite items after reorder failed:', refreshError);
-      }
-    });
-  }, [backendItems, setBackendItems]);
+    onReorderStart?.();
+    reorderQueueRef.current = reorderQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await reorderCollectionFavoriteItems(orderedIds);
+        } catch (error) {
+          console.error('[CollectionBoard] persist favorite order failed:', error);
+          if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
+          try {
+            const latest = await getCollectionFavoriteItems();
+            if (!isMountedRef.current || seq !== reorderSeqRef.current) return;
+            setBackendItems(Array.isArray(latest) ? latest : []);
+          } catch (refreshError) {
+            console.error('[CollectionBoard] refresh favorite items after reorder failed:', refreshError);
+          }
+        } finally {
+          onReorderEnd?.();
+        }
+      });
+  }, [backendItems, onReorderEnd, onReorderStart, setBackendItems]);
 
   const handleOpenContextMenuFromKeyboard = useCallback((item, index, keyboardEvent) => {
     if (!item || !onOpenContextMenu) return;
@@ -282,6 +297,9 @@ export default function useCollectionCardInteractions({
   ]);
 
   const handleCollectionCardClick = useCallback((item, event) => {
+    if (shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)) {
+      return;
+    }
     if (suppressNextCardClickRef.current) {
       suppressNextCardClickRef.current = false;
       event.preventDefault();
@@ -291,15 +309,35 @@ export default function useCollectionCardInteractions({
     clearCollectionCardClickTimer();
     setActiveItemId(item.id);
     setOpenColorPickerItemId(null);
+    const clickedIndex = collectionItems.findIndex((candidate) => candidate.id === item.id);
+    if (event.shiftKey && clickedIndex >= 0) {
+      event.preventDefault();
+      const anchor = selectionAnchorIndexRef.current >= 0
+        ? Math.min(collectionItems.length - 1, selectionAnchorIndexRef.current)
+        : clickedIndex;
+      const start = Math.min(anchor, clickedIndex);
+      const end = Math.max(anchor, clickedIndex);
+      const rangeIds = collectionItems.slice(start, end + 1).map((candidate) => candidate.id);
+      if (rangeIds.length > 0) {
+        onSetSelectedItemIds?.(rangeIds);
+        selectionAnchorIndexRef.current = anchor;
+      }
+      return;
+    }
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
+      if (clickedIndex >= 0) selectionAnchorIndexRef.current = clickedIndex;
       onToggleSelectItem?.(item.id);
       return;
     }
     if (selectedItemIds.length > 0) {
       event.preventDefault();
+      if (clickedIndex >= 0) selectionAnchorIndexRef.current = clickedIndex;
       onToggleSelectItem?.(item.id);
       return;
+    }
+    if (clickedIndex >= 0) {
+      selectionAnchorIndexRef.current = clickedIndex;
     }
     if (isCollectionSortMode) {
       return;
@@ -312,9 +350,11 @@ export default function useCollectionCardInteractions({
   }, [
     clearCollectionCardClickTimer,
     clearCollectionSortLongPressTimer,
+    collectionItems,
     handleCardClickSequence,
     isCollectionSortMode,
     onOpenPreview,
+    onSetSelectedItemIds,
     onToggleSelectItem,
     selectedItemIds.length,
     setActiveItemId,

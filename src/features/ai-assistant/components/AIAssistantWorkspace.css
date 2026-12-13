@@ -61,7 +61,7 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
   flex-shrink: 0;
 }
 
@@ -106,7 +106,7 @@
   font-size: 11px;
   font-weight: 500;
   flex-shrink: 0;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-scenario-badge.code-mode {
@@ -141,7 +141,7 @@
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-close-btn:hover {
@@ -201,7 +201,7 @@
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-chip:hover {
@@ -271,7 +271,7 @@
   padding: 0;
   margin: 0;
   overflow: hidden;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-chip:hover .ai-workspace-chip-edit-btn {
@@ -312,7 +312,7 @@
   background: var(--surface-muted);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-track-icon-btn:hover,
@@ -343,7 +343,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  animation: aiWorkspaceFadeIn var(--motion-fast) var(--ease-out);
+  animation: aiWorkspaceFadeIn var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-dropdown-item {
@@ -358,7 +358,7 @@
   font-size: 12px;
   text-align: left;
   cursor: pointer;
-  transition: background var(--motion-fast) var(--ease-out);
+  transition: background var(--motion-fast) var(--ease-standard);
   white-space: nowrap;
 }
 
@@ -402,7 +402,7 @@
   font-size: 11px;
   cursor: pointer;
   gap: 8px;
-  transition: color var(--motion-fast) var(--ease-out);
+  transition: color var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-source-toggle:hover {
@@ -493,7 +493,7 @@
   color: var(--text-primary);
   font-size: 12px;
   cursor: pointer;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-retry-btn:hover {
@@ -607,7 +607,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
   white-space: nowrap;
 }
 
@@ -666,7 +666,7 @@
   justify-content: center;
   z-index: 200;
   padding: 16px;
-  animation: aiWorkspaceFadeIn var(--motion-fast) var(--ease-out);
+  animation: aiWorkspaceFadeIn var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-modal-card {
@@ -706,7 +706,7 @@
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-modal-close:hover {
@@ -742,7 +742,7 @@
   color: var(--text-primary);
   font-size: 12px;
   outline: none;
-  transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-modal-input:focus {
@@ -761,7 +761,7 @@
   outline: none;
   resize: vertical;
   min-height: 80px;
-  transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-modal-textarea:focus {
@@ -808,7 +808,7 @@
   font-weight: 500;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: all var(--motion-fast) var(--ease-out);
+  transition: all var(--motion-fast) var(--ease-standard);
 }
 
 .ai-workspace-modal-btn.secondary {
@@ -868,22 +868,30 @@
   }
 
   .ai-workspace-footer-actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     width: 100%;
   }
 
   .ai-workspace-footer-actions .ai-workspace-btn {
-    padding: 0 6px;
+    flex: 1 1 88px;
+    min-width: 0;
+    padding: 4px 8px;
     font-size: 11px;
-    height: 30px;
+    min-height: 30px;
+    height: auto;
     justify-content: center;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
     border-radius: 9999px;
   }
 
   .ai-workspace-modal-card {
     max-width: 100%;
-    border-radius: var(--radius-md, 10px);
+    max-height: 100%;
+    overflow-y: auto;
+    border-radius: var(--radius-md);
   }
 }

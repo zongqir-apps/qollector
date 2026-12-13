@@ -1,5 +1,6 @@
 import { memo, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { getOverlayPortalTarget } from '../../utils/domHelpers';
 import { useTranslation } from 'react-i18next';
 import {
   CheckSquare,
@@ -175,7 +176,11 @@ function HistoryContextMenu({
 
     const viewportWidth = window.innerWidth || 0;
     const viewportHeight = window.innerHeight || 0;
-    const estimatedHeight = estimateMenuHeight(entries) + (isMulti ? 30 : 0);
+    const hasHeader = isMulti || state?.scope === 'collection';
+    const estimatedHeight = Math.min(
+      estimateMenuHeight(entries) + (hasHeader ? 30 : 0),
+      Math.max(120, viewportHeight - VIEWPORT_PADDING * 2),
+    );
     const rawX = Number(state?.x || 0);
     const rawY = Number(state?.y || 0);
 
@@ -189,9 +194,10 @@ function HistoryContextMenu({
     );
 
     return { left, top };
-  }, [entries, isMulti, item, state?.x, state?.y]);
+  }, [entries, isMulti, item, state?.scope, state?.x, state?.y]);
 
-  if (!item || typeof document === 'undefined') return null;
+  const portalTarget = getOverlayPortalTarget();
+  if (!item || !portalTarget) return null;
 
   return createPortal(
     <div
@@ -238,7 +244,7 @@ function HistoryContextMenu({
         );
       })}
     </div>,
-    document.body,
+    portalTarget,
   );
 }
 

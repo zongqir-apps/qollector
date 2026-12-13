@@ -186,7 +186,9 @@ export default function useHistoryBackendSearch({
     });
   }, []);
 
-  const isBackendSearchPending = isBackendQueryActive && (isSearching || backendSearchResults === null);
+  // Only block-render spinner on initial fetch for a new query/filter; keep Virtuoso mounted
+  // during pagination expansion (limit 200 -> 400) and background itemsRevision refreshes.
+  const isBackendSearchPending = isBackendQueryActive && backendSearchResults === null;
 
   useEffect(() => {
     // CollectionBoard owns its own decoupled backend filter query; skip duplicate query in collection mode.
@@ -229,8 +231,10 @@ export default function useHistoryBackendSearch({
     return () => clearTimeout(timer);
   }, [tagSearchQuery]);
 
+  const shouldComputeTagCatalog = (!showFavoritesOnly && showTagFilter) || Boolean(hasQuickTagPopover);
+
   useEffect(() => {
-    if (showFavoritesOnly || (!showTagFilter && !hasQuickTagPopover)) {
+    if (!shouldComputeTagCatalog) {
       return undefined;
     }
 
@@ -252,9 +256,7 @@ export default function useHistoryBackendSearch({
     return () => {
       cancelled = true;
     };
-  }, [debouncedTagSearchQuery, showFavoritesOnly, showTagFilter, hasQuickTagPopover, itemsRevision]);
-
-  const shouldComputeTagCatalog = !showFavoritesOnly && (showTagFilter || hasQuickTagPopover);
+  }, [debouncedTagSearchQuery, shouldComputeTagCatalog, itemsRevision]);
 
   const pureUserTags = useMemo(() => {
     if (!shouldComputeTagCatalog) return [];

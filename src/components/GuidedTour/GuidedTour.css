@@ -2,7 +2,7 @@
 .tour-overlay {
   position: fixed;
   inset: 0;
-  z-index: 10001;
+  z-index: var(--z-tour);
   pointer-events: none;
 }
 
@@ -28,13 +28,15 @@
 /* ========== Tooltip ========== */
 .tour-tooltip {
   position: absolute;
-  max-width: 320px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   background: var(--control-panel-bg);
   color: var(--text-primary);
   border-radius: 12px;
   padding: 18px 20px 14px;
   box-shadow: 0 8px 32px color-mix(in srgb, var(--shadow-lg) 66%, transparent);
-  z-index: 10002;
+  z-index: calc(var(--z-tour) + 1);
   animation: tooltipIn var(--motion-pop) var(--ease-standard);
   pointer-events: auto;
 }
@@ -92,14 +94,16 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  max-width: 380px;
+  max-width: min(380px, calc(100vw - 24px));
   width: 90%;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   background: var(--control-panel-bg);
   color: var(--text-primary);
   border-radius: 16px;
-  padding: 28px 28px 20px;
+  padding: 24px 20px 18px;
   box-shadow: 0 12px 48px color-mix(in srgb, var(--shadow-xl) 72%, transparent);
-  z-index: 10002;
+  z-index: calc(var(--z-tour) + 1);
   text-align: center;
   animation: tooltipIn var(--motion-slow) var(--ease-standard);
   pointer-events: auto;
@@ -135,10 +139,23 @@
 /* ========== Navigation ========== */
 .tour-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-top: 4px;
+}
+
+@media (max-width: 420px) {
+  .tour-nav {
+    row-gap: 10px;
+  }
+
+  .tour-nav .tour-progress {
+    order: -1;
+    width: 100%;
+    justify-content: center;
+  }
 }
 
 .tour-nav-btn {

@@ -49,6 +49,7 @@ const useAppStore = create((set, get) => ({
 
   loadConfigs: createLoadConfigsAction({
     set,
+    get,
     invoke,
     applyAccentColor,
     onLanguageSync: (lang) => {
@@ -85,8 +86,8 @@ const useAppStore = create((set, get) => ({
 
   ...createUpdaterActions(set, get),
 
-  ...createUiActions(set),
-  ...createRuntimeActions(set, clearHistorySnapshot),
+  ...createUiActions(set, get),
+  ...createRuntimeActions(set, clearHistorySnapshot, get),
 }));
 
 export default useAppStore;

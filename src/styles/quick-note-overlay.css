@@ -52,7 +52,7 @@
 .quick-note-overlay {
   position: fixed;
   inset: 0;
-  z-index: 12000;
+  z-index: var(--z-quick-note);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -241,8 +241,8 @@
 
 .quick-note-card-textarea {
   width: 100%;
-  flex: 1;
-  min-height: 420px;
+  flex: 1 1 0;
+  min-height: 120px;
   padding: 8px 2px 4px;
   border: 0;
   resize: none;
@@ -360,7 +360,7 @@
 }
 
 .quick-note-overlay.mini .quick-note-card-textarea {
-  min-height: 300px;
+  min-height: 120px;
 }
 
 @media (max-width: 560px) {

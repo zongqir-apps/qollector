@@ -28,7 +28,9 @@ export const createNoteActions = (set, get) => ({
         updated_at: updatedAt,
       }, {
         reorder: true,
-        extraState: { editingNoteId: null, editNote: '' },
+        extraState: state.editingNoteId === updatedItem.id
+          ? { editingNoteId: null, editNote: '' }
+          : {},
       }));
     } catch (error) {
       console.error('保存备注失败:', error);

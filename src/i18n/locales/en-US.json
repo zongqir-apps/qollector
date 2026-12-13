@@ -425,7 +425,8 @@
       "chatContextProbeUploadSuccess": "Successfully synced to Collector",
       "chatContextProbeLocalOcrCount": "({{count}} msgs)",
       "chatContextProbeUploadFailed": "Upload failed: {{error}}",
-      "chatContextProbePreview": "Captured snapshot preview:"
+      "chatContextProbePreview": "Captured snapshot preview:",
+      "chatContextProbePreviewAlt": "Captured chat context preview"
     },
     "collector": {
       "title": "Self-hosted analysis collector",
@@ -533,6 +534,13 @@
     "closeHint": "Esc to close",
     "saving": "Saving...",
     "colorPanel": "Color panel",
+    "colors": {
+      "default": "Default",
+      "amber": "Amber",
+      "mint": "Mint",
+      "sky": "Sky",
+      "rose": "Rose"
+    },
     "failed": "Add failed: {{error}}"
   },
   "tag": {
@@ -542,7 +550,8 @@
       "text": "Text",
       "image": "Image",
       "file": "File",
-      "link": "Link"
+      "link": "Link",
+      "code": "Code"
     }
   },
   "code": {
@@ -806,12 +815,14 @@
     "compareActionCopyBoth": "Copy merged",
     "compareCopiedFeedback": "{{side}} copied",
     "compareMergedCopiedFeedback": "Merged A + B content copied",
-    "comparePanelAutoOpened": "Side panel opened automatically for compare details."
+    "comparePanelAutoOpened": "Side panel opened automatically for compare details.",
+    "compareTruncatedHint": "Long content truncated to first 1,600 chars for diff preview (copy still uses full text)."
   },
   "filePreview": {
     "loading": "Loading preview...",
     "textTruncated": "Showing first 10KB only",
     "fileTooLarge": "File too large to preview",
+    "emptyFile": "Empty file",
     "pdfFirstPage": "PDF first page preview",
     "pdfLoadFailed": "PDF load failed",
     "fileNotFound": "File not found",
@@ -866,8 +877,8 @@
     "step2Desc": "You're in mini mode — many features are hidden. We strongly recommend clicking this button to switch to full view and explore everything!",
     "stepShowPanelTitle": "Open Side Panel",
     "stepShowPanelDesc": "The side panel is currently hidden. Click \"Next\" to open it and explore preview and comparison features.",
-    "step3Title": "Collapse Side Panel",
-    "step3Desc": "Don't need the side panel? Click here to close it and focus on browsing history and favorites.",
+    "step3Title": "Switch to Mini Mode",
+    "step3Desc": "Click here whenever you want a compact floating window for fast access to your history and favorites.",
     "step4Title": "Adjust Window Opacity",
     "step4Desc": "Scroll the mouse wheel on the title bar to adjust window transparency in real time.",
     "step5Title": "Pin Window",
@@ -935,7 +946,8 @@
   "preview": {
     "noItemSelected": "No item selected",
     "selectHint": "Click or use arrow keys on the left to select an item for high-fidelity preview and details",
-    "backToList": "Back to list"
+    "backToList": "Back to list",
+    "moreActions": "Actions"
   },
   "curl": {
     "badge": "cURL",
@@ -972,7 +984,8 @@
     "status": "Status",
     "time": "Time",
     "size": "Size",
-    "error": "Request Error"
+    "error": "Request Error",
+    "requestFailed": "Network request failed"
   },
   "transforms": {
     "unicodeDecode": "Decode Unicode",

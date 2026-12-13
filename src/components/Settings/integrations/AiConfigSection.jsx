@@ -209,7 +209,7 @@ function AiConfigSection({
             <label className="sg-row setting-toggle-row">
               <span className="toggle-label-group">
                 <span className="toggle-label">{t('settings.ai.autoTranslate.enabled')}</span>
-                <span className="toggle-description" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                <span className="toggle-description" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                   {t('settings.ai.autoTranslate.description')}
                 </span>
               </span>
@@ -240,7 +240,7 @@ function AiConfigSection({
                     </option>
                   ))}
                 </select>
-                <ArrowRight size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <ArrowRight size={16} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
                 <select
                   value={aiConfig.auto_translate_target_lang || 'zh-CN'}
                   onChange={(e) => onChangeAutoTranslateTargetLang(e.target.value)}
@@ -254,7 +254,7 @@ function AiConfigSection({
                   ))}
                 </select>
               </div>
-              <small className="setting-hint" style={{ color: 'var(--text-muted)', marginTop: '4px' }}>
+              <small className="setting-hint" style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>
                 {t('settings.ai.autoTranslate.hint')}
               </small>
             </div>

@@ -149,7 +149,7 @@
 
 .markdown-truncated-notice {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   border-top: 1px dashed var(--border-color);
   padding-top: 8px;
   margin-top: 12px;

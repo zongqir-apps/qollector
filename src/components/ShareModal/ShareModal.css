@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   background: var(--shadow-overlay);
-  z-index: 9999;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -52,7 +52,7 @@
   flex-direction: column;
   align-items: center;
   min-height: 200px;
-  justify-content: center;
+  justify-content: safe center;
 }
 
 .share-loading {
@@ -420,7 +420,13 @@
     padding: 14px 12px;
     min-height: 0;
     flex: 1;
+    justify-content: flex-start;
     overflow-y: auto;
+  }
+
+  .share-modal-body > * {
+    margin-top: auto;
+    margin-bottom: auto;
   }
 
   .share-qr-image {

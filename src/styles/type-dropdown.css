@@ -49,7 +49,7 @@
   max-width: 236px;
   max-height: var(--filter-dropdown-max-height);
   overflow: hidden;
-  z-index: 10000;
+  z-index: var(--z-popover);
   animation: typeDropdownSlide var(--motion-fast) var(--ease-standard);
 }
 

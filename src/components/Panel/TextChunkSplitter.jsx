@@ -48,7 +48,8 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
   const handleCopy = async (chunk, e) => {
     e?.stopPropagation();
     if (onCopyChunk) {
-      await onCopyChunk(chunk.content);
+      const ok = await onCopyChunk(chunk.content);
+      if (ok === false) return;
     }
     if (!mountedRef.current) return;
     setCopiedIndex(chunk.index);
@@ -86,7 +87,8 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
         setDispatchStep(chunk.index);
         const frame = `---QOLLECT-CHUNK:v1:${sessionId}:${chunk.index}:${total}---\n${chunk.content}\n---QOLLECT-CHUNK-END---`;
         if (onCopyChunk) {
-          await onCopyChunk(frame);
+          const ok = await onCopyChunk(frame);
+          if (ok === false) return;
         }
         if (!mountedRef.current || dispatchTokenRef.current !== myToken) return;
         if (i < total - 1) {

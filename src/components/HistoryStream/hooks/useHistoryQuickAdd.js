@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import useAppStore from '../../../store/useAppStore';
 import { QUICK_INPUT_SOURCE } from '../../../utils/sourceConstants';
 
 export default function useHistoryQuickAdd({
@@ -14,6 +15,8 @@ export default function useHistoryQuickAdd({
   focusSearchInput,
 }) {
   const quickAddFeedbackTimerRef = useRef(null);
+  const focusRafRef = useRef(null);
+  const mountedRef = useRef(true);
   const addFromSearchButtonRef = useRef(null);
   const addToHistoryFromSearchButtonRef = useRef(null);
   const quickAddPendingRef = useRef(false);
@@ -38,19 +41,38 @@ export default function useHistoryQuickAdd({
     quickAddFeedbackTimerRef.current = null;
   }, []);
 
-  useEffect(() => () => {
-    clearQuickAddFeedbackTimer();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearQuickAddFeedbackTimer();
+      if (focusRafRef.current != null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
   }, [clearQuickAddFeedbackTimer]);
 
   const showQuickAddFeedback = useCallback((payload, duration = 2200) => {
+    if (!mountedRef.current) return;
     clearQuickAddFeedbackTimer();
     setQuickAddFeedback(payload);
     if (duration <= 0) return;
     quickAddFeedbackTimerRef.current = setTimeout(() => {
-      setQuickAddFeedback(null);
+      if (mountedRef.current) setQuickAddFeedback(null);
       quickAddFeedbackTimerRef.current = null;
     }, duration);
   }, [clearQuickAddFeedbackTimer]);
+
+  const scheduleFocusSearchInput = useCallback(() => {
+    if (focusRafRef.current != null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      if (mountedRef.current) focusSearchInput();
+    });
+  }, [focusSearchInput]);
 
   const addFromSearchQuery = useMemo(
     () => debouncedSearchQuery.trim(),
@@ -100,9 +122,7 @@ export default function useHistoryQuickAdd({
         undoable: true,
       }, 5000);
 
-      requestAnimationFrame(() => {
-        focusSearchInput();
-      });
+      scheduleFocusSearchInput();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error || '');
       showQuickAddFeedback({
@@ -114,14 +134,16 @@ export default function useHistoryQuickAdd({
       }, 2600);
     } finally {
       quickAddPendingRef.current = false;
-      setQuickAddPending(false);
-      setQuickAddMode(null);
+      if (mountedRef.current) {
+        setQuickAddPending(false);
+        setQuickAddMode(null);
+      }
     }
   }, [
     addFromSearchQuery,
     clearQuickAddFeedbackTimer,
-    focusSearchInput,
     loadItems,
+    scheduleFocusSearchInput,
     setFocusedIndex,
     setSearchQuery,
     showQuickAddFeedback,
@@ -132,7 +154,7 @@ export default function useHistoryQuickAdd({
     addSearchQuery({
       autoFavorite: true,
       mode: 'favorite',
-      successMessage: t('search.empty.addedToFavorites', { defaultValue: t('search.empty.addedToWorkbench') }),
+      successMessage: t('search.empty.addedToFavorites'),
     })
   ), [addSearchQuery, t]);
 
@@ -154,8 +176,10 @@ export default function useHistoryQuickAdd({
     setQuickAddUndoPending(true);
     clearQuickAddFeedbackTimer();
     try {
-      await invoke('delete_item', { id: itemId });
-      await loadItems();
+      const deleted = await useAppStore.getState().deleteItem({ id: itemId });
+      if (!deleted) {
+        throw new Error(t('item.unknown'));
+      }
       showQuickAddFeedback({
         type: 'info',
         message: t('search.empty.undoAddSuccess'),
@@ -163,9 +187,7 @@ export default function useHistoryQuickAdd({
         itemId: null,
         undoable: false,
       }, 1800);
-      requestAnimationFrame(() => {
-        focusSearchInput();
-      });
+      scheduleFocusSearchInput();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error || '');
       showQuickAddFeedback({
@@ -177,13 +199,14 @@ export default function useHistoryQuickAdd({
       }, 2600);
     } finally {
       quickAddUndoPendingRef.current = false;
-      setQuickAddUndoPending(false);
+      if (mountedRef.current) {
+        setQuickAddUndoPending(false);
+      }
     }
   }, [
     clearQuickAddFeedbackTimer,
-    focusSearchInput,
-    loadItems,
     quickAddUndoItemId,
+    scheduleFocusSearchInput,
     showQuickAddFeedback,
     t,
   ]);

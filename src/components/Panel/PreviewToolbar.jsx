@@ -205,7 +205,7 @@ function PreviewToolbar({
                 try {
                   await onGenerateAITags(item);
                 } catch (error) {
-                  const msg = typeof error === 'string' ? error : String(error?.message || error || 'Unknown error');
+                  const msg = typeof error === 'string' ? error : String(error?.message || error || t('item.unknown'));
                   showPreviewToast(t('item.aiTagFailed', { error: msg }), 3000);
                 }
               }}
@@ -230,11 +230,11 @@ function PreviewToolbar({
               type="button"
               className={`preview-tool-btn tool-more-btn ${effectiveShowSecondaryTools ? 'active' : ''}`}
               onClick={() => setShowSecondaryTools((prev) => !prev)}
-              title={t('workbench.moreActions')}
+              title={t('preview.moreActions')}
               aria-pressed={effectiveShowSecondaryTools}
             >
               <MoreHorizontal size={14} />
-              <span>{t('workbench.moreActions')}</span>
+              <span>{t('preview.moreActions')}</span>
             </button>
           )}
           {shouldShowOpenButton && (

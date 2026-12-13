@@ -25,7 +25,15 @@ export default function useCollectionBackendData({
   isMiniMode,
   deletedItemIds,
 }) {
-  const [selectedCollectionTags, setSelectedCollectionTags] = useState([]);
+  const selectedCollectionTags = useAppStore((s) => s.collectionSelectedTags);
+  const setSelectedCollectionTags = useAppStore((s) => s.setCollectionSelectedTags);
+  const inFlightReorderCountRef = useRef(0);
+  const markReorderStart = useCallback(() => {
+    inFlightReorderCountRef.current += 1;
+  }, []);
+  const markReorderEnd = useCallback(() => {
+    inFlightReorderCountRef.current = Math.max(0, inFlightReorderCountRef.current - 1);
+  }, []);
   const [collectionTagQuery, setCollectionTagQuery] = useState('');
   const [debouncedCollectionTagQuery, setDebouncedCollectionTagQuery] = useState('');
   const [backendCollectionUserTags, setBackendCollectionUserTags] = useState([]);
@@ -92,10 +100,15 @@ export default function useCollectionBackendData({
   const activeLoadKey = `${itemsRevision}:${collectionRefreshNonce}`;
 
   useEffect(() => {
+    // Skip overwriting optimistic drag-and-drop ordering while a reorder IPC is still in flight;
+    // the reorder queue triggers a clean sync after settling.
+    if (inFlightReorderCountRef?.current > 0) {
+      return undefined;
+    }
     let cancelled = false;
     getCollectionFavoriteItems()
       .then((results) => {
-        if (cancelled) return;
+        if (cancelled || inFlightReorderCountRef?.current > 0) return;
         const freshList = Array.isArray(results) ? results : [];
         const deletedSet = new Set(useAppStore.getState().deletedItemIds || []);
         const freshIds = new Set(freshList.map((item) => item.id));
@@ -140,7 +153,7 @@ export default function useCollectionBackendData({
     return () => {
       cancelled = true;
     };
-  }, [activeLoadKey, collectionRefreshNonce]);
+  }, [activeLoadKey, collectionRefreshNonce, inFlightReorderCountRef]);
 
   const backendItems = loadState.items;
   // Only report blocking loading state on initial load or explicit user retry;
@@ -306,9 +319,10 @@ export default function useCollectionBackendData({
     collectionBackendFilterRequest.shouldQueryBackend
     && (filterState.criteriaKey !== activeFilterCriteriaKey || filterState.retryNonce !== collectionRefreshNonce)
   );
+  // Keep previous matched IDs while a new filter query is in flight so rapid keystrokes/tag toggles
+  // never flash the full unfiltered favorites list; on filter error, never silently fall back to unfiltered items.
   const backendFilteredFavoriteIds = collectionBackendFilterRequest.shouldQueryBackend
-    && filterState.criteriaKey === activeFilterCriteriaKey
-    ? filterState.ids
+    ? (filterState.ids instanceof Set ? filterState.ids : null)
     : null;
   const backendFilterError = collectionBackendFilterRequest.shouldQueryBackend
     && filterState.criteriaKey === activeFilterCriteriaKey
@@ -316,11 +330,22 @@ export default function useCollectionBackendData({
     : '';
 
   const allFavoriteItems = useMemo(() => {
-    if (!(backendFilteredFavoriteIds instanceof Set)) {
+    if (!collectionBackendFilterRequest.shouldQueryBackend) {
       return orderedFavoriteItems;
     }
+    if (backendFilterError) {
+      return [];
+    }
+    if (!(backendFilteredFavoriteIds instanceof Set)) {
+      return [];
+    }
     return orderedFavoriteItems.filter((item) => backendFilteredFavoriteIds.has(item.id));
-  }, [orderedFavoriteItems, backendFilteredFavoriteIds]);
+  }, [
+    collectionBackendFilterRequest.shouldQueryBackend,
+    backendFilterError,
+    orderedFavoriteItems,
+    backendFilteredFavoriteIds,
+  ]);
 
   const collectionItems = useMemo(
     () => allFavoriteItems.slice(0, backendLimit),
@@ -394,11 +419,13 @@ export default function useCollectionBackendData({
         ? current.filter((candidate) => candidate !== normalized)
         : [...current, normalized]
     ));
-  }, []);
+  }, [setSelectedCollectionTags]);
 
   return {
     selectedCollectionTags: effectiveSelectedCollectionTags,
     setSelectedCollectionTags,
+    markReorderStart,
+    markReorderEnd,
     collectionTagQuery,
     setCollectionTagQuery,
     normalizedSearchQuery,

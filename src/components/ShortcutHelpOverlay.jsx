@@ -109,7 +109,7 @@ function ShortcutHelpOverlay({ isOpen, onClose }) {
     t,
   ]);
 
-  useEscapeDismiss(isOpen, () => onClose?.());
+  useEscapeDismiss(isOpen, () => onClose?.(), { allowInModal: true });
 
   if (!isOpen) return null;
 

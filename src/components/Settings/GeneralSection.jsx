@@ -258,9 +258,13 @@ function GeneralSection({
             type="button"
             className="save-btn"
             onClick={() => {
-              const { setShowSettings, startTour } = useAppStore.getState();
+              const { setShowSettings } = useAppStore.getState();
               setShowSettings(false);
-              setTimeout(() => startTour(), 300);
+              setTimeout(() => {
+                const state = useAppStore.getState();
+                if (!state.lockStatusLoaded || (state.isLocked && state.hasPassword)) return;
+                state.startTour();
+              }, 300);
             }}
           >
             {t('settings.general.startTour')}
