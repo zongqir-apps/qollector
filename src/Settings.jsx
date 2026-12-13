@@ -264,6 +264,12 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
         stopShortcutRecording();
         return;
       }
+      // If user is manually editing a shortcut text input, Escape cancels that input first instead of closing Settings.
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLInputElement && activeEl.classList.contains('shortcut-input')) {
+        activeEl.blur();
+        return;
+      }
       if (settingsSearchDropdownOpen) {
         setSettingsSearchDropdownOpen(false);
         return;
@@ -567,7 +573,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
               {settingsSaveError}
             </span>
           )}
-          {activeTab === 'integrations' && integrations.hasUnsavedChanges && !settingsSaveError && (
+          {integrations.hasUnsavedChanges && !settingsSaveError && (
             <span className="setting-status settings-footer-unsaved" role="status">
               {t('settings.unsavedChangesHint')}
             </span>
@@ -575,7 +581,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
           <button type="button" onClick={handleClose} disabled={isBusy} className="cancel-btn">
             {t('settings.close')}
           </button>
-          {activeTab === 'integrations' && (
+          {(activeTab === 'integrations' || integrations.hasUnsavedChanges) && (
             <button
               type="button"
               onClick={handleIntegrationsSave}

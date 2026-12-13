@@ -237,6 +237,20 @@ function GeneralSection({
                   try {
                     const deleted = await invoke('clear_recent_day_data');
                     await useAppStore.getState().loadItems();
+                    // Clear ghost preview/compare/selection entries that may have just been deleted.
+                    if (deleted > 0) {
+                      const st = useAppStore.getState();
+                      st.clearSelection?.();
+                      if (st.previewItem?.id && !st.itemsById?.has(st.previewItem.id)) {
+                        st.backFromPreview?.();
+                      }
+                      if (Array.isArray(st.compareItemIds) && st.compareItemIds.length > 0) {
+                        const surviving = st.compareItemIds.filter((id) => st.itemsById?.has(id));
+                        if (surviving.length < 2) {
+                          st.closeRightPanel?.();
+                        }
+                      }
+                    }
                     showStartupViewFeedback({
                       type: 'success',
                       message: t('settings.general.clearRecentDaySuccess', { count: deleted }),

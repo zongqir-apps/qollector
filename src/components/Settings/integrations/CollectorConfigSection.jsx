@@ -44,7 +44,6 @@ function CollectorConfigSection({
           title={t('settings.collector.title')}
           collapsed={collapsed}
           onToggle={onToggleSection}
-          wrapInContent
         >
           <div className="setting-item">
             <label htmlFor="settings-collector-endpoint">{t('settings.collector.endpoint')}</label>

@@ -125,7 +125,7 @@ export const createLoadConfigsAction = ({
           lockStatusLoaded: true,
           hasPassword: effectiveHasPassword,
           isLocked: effectiveIsLocked,
-          ...(effectiveHasPassword ? {
+          ...(effectiveHasPassword && (effectiveIsLocked || isInitialHydration) ? {
             historyRecentSearches: [],
             collectionRecentSearches: [],
           } : {}),

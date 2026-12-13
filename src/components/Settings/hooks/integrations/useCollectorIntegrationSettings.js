@@ -85,7 +85,7 @@ function useCollectorIntegrationSettings({
         }
       } catch (error) {
         console.error('save collector config failed:', error);
-        commitCollectorConfig(prev, { dirty: false });
+        commitCollectorConfig((current) => ({ ...current, enabled: prev.enabled }), { dirty: false });
         if (mountedRef.current) {
           setCollectorTestResult({
             success: false,
@@ -115,6 +115,7 @@ function useCollectorIntegrationSettings({
   }, [mountedRef, t]);
 
   const handleCollectorSync = useCallback(async () => {
+    if (!configsLoadedRef.current || !loadedSectionsRef.current.collector) return;
     const reqSeq = ++collectorSyncSeqRef.current;
     setCollectorSyncing(true);
     setCollectorSyncResult(null);
@@ -157,7 +158,7 @@ function useCollectorIntegrationSettings({
         setCollectorSyncing(false);
       }
     }
-  }, [commitCollectorConfig, enqueueCollectorMutation, mountedRef, t]);
+  }, [commitCollectorConfig, configsLoadedRef, enqueueCollectorMutation, loadedSectionsRef, mountedRef, t]);
 
   const saveCollectorConfig = useCallback(() => (
     enqueueCollectorMutation(async () => {

@@ -43,13 +43,29 @@ export const mutateItemSerialized = async ({
     throw new Error('Missing item id for mutation');
   }
 
+  const startLockEpoch = typeof get === 'function' ? get()?.lockEpoch : undefined;
+  const isLockStillValid = () => {
+    if (typeof get !== 'function') return true;
+    const latest = get();
+    if (!latest) return true;
+    if (latest.isLocked && latest.hasPassword) return false;
+    if (startLockEpoch !== undefined && latest.lockEpoch !== startLockEpoch) return false;
+    return true;
+  };
+
   return enqueueItemMutation(itemId, async () => {
+    if (!isLockStillValid()) {
+      throw new Error('Application locked');
+    }
     const storeState = typeof get === 'function' ? get() : null;
     const latestInStore = storeState?.itemsById?.get(itemId)
       || storeState?.items?.find((candidate) => candidate.id === itemId)
       || fallbackItem;
 
     const fetched = await fetchItemByIdResult(itemId);
+    if (!isLockStillValid()) {
+      throw new Error('Application locked');
+    }
     if (fetched.ok && !fetched.item) {
       // Row confirmed deleted in SQLite: prune stale copy from store instead of writing to a ghost row.
       if (typeof set === 'function') {
@@ -64,6 +80,9 @@ export const mutateItemSerialized = async ({
     }
 
     const mutationResult = await mutate(baseItem);
+    if (!isLockStillValid()) {
+      throw new Error('Application locked');
+    }
     if (!mutationResult || mutationResult.changed === false) {
       if (typeof buildExtraState === 'function' && typeof set === 'function') {
         set((state) => buildExtraState(state, baseItem, mutationResult) || {});
@@ -73,6 +92,9 @@ export const mutateItemSerialized = async ({
 
     const { updatedItem, statePatch } = mutationResult;
     await invoke('update_item', { item: updatedItem });
+    if (!isLockStillValid()) {
+      return mutationResult;
+    }
 
     if (typeof set === 'function') {
       set((state) => applyItemPatchToState(state, itemId, statePatch, {

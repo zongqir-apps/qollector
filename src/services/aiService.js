@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getTags } from '../utils/tagHelpers.js';
+import { enqueueItemMutation } from '../store/modules/itemMutationHelper.js';
 import {
   mergeAiNamingIntoMetadata,
   mergeAiRetrievalIntoMetadata,
@@ -11,13 +12,18 @@ const toTaggedAITags = (aiTags) => (
 
 const buildItemUpdateFromAIResult = (item, aiTags, codeLanguage, aiTitle, aiQueries = []) => {
   const existingTags = getTags(item.tags);
+  const existingLower = new Set(existingTags.map((tag) => String(tag).trim().toLowerCase()));
   const taggedAI = toTaggedAITags(aiTags);
   const mergedTags = [...existingTags];
 
   for (const tag of taggedAI) {
-    if (!mergedTags.includes(tag)) {
-      mergedTags.push(tag);
+    const rawName = tag.slice(3).trim().toLowerCase();
+    // Skip re-inserting an AI:<tag> if the exact AI tag or a promoted user tag with the same name already exists.
+    if (existingLower.has(tag.toLowerCase()) || (rawName && existingLower.has(rawName))) {
+      continue;
     }
+    existingLower.add(tag.toLowerCase());
+    mergedTags.push(tag);
   }
 
   const tagsChanged = mergedTags.length !== existingTags.length;
@@ -62,21 +68,26 @@ const fetchLatestItemForMerge = async (itemId) => {
   return fresh?.id ? fresh : null;
 };
 
-export const generateAITagsForItem = async (item) => {
+export const generateAITagsForItem = async (item, options = {}) => {
   if (!item?.id || !item.content) return null;
+  const isStillAllowed = typeof options?.isStillAllowed === 'function' ? options.isStillAllowed : () => true;
 
   const [aiTags, codeLanguage, aiTitle, aiQueries] = await invoke('generate_ai_tags', { content: item.content });
-  // Re-fetch authoritative item after the slow LLM request so concurrent user edits
-  // (notes, tags, favorites, pins, metadata) or deletions are never clobbered.
-  const latestItem = await fetchLatestItemForMerge(item.id);
-  if (!latestItem) return null;
+  if (!isStillAllowed()) return null;
 
-  const updateResult = buildItemUpdateFromAIResult(latestItem, aiTags, codeLanguage, aiTitle, aiQueries);
-  if (!updateResult) return null;
+  // Serialize DB merge & write per itemId so concurrent user edits (notes, tags, favorites) never suffer lost updates.
+  return enqueueItemMutation(item.id, async () => {
+    if (!isStillAllowed()) return null;
+    const latestItem = await fetchLatestItemForMerge(item.id);
+    if (!latestItem || !isStillAllowed()) return null;
 
-  await invoke('update_item', { item: updateResult.updatedItem });
-  return {
-    mergedTags: updateResult.tagsChanged ? updateResult.mergedTags : null,
-    updatedItem: updateResult.updatedItem,
-  };
+    const updateResult = buildItemUpdateFromAIResult(latestItem, aiTags, codeLanguage, aiTitle, aiQueries);
+    if (!updateResult) return null;
+
+    await invoke('update_item', { item: updateResult.updatedItem });
+    return {
+      mergedTags: updateResult.tagsChanged ? updateResult.mergedTags : null,
+      updatedItem: updateResult.updatedItem,
+    };
+  });
 };

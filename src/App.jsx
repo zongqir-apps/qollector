@@ -38,8 +38,11 @@ function AppLockGate({ children }) {
         <LockScreen
           onUnlock={() => {
             setIsLocked(false);
-            loadConfigs({ applyStartupView: true, allowUnlock: true }).catch(() => {});
-            loadItems();
+            loadConfigs({ applyStartupView: true, allowUnlock: true })
+              .catch(() => {})
+              .finally(() => {
+                void loadItems();
+              });
           }}
         />
       </Suspense>

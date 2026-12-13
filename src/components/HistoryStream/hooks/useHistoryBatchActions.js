@@ -4,7 +4,9 @@ import { runPromptAssistantTask } from '../../../features/ai-assistant/services/
 import { getActionExecutionPreset } from '../../../features/ai-assistant/constants/actionProfiles';
 import { resolveOutputLanguageFromUi } from '../../../features/ai-assistant/utils/language';
 import { getUserTags } from '../../../services/clipboardService';
+import useAppStore from '../../../store/useAppStore';
 import { hydrateItemsIfNeeded } from '../../../store/modules/itemHydration';
+import { hasReservedTagPrefix } from '../../../utils/tagHelpers';
 
 export default function useHistoryBatchActions({
   itemsById,
@@ -56,7 +58,7 @@ export default function useHistoryBatchActions({
         tags.forEach((tag) => {
           if (typeof tag !== 'string') return;
           const normalizedTag = tag.trim();
-          if (!normalizedTag || normalizedTag.startsWith('AI:') || seenTags.has(normalizedTag)) return;
+          if (!normalizedTag || hasReservedTagPrefix(normalizedTag) || seenTags.has(normalizedTag)) return;
           seenTags.add(normalizedTag);
           normalized.push(normalizedTag);
         });
@@ -242,6 +244,12 @@ export default function useHistoryBatchActions({
 
   const handleBatchFavoriteToggle = useCallback(async () => {
     if (batchFlagPending || selectedItemsForBatchActions.length === 0) return;
+    const startLockEpoch = useAppStore.getState().lockEpoch;
+    const isUnlocked = () => {
+      const st = useAppStore.getState();
+      return st.lockEpoch === startLockEpoch && !(st.isLocked && st.hasPassword);
+    };
+    if (!isUnlocked()) return;
     const targetFavoriteState = !allSelectedAreFavorite;
     const targets = selectedItemsForBatchActions.filter(item => Boolean(item.is_favorite) !== targetFavoriteState);
     if (targets.length === 0) return;
@@ -250,17 +258,20 @@ export default function useHistoryBatchActions({
     let succeededCount = 0;
     try {
       for (const item of targets) {
+        if (!isUnlocked()) break;
         await invoke('toggle_favorite_item', { id: item.id });
         succeededCount += 1;
       }
     } catch (error) {
-      const message = typeof error === 'string' ? error : (error?.message || String(error));
-      setBatchAiFeedback({
-        type: 'error',
-        text: t('multiSelect.batchActionFailed', { error: message }),
-      });
+      if (isUnlocked()) {
+        const message = typeof error === 'string' ? error : (error?.message || String(error));
+        setBatchAiFeedback({
+          type: 'error',
+          text: t('multiSelect.batchActionFailed', { error: message }),
+        });
+      }
     } finally {
-      if (succeededCount > 0) {
+      if (succeededCount > 0 && isUnlocked()) {
         await loadItems().catch(() => {});
       }
       setBatchFlagPending(false);
@@ -271,12 +282,19 @@ export default function useHistoryBatchActions({
     if ((taskType !== 'summarize' && taskType !== 'rewrite') || !canRunBatchAi || batchAiRunningTask) {
       return;
     }
+    const startLockEpoch = useAppStore.getState().lockEpoch;
+    const isUnlocked = () => {
+      const st = useAppStore.getState();
+      return st.lockEpoch === startLockEpoch && !(st.isLocked && st.hasPassword);
+    };
+    if (!isUnlocked()) return;
 
     setBatchAiRunningTask(taskType);
     setBatchAiFeedback(null);
     try {
       // Hydrate light/truncated items before sending to AI so long items are not summarized from a clipped snippet.
       const hydratedSelected = await hydrateItemsIfNeeded(selectedItemsForBatchActions);
+      if (!isUnlocked()) return;
       const hydratedSourceText = hydratedSelected
         .map((item) => (item?.type_ === 'image' ? (item.ocr_text || '') : (item?.content || '')).trim())
         .filter(Boolean)
@@ -293,6 +311,7 @@ export default function useHistoryBatchActions({
         length: executionPreset.length,
         extraInstruction: executionPreset.extraInstruction,
       });
+      if (!isUnlocked()) return;
 
       const outputText = typeof response?.output === 'string' ? response.output.trim() : '';
       if (!outputText) {
@@ -301,6 +320,7 @@ export default function useHistoryBatchActions({
       }
 
       await invoke('copy_plain_text', { text: outputText });
+      if (!isUnlocked()) return;
       setBatchAiFeedback({
         type: 'success',
         text: taskType === 'rewrite'
@@ -308,6 +328,7 @@ export default function useHistoryBatchActions({
           : t('multiSelect.batchSummarizeCopied'),
       });
     } catch (error) {
+      if (!isUnlocked()) return;
       const message = typeof error === 'string' ? error : (error?.message || String(error));
       setBatchAiFeedback({
         type: 'error',

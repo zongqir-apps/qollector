@@ -67,12 +67,18 @@ export const i18nReady = (async () => {
   await rawChangeLanguage(initialLanguage);
 })();
 
+let languageChangeSeq = 0;
+
 i18n.changeLanguage = (lng, callback) => {
   if (!lng) return rawChangeLanguage(lng, callback);
   const target = normalizeLanguage(lng);
+  const seq = ++languageChangeSeq;
   return i18nReady
     .then(() => loadLocaleBundle(target))
-    .then(() => rawChangeLanguage(target, callback));
+    .then(() => {
+      if (seq !== languageChangeSeq) return i18n.t;
+      return rawChangeLanguage(target, callback);
+    });
 };
 
 export default i18n;

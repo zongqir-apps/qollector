@@ -28,7 +28,6 @@ function EmailRelayConfigSection({
           title={t('settings.emailRelay.configTitle')}
           collapsed={collapsed}
           onToggle={onToggleSection}
-          wrapInContent
         >
           <div className="setting-item">
             <label htmlFor="settings-email-smtp-host">{t('settings.emailRelay.smtpHost')}</label>

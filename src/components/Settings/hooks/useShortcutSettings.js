@@ -63,11 +63,15 @@ function useShortcutSettings({
   };
 
   const getReservedShortcutKeys = () => {
+    const commonUnsafe = [
+      'ctrl+c', 'ctrl+v', 'ctrl+x', 'ctrl+a', 'ctrl+z',
+      'ctrl+t', 'ctrl+m', 'alt+l',
+    ];
     const byPlatform = {
-      windows: ['alt+tab', 'alt+f4', 'super+l', 'super+d', 'super+tab', 'ctrl+alt+delete'],
-      macos: ['super+q', 'super+tab', 'super+space', 'ctrl+space', 'super+h'],
-      linux: ['alt+tab', 'alt+f4', 'super+l'],
-      other: ['alt+tab'],
+      windows: [...commonUnsafe, 'alt+tab', 'alt+f4', 'super+l', 'super+d', 'super+tab', 'ctrl+alt+delete'],
+      macos: [...commonUnsafe, 'super+c', 'super+v', 'super+x', 'super+a', 'super+z', 'super+t', 'super+q', 'super+tab', 'super+space', 'ctrl+space', 'super+h'],
+      linux: [...commonUnsafe, 'alt+tab', 'alt+f4', 'super+l'],
+      other: [...commonUnsafe, 'alt+tab'],
     };
     const platform = getShortcutPlatform();
     const source = byPlatform[platform] || byPlatform.other;
@@ -225,7 +229,7 @@ function useShortcutSettings({
     await saveShortcutConfig({
       ...generalConfig,
       toggle_window_shortcut_enabled: true,
-      toggle_window_shortcut: 'alt+x',
+      toggle_window_shortcut: getDefaultSuggestedShortcut(),
       history_tag_shortcut_enabled: true,
     });
   };

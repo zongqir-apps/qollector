@@ -289,6 +289,9 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
 
       try {
         const appWindow = getCurrentWindow();
+        if (enterMini && await appWindow.isMaximized()) {
+          await appWindow.unmaximize();
+        }
         await appWindow.setSize(new LogicalSize(targetSize.width, targetSize.height));
       } catch (error) {
         console.error('failed to apply initial window mode:', error);

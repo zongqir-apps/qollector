@@ -176,7 +176,7 @@ const FilterListbox = forwardRef(
         aria-multiselectable={multiselect ? 'true' : undefined}
         aria-activedescendant={
           activeIndex >= 0 && normalizedOptions[activeIndex]
-            ? `${id}-option-${normalizedOptions[activeIndex].key}`
+            ? `${id}-option-${activeIndex}`
             : undefined
         }
         onKeyDown={handleKeyDown}
@@ -187,7 +187,7 @@ const FilterListbox = forwardRef(
           return (
             <div
               key={option.key}
-              id={`${id}-option-${option.key}`}
+              id={`${id}-option-${index}`}
               data-listbox-index={index}
               role="option"
               aria-selected={isSelected}

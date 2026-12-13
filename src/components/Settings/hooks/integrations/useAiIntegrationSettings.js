@@ -70,6 +70,7 @@ function useAiIntegrationSettings({
   const [aiConfigLoadedVersion, setAiConfigLoadedVersion] = useState(0);
 
   const aiModelsLoadSeqRef = useRef(0);
+  const aiRefreshModelsSeqRef = useRef(0);
   const aiTestSeqRef = useRef(0);
   const aiSaveQueueRef = useRef(Promise.resolve());
   const refreshModelsTimerRef = useRef(null);
@@ -90,6 +91,7 @@ function useAiIntegrationSettings({
 
   useEffect(() => () => {
     aiModelsLoadSeqRef.current += 1;
+    aiRefreshModelsSeqRef.current += 1;
     aiTestSeqRef.current += 1;
     if (refreshModelsTimerRef.current) {
       clearTimeout(refreshModelsTimerRef.current);
@@ -151,10 +153,12 @@ function useAiIntegrationSettings({
       const nextKey = getAiProviderKey(nextProvider);
       const nextCredentials = { ...current.credentials };
       if (oldKey !== nextKey) {
-        const movedCreds = nextCredentials[oldKey] || { api_key: '', model: '' };
-        nextCredentials[nextKey] = movedCreds;
-        if (oldKey.startsWith('custom_')) {
-          delete nextCredentials[oldKey];
+        const prevCreds = nextCredentials[oldKey] || { api_key: '', model: '' };
+        const existingTarget = nextCredentials[nextKey];
+        const targetHasSavedCreds = Boolean(existingTarget?.api_key || existingTarget?.model);
+        // Never overwrite or delete another saved custom provider's credentials while typing a new name.
+        if (!targetHasSavedCreds) {
+          nextCredentials[nextKey] = { ...prevCreds };
         }
       }
       return {
@@ -258,7 +262,13 @@ function useAiIntegrationSettings({
         onConfigChange?.();
       } catch (error) {
         console.error('save ai config failed:', error);
-        commitAiConfig(previous, { dirty: false });
+        commitAiConfig((current) => {
+          const rolledBack = { ...current };
+          for (const key of Object.keys(patch)) {
+            rolledBack[key] = previous[key];
+          }
+          return rolledBack;
+        }, { dirty: false });
         if (mountedRef.current) {
           setAiTestResult({ success: false, message: t('error.updateFailed', { error: String(error) }) });
         }
@@ -283,6 +293,8 @@ function useAiIntegrationSettings({
   const handleAiProviderChange = useCallback((value) => {
     if (!configsLoadedRef.current || !loadedSectionsRef.current.ai) return Promise.resolve();
     const seq = ++aiModelsLoadSeqRef.current;
+    aiRefreshModelsSeqRef.current += 1;
+    setRefreshingModels(false);
     return enqueueAiMutation(async () => {
       try {
         const current = aiConfigRef.current;
@@ -356,12 +368,19 @@ function useAiIntegrationSettings({
       return;
     }
 
-    const seq = ++aiModelsLoadSeqRef.current;
+    const refreshSeq = ++aiRefreshModelsSeqRef.current;
+    const providerSeq = aiModelsLoadSeqRef.current;
     setRefreshingModels(true);
     setRefreshModelsResult(null);
     try {
       const models = await invoke('fetch_remote_models', { baseUrl, apiKey });
-      if (!mountedRef.current || seq !== aiModelsLoadSeqRef.current) return;
+      if (
+        !mountedRef.current
+        || refreshSeq !== aiRefreshModelsSeqRef.current
+        || providerSeq !== aiModelsLoadSeqRef.current
+      ) {
+        return;
+      }
       if (Array.isArray(models) && models.length > 0) {
         setAvailableModels(models);
         setRefreshModelsResult({ success: true, message: t('settings.ai.refreshSuccess') });
@@ -369,11 +388,17 @@ function useAiIntegrationSettings({
         setRefreshModelsResult({ success: false, message: t('settings.ai.refreshFailed') });
       }
     } catch (error) {
-      if (!mountedRef.current || seq !== aiModelsLoadSeqRef.current) return;
+      if (
+        !mountedRef.current
+        || refreshSeq !== aiRefreshModelsSeqRef.current
+        || providerSeq !== aiModelsLoadSeqRef.current
+      ) {
+        return;
+      }
       console.error('Fetch remote models failed:', error);
       setRefreshModelsResult({ success: false, message: t('settings.ai.refreshFailed') });
     } finally {
-      if (mountedRef.current && seq === aiModelsLoadSeqRef.current) {
+      if (mountedRef.current && refreshSeq === aiRefreshModelsSeqRef.current) {
         setRefreshingModels(false);
         scheduleClearRefreshResult();
       }

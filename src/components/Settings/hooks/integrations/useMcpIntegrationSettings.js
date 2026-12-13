@@ -55,7 +55,12 @@ function useMcpIntegrationSettings({
     ]);
     if (!mountedRef.current) return;
     if (latestMcp) {
-      commitMcpConfig(latestMcp, { dirty: false });
+      // Preserve any concurrent user port/mode edits while syncing server-managed runtime fields.
+      commitMcpConfig((current) => ({
+        ...current,
+        enabled: latestMcp.enabled,
+        ...(latestMcp.auth_token !== undefined ? { auth_token: latestMcp.auth_token } : {}),
+      }), { dirty: false });
     }
     setActualMcpPort(livePort ?? latestMcp?.port ?? fallbackPort ?? 38470);
   }, [commitMcpConfig, mountedRef]);
@@ -78,7 +83,7 @@ function useMcpIntegrationSettings({
         await refreshMcpRuntimeState(updated.port);
       } catch (error) {
         console.error('save mcp config failed:', error);
-        commitMcpConfig(prev, { dirty: false });
+        commitMcpConfig((current) => ({ ...current, enabled: prev.enabled }), { dirty: false });
         if (mountedRef.current) {
           setMcpError(t('error.updateFailed', { error: String(error) }));
         }

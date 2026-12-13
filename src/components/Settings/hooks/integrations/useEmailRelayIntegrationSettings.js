@@ -102,7 +102,7 @@ function useEmailRelayIntegrationSettings({
         onConfigChange?.();
       } catch (err) {
         console.error('Failed to update email relay config', err);
-        commitEmailConfig(prev, { dirty: false });
+        commitEmailConfig((current) => ({ ...current, enabled: prev.enabled }), { dirty: false });
         if (mountedRef.current) {
           setEmailRelayTestResult({ success: false, message: String(err) });
         }

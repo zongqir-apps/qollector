@@ -17,7 +17,7 @@ import { hydrateItemIfNeeded } from './itemHydration.js';
 import { buildItemDerivations, parsePositiveOrder } from './itemsIndex.js';
 import { mergeUniqueById } from './historyListRuntime.js';
 import { applyItemDeletionToState, applyItemPatchToState } from './itemPatchHelper.js';
-import { mutateItemSerialized } from './itemMutationHelper.js';
+import { enqueueItemMutation, mutateItemSerialized } from './itemMutationHelper.js';
 
 const shouldSkipInternalSourceCopy = (item, allowInternalCopy, options = {}) => {
   if (options?.bypassInternalSourceProtection) return false;
@@ -104,11 +104,19 @@ const removeTrackedItemId = (currentIds, id) => {
 };
 
 export const createItemActions = (set, get) => {
-  const favoriteSeqByItem = new Map();
   let copyActionSeq = 0;
+
+  const isSessionUnlocked = (startLockEpoch) => {
+    const state = get();
+    if (state?.isLocked && state?.hasPassword) return false;
+    if (startLockEpoch !== undefined && state?.lockEpoch !== startLockEpoch) return false;
+    return true;
+  };
 
   const performItemCopy = async (item, source = 'global', options = {}) => {
     const autoPasteRequested = Boolean(options?.autoPaste);
+    const startLockEpoch = get()?.lockEpoch;
+    if (!isSessionUnlocked(startLockEpoch)) return false;
     const reqSeq = ++copyActionSeq;
     try {
       if (get().lastCopyFailureReason !== null) {
@@ -116,6 +124,10 @@ export const createItemActions = (set, get) => {
       }
 
       const itemForCopy = await hydrateItemIfNeeded(item, { requireFullPayload: true });
+      // Drop stale copy if a newer copy superseded this hydration or the app was locked in the meantime.
+      if (copyActionSeq !== reqSeq || !isSessionUnlocked(startLockEpoch)) {
+        return false;
+      }
       if (shouldSkipInternalSourceCopy(itemForCopy, get().copyQollectSourceItems, options)) {
         set({ lastCopyFailureReason: 'skipped-internal' });
         return false;
@@ -123,6 +135,9 @@ export const createItemActions = (set, get) => {
 
       const isOrderLocked = Boolean(get().isOrderLocked);
       await copyItemToClipboard(itemForCopy, { skipTouch: isOrderLocked });
+      if (!isSessionUnlocked(startLockEpoch)) {
+        return false;
+      }
 
       const updatedAt = Math.floor(Date.now() / 1000);
       const buildActivityPatch = isOrderLocked
@@ -162,7 +177,7 @@ export const createItemActions = (set, get) => {
         console.warn('[AutoPaste] Paste simulation failed, copied only:', error);
       }
 
-      if (copyActionSeq === reqSeq) {
+      if (copyActionSeq === reqSeq && isSessionUnlocked(startLockEpoch)) {
         pushCopyFeedback(set, {
           itemId: itemForCopy.id,
           source,
@@ -173,7 +188,9 @@ export const createItemActions = (set, get) => {
       return true;
     } catch (error) {
       console.error(autoPasteRequested ? 'copy/auto-paste failed:' : '复制失败:', error);
-      set({ lastCopyFailureReason: 'error' });
+      if (isSessionUnlocked(startLockEpoch)) {
+        set({ lastCopyFailureReason: 'error' });
+      }
       return false;
     }
   };
@@ -186,10 +203,12 @@ export const createItemActions = (set, get) => {
       performItemCopy(item, source, { ...options, autoPaste: true }),
 
     handleCopyPlainText: async (text, source = 'global') => {
+      const startLockEpoch = get()?.lockEpoch;
+      if (!isSessionUnlocked(startLockEpoch)) return false;
       const reqSeq = ++copyActionSeq;
       try {
         await invoke('copy_plain_text', { text });
-        if (copyActionSeq === reqSeq) {
+        if (copyActionSeq === reqSeq && isSessionUnlocked(startLockEpoch)) {
           pushCopyFeedback(set, {
             itemId: 'plain-text',
             source,
@@ -200,108 +219,121 @@ export const createItemActions = (set, get) => {
         return true;
       } catch (error) {
         console.error('复制纯文本失败:', error);
-        set({ lastCopyFailureReason: 'error' });
+        if (isSessionUnlocked(startLockEpoch)) {
+          set({ lastCopyFailureReason: 'error' });
+        }
         return false;
       }
     },
 
     toggleFavorite: async (item) => {
       if (!item?.id) return Boolean(item?.is_favorite);
-      const latestBefore = get().itemsById?.get(item.id) || item;
-      const reqSeq = (favoriteSeqByItem.get(item.id) || 0) + 1;
-      favoriteSeqByItem.set(item.id, reqSeq);
-      try {
-        const serverFavorite = await invoke('toggle_favorite_item', { id: item.id });
-        const newFavorite = typeof serverFavorite === 'boolean'
-          ? serverFavorite
-          : !latestBefore.is_favorite;
-        if (favoriteSeqByItem.get(item.id) !== reqSeq) {
+      const startLockEpoch = get()?.lockEpoch;
+      if (!isSessionUnlocked(startLockEpoch)) return Boolean(item?.is_favorite);
+
+      return enqueueItemMutation(item.id, async () => {
+        const latestBefore = get().itemsById?.get(item.id) || item;
+        if (!isSessionUnlocked(startLockEpoch)) {
+          return Boolean(latestBefore?.is_favorite);
+        }
+        try {
+          const serverFavorite = await invoke('toggle_favorite_item', { id: item.id });
+          const newFavorite = typeof serverFavorite === 'boolean'
+            ? serverFavorite
+            : !latestBefore.is_favorite;
+          if (!isSessionUnlocked(startLockEpoch)) {
+            return newFavorite;
+          }
+          const updatedAt = Math.floor(Date.now() / 1000);
+          set((state) => {
+            const shiftFavoriteOrder = (candidate) => {
+              if (!newFavorite || candidate?.id === item.id || !candidate?.is_favorite) {
+                return candidate;
+              }
+              const currentOrder = parsePositiveOrder(candidate.favorite_order);
+              const nextOrder = Number.isFinite(currentOrder)
+                ? currentOrder + 1
+                : 2;
+              return { ...candidate, favorite_order: nextOrder };
+            };
+
+            const updateFavoriteCandidate = (candidate) => {
+              if (!candidate) return candidate;
+              if (candidate.id === item.id) {
+                return {
+                  ...candidate,
+                  is_favorite: newFavorite,
+                  favorite_order: newFavorite ? 1 : null,
+                  updated_at: updatedAt,
+                };
+              }
+              return shiftFavoriteOrder(candidate);
+            };
+
+            const nextItems = state.items.map(updateFavoriteCandidate);
+            const nextPreviewItem = updateFavoriteCandidate(state.previewItem);
+            const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+              ? state.compareSourceItems.map(updateFavoriteCandidate)
+              : state.compareSourceItems;
+
+            return {
+              items: nextItems,
+              ...buildItemDerivations(nextItems),
+              previewItem: nextPreviewItem,
+              compareSourceItems: nextCompareSourceItems,
+              editingItem: state.editingItem?.id === item.id
+                ? {
+                  ...state.editingItem,
+                  is_favorite: newFavorite,
+                  favorite_order: newFavorite ? 1 : null,
+                  updated_at: updatedAt,
+                }
+                : state.editingItem,
+              shareModalItem: state.shareModalItem?.id === item.id
+                ? {
+                  ...state.shareModalItem,
+                  is_favorite: newFavorite,
+                  favorite_order: newFavorite ? 1 : null,
+                  updated_at: updatedAt,
+                }
+                : state.shareModalItem,
+              itemsRevision: (state.itemsRevision || 0) + 1,
+            };
+          });
           return newFavorite;
+        } catch (error) {
+          console.error('Failed to toggle favorite:', error);
+          return Boolean(get().itemsById?.get(item.id)?.is_favorite ?? latestBefore.is_favorite);
         }
-        const updatedAt = Math.floor(Date.now() / 1000);
-        set((state) => {
-          const shiftFavoriteOrder = (candidate) => {
-            if (!newFavorite || candidate?.id === item.id || !candidate?.is_favorite) {
-              return candidate;
-            }
-            const currentOrder = parsePositiveOrder(candidate.favorite_order);
-            const nextOrder = Number.isFinite(currentOrder)
-              ? currentOrder + 1
-              : 2;
-            return { ...candidate, favorite_order: nextOrder };
-          };
-
-          const updateFavoriteCandidate = (candidate) => {
-            if (!candidate) return candidate;
-            if (candidate.id === item.id) {
-              return {
-                ...candidate,
-                is_favorite: newFavorite,
-                favorite_order: newFavorite ? 1 : null,
-                updated_at: updatedAt,
-              };
-            }
-            return shiftFavoriteOrder(candidate);
-          };
-
-          const nextItems = state.items.map(updateFavoriteCandidate);
-          const nextPreviewItem = updateFavoriteCandidate(state.previewItem);
-          const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-            ? state.compareSourceItems.map(updateFavoriteCandidate)
-            : state.compareSourceItems;
-
-          return {
-            items: nextItems,
-            ...buildItemDerivations(nextItems),
-            previewItem: nextPreviewItem,
-            compareSourceItems: nextCompareSourceItems,
-            editingItem: state.editingItem?.id === item.id
-              ? {
-                ...state.editingItem,
-                is_favorite: newFavorite,
-                favorite_order: newFavorite ? 1 : null,
-                updated_at: updatedAt,
-              }
-              : state.editingItem,
-            shareModalItem: state.shareModalItem?.id === item.id
-              ? {
-                ...state.shareModalItem,
-                is_favorite: newFavorite,
-                favorite_order: newFavorite ? 1 : null,
-                updated_at: updatedAt,
-              }
-              : state.shareModalItem,
-            itemsRevision: (state.itemsRevision || 0) + 1,
-          };
-        });
-        return newFavorite;
-      } catch (error) {
-        console.error('Failed to toggle favorite:', error);
-        return Boolean(get().itemsById?.get(item.id)?.is_favorite ?? latestBefore.is_favorite);
-      } finally {
-        if (favoriteSeqByItem.get(item.id) === reqSeq) {
-          favoriteSeqByItem.delete(item.id);
-        }
-      }
+      });
     },
 
     generateAITags: async (item) => {
       if (!item?.id) return;
+      const startLockEpoch = get()?.lockEpoch;
+      if (!isSessionUnlocked(startLockEpoch)) return;
       if ((get().generatingAiIds || []).includes(item.id)) return;
-      const itemForAI = await hydrateItemIfNeeded(item);
-      const targetText = itemForAI?.type_ === 'image' ? itemForAI?.ocr_text : itemForAI?.content;
-      if (!targetText || !String(targetText).trim()) return;
 
+      // Reserve generatingAiIds BEFORE async hydration to prevent TOCTOU double-billing on rapid clicks.
       set((state) => {
-        const nextIds = addTrackedItemId(state.generatingAiIds, itemForAI.id);
+        const nextIds = addTrackedItemId(state.generatingAiIds, item.id);
         return {
           generatingAiIds: nextIds,
-          generatingAI: itemForAI.id,
+          generatingAI: item.id,
         };
       });
 
       try {
-        const result = await generateAITagsForItem({ ...itemForAI, content: targetText });
+        const itemForAI = await hydrateItemIfNeeded(item);
+        if (!isSessionUnlocked(startLockEpoch)) return;
+        const targetText = itemForAI?.type_ === 'image' ? itemForAI?.ocr_text : itemForAI?.content;
+        if (!targetText || !String(targetText).trim()) return;
+
+        const result = await generateAITagsForItem(
+          { ...itemForAI, content: targetText },
+          { isStillAllowed: () => isSessionUnlocked(startLockEpoch) },
+        );
+        if (!isSessionUnlocked(startLockEpoch)) return;
         const updatedItem = result?.updatedItem;
         if (updatedItem?.id === itemForAI.id) {
           set((state) => applyItemPatchToState(state, updatedItem.id, {
@@ -316,7 +348,7 @@ export const createItemActions = (set, get) => {
         throw error;
       } finally {
         set((state) => {
-          const nextIds = removeTrackedItemId(state.generatingAiIds, itemForAI.id);
+          const nextIds = removeTrackedItemId(state.generatingAiIds, item.id);
           return {
             generatingAiIds: nextIds,
             generatingAI: nextIds[nextIds.length - 1] || null,
@@ -327,6 +359,8 @@ export const createItemActions = (set, get) => {
 
     handleOCR: async (item) => {
       if (!item?.id || !item?.image_paths) return '';
+      const startLockEpoch = get()?.lockEpoch;
+      if (!isSessionUnlocked(startLockEpoch)) return '';
       if ((get().ocrProcessingIds || []).includes(item.id)) return '';
 
       set((state) => {
@@ -348,6 +382,7 @@ export const createItemActions = (set, get) => {
         }
         if (!imagePath) return null;
         const text = await invoke('recognize_and_update', { itemId: item.id, imagePath });
+        if (!isSessionUnlocked(startLockEpoch)) return text;
         set((state) => applyItemPatchToState(state, item.id, {
           ocr_text: text,
           ocr_truncated: false,

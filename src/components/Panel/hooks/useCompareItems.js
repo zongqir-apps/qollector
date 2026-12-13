@@ -55,8 +55,16 @@ export function useCompareItems() {
       .then((hydratedList) => {
         if (cancelled || !Array.isArray(hydratedList) || hydratedList.length === 0) return;
         setHydratedItemsById((prev) => {
-          const next = { ...prev };
+          const activeIds = new Set([rawLeftItem?.id, rawRightItem?.id].filter(Boolean));
+          const next = {};
           let changed = false;
+          for (const [id, entry] of Object.entries(prev)) {
+            if (activeIds.has(id)) {
+              next[id] = entry;
+            } else {
+              changed = true;
+            }
+          }
           hydratedList.forEach((fullItem) => {
             if (!fullItem?.id) return;
             const existing = next[fullItem.id];
@@ -86,7 +94,10 @@ export function useCompareItems() {
     if (!baseItem?.id) return baseItem;
     const hydrated = hydratedItemsById[baseItem.id];
     if (!hydrated) return baseItem;
-    if (Number(hydrated.updated_at || 0) < Number(baseItem.updated_at || 0)) {
+    const baseUpdatedNewer = Number(hydrated.updated_at || 0) < Number(baseItem.updated_at || 0);
+    // Only drop hydrated full payload if baseItem itself carries an un-truncated newer payload;
+    // otherwise keep hydrated text across 1s favorite/copy timestamp bumps.
+    if (baseUpdatedNewer && !baseItem.content_truncated && !baseItem.ocr_truncated) {
       return baseItem;
     }
     return {

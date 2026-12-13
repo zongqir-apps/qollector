@@ -586,7 +586,7 @@ function SearchBar({
           <Star size={15} fill={showFavoritesOnly ? 'currentColor' : 'none'} />
         </button>
 
-      {(hasAvailableTags || allTags.length > 0) && (
+      {(hasAvailableTags || allTags.length > 0 || selectedTags.length > 0) && (
           <TagFilterControl
             wrapperRef={tagWrapperRef}
             isOpen={showTagFilter}

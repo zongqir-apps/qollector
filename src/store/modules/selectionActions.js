@@ -155,6 +155,8 @@ export const createSelectionActions = (set, get) => {
 
     deleteSelectedItems: async () => {
       if (deletingSelectionInFlight) return { deletedCount: 0, failedCount: 0 };
+      const startLockEpoch = get().lockEpoch;
+      if (get().isLocked && get().hasPassword) return { deletedCount: 0, failedCount: 0 };
       const selectedIdsSnapshot = [...get().selectedItemIds];
       if (selectedIdsSnapshot.length === 0) return { deletedCount: 0, failedCount: 0 };
       deletingSelectionInFlight = true;
@@ -162,6 +164,10 @@ export const createSelectionActions = (set, get) => {
       let failedCount = 0;
       try {
         for (const id of selectedIdsSnapshot) {
+          const latestState = get();
+          if (latestState.lockEpoch !== startLockEpoch || (latestState.isLocked && latestState.hasPassword)) {
+            break;
+          }
           try {
             await deleteItemSvc(id);
             deletedIds.push(id);
@@ -170,10 +176,15 @@ export const createSelectionActions = (set, get) => {
             console.error('batch delete failed for item:', id, error);
           }
         }
-        if (deletedIds.length > 0) {
-          const activeShareId = get().shareModalItem?.id;
+        const latestAfter = get();
+        if (
+          deletedIds.length > 0
+          && latestAfter.lockEpoch === startLockEpoch
+          && !(latestAfter.isLocked && latestAfter.hasPassword)
+        ) {
+          const activeShareId = latestAfter.shareModalItem?.id;
           if (activeShareId && deletedIds.includes(activeShareId)) {
-            get().cancelShareRequests?.();
+            latestAfter.cancelShareRequests?.();
           }
           set((state) => applyItemDeletionToState(state, deletedIds));
         }
@@ -184,16 +195,29 @@ export const createSelectionActions = (set, get) => {
     },
 
     copySelectedItemsMerged: async (sourceItems = null) => {
+      const startLockEpoch = get().lockEpoch;
+      if (get().isLocked && get().hasPassword) return { ok: false, count: 0 };
       if (get().selectedItemIds.length === 0) return { ok: false, count: 0 };
       try {
         const selectedItems = resolveSelectedItems(get(), sourceItems);
         if (selectedItems.length === 0) return { ok: false, count: 0 };
 
         const { merged, count } = await buildMergedTextFromSelection(selectedItems);
-        if (!merged) return { ok: false, count: 0 };
+        const latestBeforeCopy = get();
+        if (
+          !merged
+          || latestBeforeCopy.lockEpoch !== startLockEpoch
+          || (latestBeforeCopy.isLocked && latestBeforeCopy.hasPassword)
+        ) {
+          return { ok: false, count: 0 };
+        }
 
         await invoke('copy_plain_text', { text: merged });
-        const feedbackChannel = get().showFavoritesOnly ? 'collection' : 'history';
+        const latestAfterCopy = get();
+        if (latestAfterCopy.lockEpoch !== startLockEpoch || (latestAfterCopy.isLocked && latestAfterCopy.hasPassword)) {
+          return { ok: false, count: 0 };
+        }
+        const feedbackChannel = latestAfterCopy.showFavoritesOnly ? 'collection' : 'history';
         pushCopyFeedback(set, {
           itemId: `merged-${count}`,
           source: feedbackChannel,
@@ -211,18 +235,30 @@ export const createSelectionActions = (set, get) => {
     },
 
     mergeSelectedItemsToNote: async (sourceItems = null) => {
+      const startLockEpoch = get().lockEpoch;
+      if (get().isLocked && get().hasPassword) return { ok: false, count: 0 };
       if (get().selectedItemIds.length === 0) return { ok: false, count: 0 };
       try {
         const selectedItems = resolveSelectedItems(get(), sourceItems);
         if (selectedItems.length === 0) return { ok: false, count: 0 };
 
         const { merged, count } = await buildMergedTextFromSelection(selectedItems);
-        if (!merged) return { ok: false, count: 0 };
+        const latestBeforeSave = get();
+        if (
+          !merged
+          || latestBeforeSave.lockEpoch !== startLockEpoch
+          || (latestBeforeSave.isLocked && latestBeforeSave.hasPassword)
+        ) {
+          return { ok: false, count: 0 };
+        }
 
         await saveQuickNote(merged, QUICK_INPUT_SOURCE, {
           autoFavorite: true,
         });
-        set({ selectedItemIds: [] });
+        const latestAfterSave = get();
+        if (latestAfterSave.lockEpoch === startLockEpoch && !(latestAfterSave.isLocked && latestAfterSave.hasPassword)) {
+          set({ selectedItemIds: [] });
+        }
         return { ok: true, count };
       } catch (error) {
         console.error('merge to note failed:', error);
