@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import useAppStore from '../../../store/useAppStore';
 
 const DELETE_CONFIRM_TIMEOUT_MS = 2600;
 
@@ -31,9 +32,10 @@ export default function useHistoryContextMenu({
     event.preventDefault();
     event.stopPropagation();
 
-    const isMultiContext = selectedItemIds.length > 1 && selectedItemIds.includes(item.id);
+    const currentSelectedIds = useAppStore.getState().selectedItemIds || [];
+    const isMultiContext = currentSelectedIds.length > 1 && currentSelectedIds.includes(item.id);
 
-    if (!isMultiContext && selectedItemIds.length > 0 && !selectedItemIds.includes(item.id)) {
+    if (!isMultiContext && currentSelectedIds.length > 0 && !currentSelectedIds.includes(item.id)) {
       setSelectedItemIds([item.id]);
     }
 
@@ -47,11 +49,10 @@ export default function useHistoryContextMenu({
       y: event.clientY,
       scope,
       isMulti: isMultiContext,
-      selectedCount: selectedItemIds.length,
+      selectedCount: currentSelectedIds.length,
       confirmDeleteFor: null,
     });
   }, [
-    selectedItemIds,
     setSelectedItemIds,
     setFocusedIndex,
     selectionAnchorIndexRef,
@@ -110,10 +111,28 @@ export default function useHistoryContextMenu({
       return undefined;
     }
 
+    let swallowClickCleanupTimer = null;
+    const swallowOutsideClick = (clickEvent) => {
+      clickEvent.preventDefault();
+      clickEvent.stopPropagation();
+      document.removeEventListener('click', swallowOutsideClick, true);
+      if (swallowClickCleanupTimer != null) {
+        clearTimeout(swallowClickCleanupTimer);
+        swallowClickCleanupTimer = null;
+      }
+    };
+
     const handlePointerDown = (event) => {
       if (contextMenuRef.current?.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
+      // Swallow the ensuing click from the same pointer gesture so closing the context menu
+      // never falls through to select/preview an underlying card or clear multi-selection.
+      document.addEventListener('click', swallowOutsideClick, true);
+      swallowClickCleanupTimer = setTimeout(() => {
+        document.removeEventListener('click', swallowOutsideClick, true);
+        swallowClickCleanupTimer = null;
+      }, 300);
       closeContextMenu();
     };
 

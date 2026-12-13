@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { applyAccentColor } from '../../../hooks/useTheme';
 import useAiWorkspaceSession from '../hooks/useAiWorkspaceSession';
 import AiWorkspaceHeader from './AiWorkspaceHeader';
 import AiActionTrack from './AiActionTrack';
@@ -19,10 +18,6 @@ function AIAssistantWorkspace({
   const { t, i18n } = useTranslation();
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingTarget, setEditingTarget] = useState(null);
-
-  useEffect(() => {
-    applyAccentColor();
-  }, []);
 
   const session = useAiWorkspaceSession({
     item,

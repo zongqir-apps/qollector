@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import useAppStore from '../../../store/useAppStore';
 import { getEmailRelayConfig } from '../../../services/emailRelayService';
 import useIsMounted from '../../hooks/useIsMounted';
 import useAiIntegrationSettings from './integrations/useAiIntegrationSettings';
@@ -93,6 +92,12 @@ function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
     markDirty,
   });
 
+  const { hydrateAiConfig, saveAiConfig } = ai;
+  const { hydrateOcrConfig, saveOcrConfig } = ocr;
+  const { hydrateMcpConfig, saveMcpConfig } = mcp;
+  const { hydrateCollectorConfig, saveCollectorConfig } = collector;
+  const { hydrateEmailRelayConfig, saveEmailRelayConfig } = emailRelay;
+
   const loadIntegrationConfigs = useCallback(async () => {
     const safeInvoke = (cmd) => invoke(cmd)
       .then((value) => ({ ok: true, value }))
@@ -135,21 +140,22 @@ function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
       mcp: mcpRes.ok,
       collector: collectorRes.ok,
       share: shareRes.ok,
-      emailRelay: emailRelayRes.ok || Boolean(useAppStore.getState().emailRelayConfig),
+      // Never mark emailRelay as loaded from the sanitized Zustand snapshot (which strips SMTP credentials),
+      // otherwise saving any other integration section would overwrite real credentials with empty strings.
+      emailRelay: emailRelayRes.ok,
     };
 
-    const effectiveEmailRelay = emailRelayRes.value || useAppStore.getState().emailRelayConfig;
-    if (effectiveEmailRelay) {
-      emailRelay.hydrateEmailRelayConfig(effectiveEmailRelay);
+    if (emailRelayRes.ok && emailRelayRes.value) {
+      hydrateEmailRelayConfig(emailRelayRes.value);
     }
     if (aiRes.ok && aiRes.value) {
-      ai.hydrateAiConfig(aiRes.value);
+      hydrateAiConfig(aiRes.value);
     }
     if (ocrRes.ok && ocrRes.value) {
-      ocr.hydrateOcrConfig(ocrRes.value);
+      hydrateOcrConfig(ocrRes.value);
     }
-    mcp.hydrateMcpConfig(mcpRes.ok ? mcpRes.value : null, liveMcpPortRes.ok ? liveMcpPortRes.value : null);
-    collector.hydrateCollectorConfig(
+    hydrateMcpConfig(mcpRes.ok ? mcpRes.value : null, liveMcpPortRes.ok ? liveMcpPortRes.value : null);
+    hydrateCollectorConfig(
       collectorRes.ok ? collectorRes.value : null,
       collectorStatusRes.ok ? collectorStatusRes.value : null,
     );
@@ -162,7 +168,14 @@ function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
       setShareConfigState(normalized);
     }
     setHasUnsavedChanges(false);
-  }, [ai, collector, emailRelay, mcp, mountedRef, ocr]);
+  }, [
+    hydrateAiConfig,
+    hydrateCollectorConfig,
+    hydrateEmailRelayConfig,
+    hydrateMcpConfig,
+    hydrateOcrConfig,
+    mountedRef,
+  ]);
 
   const saveIntegrations = useCallback(async () => {
     try {
@@ -173,10 +186,10 @@ function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
 
       const loaded = loadedSectionsRef.current;
       const saveTasks = [
-        loaded.ai && { key: 'ai', name: t('settings.tabs.ai'), run: () => ai.saveAiConfig() },
-        loaded.ocr && { key: 'ocr', name: t('settings.tabs.ocr'), run: () => ocr.saveOcrConfig() },
-        loaded.mcp && { key: 'mcp', name: t('settings.tabs.mcp'), run: () => mcp.saveMcpConfig() },
-        loaded.collector && { key: 'collector', name: t('settings.collector.title'), run: () => collector.saveCollectorConfig() },
+        loaded.ai && { key: 'ai', name: t('settings.tabs.ai'), run: () => saveAiConfig() },
+        loaded.ocr && { key: 'ocr', name: t('settings.tabs.ocr'), run: () => saveOcrConfig() },
+        loaded.mcp && { key: 'mcp', name: t('settings.tabs.mcp'), run: () => saveMcpConfig() },
+        loaded.collector && { key: 'collector', name: t('settings.collector.title'), run: () => saveCollectorConfig() },
         loaded.share && {
           key: 'share',
           name: t('settings.tabs.share'),
@@ -189,7 +202,7 @@ function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
         loaded.emailRelay && {
           key: 'emailRelay',
           name: t('settings.emailRelay.title'),
-          run: () => emailRelay.saveEmailRelayConfig(),
+          run: () => saveEmailRelayConfig(),
         },
       ].filter(Boolean);
 
@@ -213,7 +226,15 @@ function useIntegrationsSettings({ t, onConfigChange, configsLoaded = false }) {
       console.error('save integrations config failed:', error);
       return { success: false, error };
     }
-  }, [ai, collector, emailRelay, mcp, mountedRef, ocr, t]);
+  }, [
+    mountedRef,
+    saveAiConfig,
+    saveCollectorConfig,
+    saveEmailRelayConfig,
+    saveMcpConfig,
+    saveOcrConfig,
+    t,
+  ]);
 
   return {
     ...ai,

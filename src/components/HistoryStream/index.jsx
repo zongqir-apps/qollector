@@ -298,6 +298,7 @@ function HistoryStream({ style }) {
   const { emptyDiagnostic, handleResetAllFilters } = useHistoryEmptyDiagnostic({
     searchTermsLength: searchTerms.length,
     backendSearchResults,
+    isSearching,
     itemsLength: items.length,
     selectedType,
     selectedTags,
@@ -331,6 +332,7 @@ function HistoryStream({ style }) {
     searchQuery,
     debouncedSearchQuery,
     isBackendSearchPending,
+    isSearching,
     emptyDiagnosticMode: emptyDiagnostic.mode,
     loadItems,
     setSearchQuery,

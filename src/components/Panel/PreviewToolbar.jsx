@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import {
   Bot, Check, Download, Edit2, ExternalLink, FileText, FolderOpen, Mail, MoreHorizontal,
-  Palette, RefreshCw, ScanText, Share2, Sparkles, StickyNote,
+  Palette, RefreshCw, ScanText, Share2, Sparkles, StickyNote, X,
 } from 'lucide-react';
 
 function PreviewToolbar({
@@ -85,7 +85,11 @@ function PreviewToolbar({
       });
     };
 
-    expandedToolbarWidthRef.current = 0;
+    // Preserve the previously measured expanded width while compact so dynamic button changes
+    // never fall back to an arbitrary 460px threshold that can trap narrow panels in compact mode.
+    if (!toolbarEl.classList.contains('compact')) {
+      expandedToolbarWidthRef.current = 0;
+    }
     checkToolbarWidth();
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', checkToolbarWidth);
@@ -117,12 +121,13 @@ function PreviewToolbar({
     language,
   ]);
 
-  const effectiveShowSecondaryTools = isToolbarCompact && !isEditingContent && showSecondaryTools;
+  const effectiveCompact = !isEditingContent && isToolbarCompact;
+  const effectiveShowSecondaryTools = effectiveCompact && showSecondaryTools;
 
   return (
     <div
       ref={toolbarRef}
-      className={`preview-toolbar ${isToolbarCompact ? 'compact' : ''} ${effectiveShowSecondaryTools ? 'show-secondary' : ''}`}
+      className={`preview-toolbar ${effectiveCompact ? 'compact' : ''} ${effectiveShowSecondaryTools ? 'show-secondary' : ''}`}
     >
       {isEditingContent ? (
         <>
@@ -136,6 +141,7 @@ function PreviewToolbar({
               onCancelEditContent();
             }}
           >
+            <X size={14} />
             <span>{t('panel.cancelEdit')}</span>
           </button>
           <button

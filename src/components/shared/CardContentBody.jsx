@@ -103,6 +103,7 @@ function CardContentBody({
           src={getImageThumbnail(item.image_paths)}
           alt=""
           loading="lazy"
+          draggable={false}
         />
         {isCollection && imageOcrPreview && (
           <div className="collection-card-image-ocr panel-card-image-ocr">{imageOcrPreview}</div>
@@ -128,6 +129,7 @@ function CardContentBody({
             src={parsedLink.favicon}
             alt=""
             loading="lazy"
+            draggable={false}
             onError={(e) => {
               const img = e.currentTarget;
               if (img) img.style.display = 'none';

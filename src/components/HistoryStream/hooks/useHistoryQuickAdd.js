@@ -8,6 +8,7 @@ export default function useHistoryQuickAdd({
   searchQuery,
   debouncedSearchQuery,
   isBackendSearchPending,
+  isSearching = false,
   emptyDiagnosticMode,
   loadItems,
   setSearchQuery,
@@ -80,6 +81,7 @@ export default function useHistoryQuickAdd({
   );
 
   const canAddFromSearch = !isBackendSearchPending
+    && !isSearching
     && emptyDiagnosticMode === 'search-empty'
     && addFromSearchQuery.length > 0
     && searchQuery.trim() === addFromSearchQuery;

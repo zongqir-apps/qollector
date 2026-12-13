@@ -81,7 +81,6 @@ function PreviewContentBody({
   noteSectionRef,
   contentSelectableRef,
   isCopied,
-  previewToast,
   pureColorPreview,
   convertedTimestampText,
   aiRetrieval,
@@ -417,11 +416,6 @@ function PreviewContentBody({
         {isCopied && (
           <div className="copy-success-toast">
             <Check size={16} /> {t('item.copied')}
-          </div>
-        )}
-        {previewToast && (
-          <div className="preview-action-toast" role="status" aria-live="polite">
-            {previewToast}
           </div>
         )}
         {!isEditingContent && pureColorPreview && (

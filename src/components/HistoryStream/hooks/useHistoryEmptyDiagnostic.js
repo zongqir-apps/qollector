@@ -3,6 +3,7 @@ import { useCallback, useMemo } from 'react';
 export default function useHistoryEmptyDiagnostic({
   searchTermsLength,
   backendSearchResults,
+  isSearching = false,
   itemsLength,
   selectedType,
   selectedTags,
@@ -81,7 +82,7 @@ export default function useHistoryEmptyDiagnostic({
       };
     }
 
-    if (hasSearchText && Array.isArray(backendSearchResults) && backendSearchResults.length === 0) {
+    if (hasSearchText && !isSearching && Array.isArray(backendSearchResults) && backendSearchResults.length === 0) {
       return {
         mode: 'search-empty',
         title: t('search.empty.noSearchResults'),
@@ -110,6 +111,7 @@ export default function useHistoryEmptyDiagnostic({
   }, [
     searchTermsLength,
     backendSearchResults,
+    isSearching,
     hasStructuredFilters,
     activeFilterDescriptions,
     t,

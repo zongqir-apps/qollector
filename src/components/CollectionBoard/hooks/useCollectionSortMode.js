@@ -36,6 +36,16 @@ export default function useCollectionSortMode({
   const [collectionSortMode, setCollectionSortMode] = useState(false);
   const [collectionSortAnchorItemId, setCollectionSortAnchorItemId] = useState(null);
   const [showSortEntryToast, setShowSortEntryToast] = useState(false);
+  const [prevMiniMode, setPrevMiniMode] = useState(isMiniMode);
+
+  if (isMiniMode !== prevMiniMode) {
+    setPrevMiniMode(isMiniMode);
+    if (isMiniMode) {
+      setCollectionSortMode(false);
+      setCollectionSortAnchorItemId(null);
+      setShowSortEntryToast(false);
+    }
+  }
 
   const collectionSortAnchorRef = useRef(null);
   const collectionSortLongPressTimerRef = useRef(null);
@@ -190,6 +200,8 @@ export default function useCollectionSortMode({
 
     const nextOrderedItems = moveItemInArray(currentItems, oldIndex, newIndex);
     const seq = ++reorderSeqRef.current;
+    // Update ref synchronously so back-to-back drags before React commit never clobber prior moves.
+    backendItemsRef.current = nextOrderedItems;
     setBackendItems(nextOrderedItems);
     const orderedIds = nextOrderedItems
       .filter((item) => item.is_favorite !== false)

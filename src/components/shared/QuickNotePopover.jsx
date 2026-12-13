@@ -8,7 +8,7 @@ import useAnchoredPopover from './useAnchoredPopover';
 import '../../styles/quick-note-popover.css';
 
 const POPOVER_WIDTH = 320;
-const POPOVER_HEIGHT = 88;
+const POPOVER_HEIGHT = 116;
 const VIEWPORT_PADDING = 12;
 const GAP = 6;
 
@@ -22,6 +22,7 @@ function QuickNotePopover({
   const { t } = useTranslation();
   const popoverRef = useRef(null);
   const inputRef = useRef(null);
+  const backdropPointerDownRef = useRef(false);
   const mountedRef = useIsMounted();
   const itemNoteKey = `${item?.id ?? ''}\u0000${typeof item?.user_note === 'string' ? item.user_note : ''}`;
   const [prevItemNoteKey, setPrevItemNoteKey] = useState(itemNoteKey);
@@ -91,13 +92,21 @@ function QuickNotePopover({
       className="quick-note-popover-portal popover-backdrop-catcher"
       onPointerDown={(e) => {
         e.stopPropagation();
-        if (e.target === e.currentTarget && !busy) {
+        backdropPointerDownRef.current = e.target === e.currentTarget && !busy;
+        if (backdropPointerDownRef.current) {
+          e.preventDefault();
+        }
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        const shouldClose = backdropPointerDownRef.current && e.target === e.currentTarget && !busy;
+        backdropPointerDownRef.current = false;
+        if (shouldClose) {
           e.preventDefault();
           onClose();
         }
       }}
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
     >
       <div
         ref={popoverRef}

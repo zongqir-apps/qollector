@@ -107,7 +107,6 @@ function PreviewPanelContent({ item }) {
   const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
   const updateItemContent = useAppStore((s) => s.updateItemContent);
   const patchPreviewItem = useAppStore((s) => s.patchPreviewItem);
-  const patchItemInStore = useAppStore((s) => s.patchItemInStore);
   const deleteItem = useAppStore((s) => s.deleteItem);
   const isCopied = useAppStore((s) => s.copiedItemId === item.id && s.copyFeedbackSource === 'preview');
   const isGeneratingAI = useAppStore((s) => (
@@ -633,6 +632,11 @@ function PreviewPanelContent({ item }) {
   return (
     <div className={`preview-panel ${previewTypeClass} ${showAIAssistant ? 'ai-workspace-active' : ''}`} ref={panelRef}>
       {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
+      {previewToast && (
+        <div className="preview-action-toast" role="status" aria-live="polite">
+          {previewToast}
+        </div>
+      )}
       {showAIAssistant ? (
         <Suspense fallback={null}>
           <AIAssistantWorkspace
@@ -640,7 +644,6 @@ function PreviewPanelContent({ item }) {
             sourceText={assistantSourceText}
             sourceType={item.type_}
             onClose={handleCloseAIAssistant}
-            onItemUpdated={patchItemInStore}
             onFeedback={showPreviewToast}
           />
         </Suspense>
@@ -681,7 +684,6 @@ function PreviewPanelContent({ item }) {
             noteSectionRef={noteSectionRef}
             contentSelectableRef={contentSelectableRef}
             isCopied={isCopied}
-            previewToast={previewToast}
             pureColorPreview={pureColorPreview}
             convertedTimestampText={convertedTimestampText}
             aiRetrieval={aiRetrieval}

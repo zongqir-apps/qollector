@@ -7,7 +7,6 @@ import {
 } from '../utils/aiActionStorage';
 import { runCustomAiAction } from '../services/promptAssistantService';
 import useAppStore from '../../../store/useAppStore';
-import { fetchItemByIdSafe } from '../../../store/modules/itemHydration';
 import useIsMounted from '../../../components/hooks/useIsMounted';
 
 /**
@@ -24,6 +23,7 @@ export function useAiWorkspaceSession({
   onFeedback,
 }) {
   const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
+  const updateItemContent = useAppStore((s) => s.updateItemContent);
   const detectedInitialMode = useMemo(
     () => detectContentType(sourceText, sourceType),
     [sourceText, sourceType],
@@ -75,6 +75,10 @@ export function useAiWorkspaceSession({
     setActions(getAiActions({ mode: nextMode, sourceText, sourceType, language: languageRef.current }));
     setActiveActionId(null);
     setRunning(false);
+    setSavingResult(false);
+    setCopied(false);
+    setReplacedSuccess(false);
+    setSavedNewSuccess(false);
     setResultText('');
     setErrorText('');
     setResponseMeta({ model: '', itemId: null });
@@ -191,40 +195,52 @@ export function useAiWorkspaceSession({
 
   const handleReplaceOriginal = useCallback(async () => {
     if (!resultText.trim() || !canReplaceOriginal || savingResult || running) return;
+    const startSeq = actionRunSeqRef.current;
+    const startLockEpoch = useAppStore.getState().lockEpoch;
+    const targetItemId = item.id;
     setSavingResult(true);
+    setErrorText('');
     try {
-      const freshItem = await fetchItemByIdSafe(item.id);
-      if (!mountedRef.current) return;
-      const baseItem = freshItem?.id === item.id ? freshItem : item;
-      const updatedAt = Math.floor(Date.now() / 1000);
-      const updatedItem = {
-        ...baseItem,
-        content: resultText,
-        content_updated: true,
-        content_truncated: false,
-        updated_at: updatedAt,
-      };
-
-      lastReplacedRef.current = { itemId: item.id, text: resultText };
-      await invoke('update_item', { item: updatedItem });
-      onItemUpdated?.(updatedItem);
-      if (!mountedRef.current) return;
+      if (resultText !== sourceText) {
+        lastReplacedRef.current = { itemId: targetItemId, text: resultText };
+      }
+      const ok = await updateItemContent(targetItemId, resultText);
+      const latestStore = useAppStore.getState();
+      if (
+        !mountedRef.current
+        || startSeq !== actionRunSeqRef.current
+        || latestStore.lockEpoch !== startLockEpoch
+      ) {
+        return;
+      }
+      if (!ok) {
+        lastReplacedRef.current = { itemId: null, text: '' };
+        setErrorText(t('error.saveFailed', { error: `Item not found: ${targetItemId}` }));
+        return;
+      }
+      const refreshed = latestStore.itemsById?.get(targetItemId) || latestStore.previewItem;
+      if (refreshed?.id === targetItemId) {
+        onItemUpdated?.(refreshed);
+      }
       setReplacedSuccess(true);
       onFeedback?.(t('aiAssistant.replaceSuccess'));
     } catch (err) {
       lastReplacedRef.current = { itemId: null, text: '' };
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || startSeq !== actionRunSeqRef.current) return;
       setErrorText(String(err));
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && startSeq === actionRunSeqRef.current) {
         setSavingResult(false);
       }
     }
-  }, [canReplaceOriginal, item, mountedRef, onFeedback, onItemUpdated, resultText, running, savingResult, t]);
+  }, [canReplaceOriginal, item?.id, mountedRef, onFeedback, onItemUpdated, resultText, running, savingResult, sourceText, t, updateItemContent]);
 
   const handleSaveAsNew = useCallback(async () => {
     if (!resultText.trim() || savingResult || running) return;
+    const startSeq = actionRunSeqRef.current;
+    const startLockEpoch = useAppStore.getState().lockEpoch;
     setSavingResult(true);
+    setErrorText('');
     try {
       await invoke('add_clipboard_item_manual', {
         contentType: 'text',
@@ -233,21 +249,26 @@ export function useAiWorkspaceSession({
         autoFavorite: false,
         dedupeByHash: true,
       });
-      await useAppStore.getState().loadItems();
-      if (!mountedRef.current) return;
+      const latestStore = useAppStore.getState();
+      if (latestStore.lockEpoch !== startLockEpoch || (latestStore.isLocked && latestStore.hasPassword)) {
+        return;
+      }
+      await latestStore.loadItems();
+      if (!mountedRef.current || startSeq !== actionRunSeqRef.current) return;
       setSavedNewSuccess(true);
       onFeedback?.(t('aiAssistant.saveAsNewSuccess'));
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || startSeq !== actionRunSeqRef.current) return;
       setErrorText(String(err));
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && startSeq === actionRunSeqRef.current) {
         setSavingResult(false);
       }
     }
   }, [mountedRef, onFeedback, resultText, running, savingResult, t]);
 
   const handleToggleScenarioMode = useCallback(() => {
+    if (running || savingResult) return;
     const nextMode = scenarioMode === 'code_log' ? 'text' : 'code_log';
     setScenarioMode(nextMode);
     const list = getAiActions({ mode: nextMode, sourceText, sourceType, language });
@@ -258,9 +279,10 @@ export function useAiWorkspaceSession({
         ? t('aiAssistant.scenarioSwitchedCode', '已切换为代码/排错动作')
         : t('aiAssistant.scenarioSwitchedText', '已切换为通用文本动作'),
     );
-  }, [language, onFeedback, scenarioMode, sourceText, sourceType, t]);
+  }, [language, onFeedback, running, savingResult, scenarioMode, sourceText, sourceType, t]);
 
   const handleResetAll = useCallback(() => {
+    if (running || savingResult) return;
     try {
       const defaultList = resetAllAiActions(scenarioMode, language);
       setActions(defaultList);
@@ -270,7 +292,7 @@ export function useAiWorkspaceSession({
       console.error('[AIAssistantWorkspace] resetAllAiActions failed:', error);
       setErrorText(t('aiAssistant.storageSaveFailed'));
     }
-  }, [language, onFeedback, scenarioMode, t]);
+  }, [language, onFeedback, running, savingResult, scenarioMode, t]);
 
   return {
     scenarioMode,

@@ -186,7 +186,13 @@ export default function useHistoryBackendSearch({
 
   useEffect(() => {
     // CollectionBoard owns its own decoupled backend filter query; skip duplicate query in collection mode.
+    // Reset stale search state when leaving backend query mode so a future search never flashes stale results.
     if (!isBackendQueryActive) {
+      setBackendSearchState((prev) => (
+        prev.items === null && prev.queryKey === '' && prev.error === ''
+          ? prev
+          : { queryKey: '', request: null, items: null, error: '' }
+      ));
       return undefined;
     }
     let cancelled = false;
@@ -300,6 +306,9 @@ export default function useHistoryBackendSearch({
   }, [allTags, tagSearchQuery]);
 
   const filteredItems = useMemo(() => {
+    if (backendSearchError) {
+      return [];
+    }
     const normalizedQuery = backendSearchRequest.query.toLowerCase();
     const shouldUseBackendBase = Array.isArray(backendSearchResults);
     if (!showFavoritesOnly && backendSearchRequest.shouldQueryBackend && !shouldUseBackendBase) {
@@ -359,6 +368,7 @@ export default function useHistoryBackendSearch({
     return result;
   }, [
     items,
+    backendSearchError,
     backendSearchResults,
     backendSearchRequest,
     selectedTags,

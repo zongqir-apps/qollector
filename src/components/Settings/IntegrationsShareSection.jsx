@@ -63,7 +63,7 @@ function IntegrationsShareSection({
       }, RELAY_TEST_TIMEOUT_MS)
       : null;
     try {
-      const targetUrl = validateRelayBaseUrl(rawTarget);
+      const { base: targetUrl } = validateRelayBaseUrl(rawTarget);
       const resp = await fetch(`${targetUrl}/healthz`, {
         method: 'GET',
         mode: 'cors',
@@ -92,10 +92,11 @@ function IntegrationsShareSection({
       });
     } finally {
       if (timeoutId != null) clearTimeout(timeoutId);
-      if (testControllerRef.current === controller) {
+      const isCurrent = testControllerRef.current === controller;
+      if (isCurrent) {
         testControllerRef.current = null;
       }
-      if (mountedRef.current) {
+      if (mountedRef.current && isCurrent) {
         setShareTesting(false);
       }
     }

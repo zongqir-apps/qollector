@@ -32,6 +32,7 @@ export const isNonCodeFingerprintCached = (item) => {
 export const clearCodeDetectionCache = () => {
   detectionCacheEpoch += 1;
   checkedNonCodeFingerprints.clear();
+  inFlightDetectionIds.clear();
 };
 
 const sortByUpdatedAtDesc = (a, b) => {
@@ -69,9 +70,6 @@ export async function detectAndUpdateCodeLanguage(items, updateItemInStore, deps
   const queue = candidates
     .sort(sortByUpdatedAtDesc)
     .slice(0, MAX_CANDIDATES_PER_RUN);
-  for (const candidate of queue) {
-    inFlightDetectionIds.add(candidate.id);
-  }
 
   const runEpoch = detectionCacheEpoch;
   const workerCount = Math.min(CONCURRENCY_LIMIT, queue.length);
@@ -79,11 +77,14 @@ export async function detectAndUpdateCodeLanguage(items, updateItemInStore, deps
 
   const workers = Array.from({ length: workerCount }, async () => {
     while (true) {
+      if (runEpoch !== detectionCacheEpoch) return;
       const currentIndex = index;
       index += 1;
       const item = queue[currentIndex];
       if (!item) return;
+      if (inFlightDetectionIds.has(item.id)) continue;
 
+      inFlightDetectionIds.add(item.id);
       const fingerprint = buildDetectionFingerprint(item);
       try {
         const language = await detectFn(item.content);

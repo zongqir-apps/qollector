@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import useAppStore from '../../../store/useAppStore';
 import { shouldIgnoreCardDoubleClickTarget } from '../../../utils/previewInteractionPolicy';
 import useCardClickDoubleClick from '../../../hooks/useCardClickDoubleClick';
 import useCollectionSortMode from './useCollectionSortMode';
@@ -111,6 +112,9 @@ export default function useCollectionCardInteractions({
     const currentItems = collectionItemsRef.current || [];
     const currentSelectedIds = selectedItemIdsRef.current || [];
     const clickedIndex = currentItems.findIndex((candidate) => candidate.id === item.id);
+    if (clickedIndex >= 0) {
+      useAppStore.getState().setFocusedIndex(clickedIndex);
+    }
 
     if (event.shiftKey && clickedIndex >= 0) {
       event.preventDefault();
@@ -186,6 +190,9 @@ export default function useCollectionCardInteractions({
     clearCollectionCardClickTimer();
     collectionSortLongPressPointerRef.current.pointerId = null;
     setActiveItemId(item.id);
+    if (typeof index === 'number' && index >= 0) {
+      useAppStore.getState().setFocusedIndex(index);
+    }
     if ((selectedItemIdsRef.current?.length || 0) > 0 && !selectedItemIdSetRef.current?.has(item.id)) {
       onSetSelectedItemIds?.([item.id]);
     }

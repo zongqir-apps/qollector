@@ -24,6 +24,7 @@ function QuickTagPopover({
   const { t } = useTranslation();
   const popoverRef = useRef(null);
   const inputRef = useRef(null);
+  const backdropPointerDownRef = useRef(false);
   const mountedRef = useIsMounted();
   const [newTagInput, setNewTagInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -221,13 +222,21 @@ function QuickTagPopover({
       className="quick-tag-popover-portal popover-backdrop-catcher"
       onPointerDown={(e) => {
         e.stopPropagation();
-        if (e.target === e.currentTarget && !busy) {
+        backdropPointerDownRef.current = e.target === e.currentTarget && !busy;
+        if (backdropPointerDownRef.current) {
+          e.preventDefault();
+        }
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        const shouldClose = backdropPointerDownRef.current && e.target === e.currentTarget && !busy;
+        backdropPointerDownRef.current = false;
+        if (shouldClose) {
           e.preventDefault();
           onClose();
         }
       }}
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
     >
       <div
         ref={popoverRef}

@@ -5,7 +5,7 @@ import {
   searchItemIds,
 } from '../../../services/clipboardService';
 import useAppStore from '../../../store/useAppStore';
-import { getTags } from '../../../utils/tagHelpers';
+import { getTags, hasReservedTagPrefix } from '../../../utils/tagHelpers';
 
 export const COLLECTION_QUERY_PAGE_SIZE = 200;
 const COLLECTION_FILTER_MAX_IDS = 5000;
@@ -13,7 +13,7 @@ const COLLECTION_SEARCH_DEBOUNCE_MS = 150;
 const OPEN_ENDED_DATE_MAX_TS = 253402300799;
 
 export const normalizeCollectionTag = (value) => (typeof value === 'string' ? value.trim() : '');
-export const getCollectionUserTags = (item) => getTags(item?.tags).filter((tag) => !tag.startsWith('AI:'));
+export const getCollectionUserTags = (item) => getTags(item?.tags).filter((tag) => !hasReservedTagPrefix(tag));
 
 export default function useCollectionBackendData({
   t,
@@ -114,7 +114,11 @@ export default function useCollectionBackendData({
     let cancelled = false;
     getCollectionFavoriteItems()
       .then((results) => {
-        if (cancelled || inFlightReorderCountRef?.current > 0) return;
+        if (cancelled) return;
+        if (inFlightReorderCountRef?.current > 0) {
+          deferredSyncNeededRef.current = true;
+          return;
+        }
         const freshList = Array.isArray(results) ? results : [];
         const deletedSet = new Set(useAppStore.getState().deletedItemIds || []);
         const freshIds = new Set(freshList.map((item) => item.id));
@@ -194,9 +198,10 @@ export default function useCollectionBackendData({
 
   const effectiveSelectedCollectionTags = useMemo(() => {
     if (isMiniMode || selectedCollectionTags.length === 0) return [];
+    if (!loadState.hasLoadedOnce) return selectedCollectionTags;
     const allowed = new Set(collectionAvailableTags);
     return selectedCollectionTags.filter((tag) => allowed.has(tag));
-  }, [isMiniMode, selectedCollectionTags, collectionAvailableTags]);
+  }, [isMiniMode, loadState.hasLoadedOnce, selectedCollectionTags, collectionAvailableTags]);
 
   const selectedTagSignature = useMemo(
     () => [...effectiveSelectedCollectionTags].sort((left, right) => left.localeCompare(right)).join('\u0001'),
@@ -223,7 +228,7 @@ export default function useCollectionBackendData({
           return;
         }
         setBackendCollectionUserTags(
-          tags.filter((tag) => typeof tag === 'string' && tag.trim() && !tag.startsWith('AI:')),
+          tags.filter((tag) => typeof tag === 'string' && tag.trim() && !hasReservedTagPrefix(tag)),
         );
       })
       .catch((error) => {
@@ -285,6 +290,11 @@ export default function useCollectionBackendData({
 
   useEffect(() => {
     if (!collectionBackendFilterRequest.shouldQueryBackend) {
+      setFilterState((prev) => (
+        prev.criteriaKey === '' && prev.ids === null && prev.error === ''
+          ? prev
+          : { criteriaKey: '', retryNonce: -1, ids: null, error: '' }
+      ));
       return undefined;
     }
 
@@ -345,7 +355,9 @@ export default function useCollectionBackendData({
     if (!(backendFilteredFavoriteIds instanceof Set)) {
       return [];
     }
-    return orderedFavoriteItems.filter((item) => backendFilteredFavoriteIds.has(item.id));
+    return orderedFavoriteItems.filter((item) => (
+      backendFilteredFavoriteIds.has(item.id) || Boolean(item._sessionUnfavorited)
+    ));
   }, [
     collectionBackendFilterRequest.shouldQueryBackend,
     backendFilterError,

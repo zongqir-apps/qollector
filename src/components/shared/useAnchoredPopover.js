@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import useModalLayer from '../hooks/useModalLayer';
 
 /**
@@ -40,12 +40,31 @@ function useAnchoredPopover({
     priority: 20,
   });
 
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? (window.innerWidth || 800) : 800,
+    height: typeof window !== 'undefined' ? (window.innerHeight || 600) : 600,
+  }));
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return undefined;
+    const handleResize = () => {
+      setViewport((prev) => {
+        const nextWidth = window.innerWidth || 800;
+        const nextHeight = window.innerHeight || 600;
+        if (prev.width === nextWidth && prev.height === nextHeight) return prev;
+        return { width: nextWidth, height: nextHeight };
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [isOpen]);
+
   return useMemo(() => {
     if (typeof window === 'undefined') {
       return { positionStyle: {}, placement: 'bottom' };
     }
-    const winWidth = window.innerWidth || 800;
-    const winHeight = window.innerHeight || 600;
+    const winWidth = viewport.width;
+    const winHeight = viewport.height;
 
     if (isMiniMode || winWidth <= 420) {
       return {
@@ -125,7 +144,7 @@ function useAnchoredPopover({
       },
       placement,
     };
-  }, [anchorPosition, estimatedHeight, gap, isMiniMode, maxWidthExtra, viewportPadding, width]);
+  }, [anchorPosition, estimatedHeight, gap, isMiniMode, maxWidthExtra, viewport.height, viewport.width, viewportPadding, width]);
 }
 
 export default useAnchoredPopover;

@@ -152,11 +152,16 @@ export default function useHistoryKeyboardNavigation({
       if (target?.closest(PANEL_SELECTOR) || document.activeElement?.closest?.(PANEL_SELECTOR)) return;
 
       // Never hijack Enter/Space/Tab/Backspace when focus is inside a native interactive control
-      // (buttons, links, menu items, etc.) so keyboard accessibility and toolbar controls work properly.
-      const onInteractiveControl = Boolean(
-        target?.closest(INTERACTIVE_CONTROL_SELECTOR)
-        || (document.activeElement instanceof Element && document.activeElement.closest(INTERACTIVE_CONTROL_SELECTOR))
-      );
+      // (buttons, links, menu items, etc.), while exempting CollectionCard's own <article role="button">
+      // root so multi-select Delete/Backspace and Tab view switching work after clicking a collection card.
+      const isInteractiveNonCardControl = (el) => {
+        if (!(el instanceof Element)) return false;
+        const match = el.closest(INTERACTIVE_CONTROL_SELECTOR);
+        if (!match) return false;
+        return !match.classList.contains('collection-card');
+      };
+      const onInteractiveControl = isInteractiveNonCardControl(target)
+        || isInteractiveNonCardControl(document.activeElement);
       if (
         onInteractiveControl
         && (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab' || e.key === 'Backspace' || e.key === 'Delete')
@@ -277,6 +282,11 @@ export default function useHistoryKeyboardNavigation({
         copySelectedItemsMerged(bulkSelectableItems);
       } else if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
+        // When no multi-selection is active and PreviewPanel is open, yield Escape to PreviewPanel
+        // so a single Escape closes preview instead of only clearing focusedIndex.
+        if (selectedItemIds.length === 0 && panelMode === 'preview') {
+          return;
+        }
         e.preventDefault();
         clearSelection();
         setFocusedIndex(-1);
