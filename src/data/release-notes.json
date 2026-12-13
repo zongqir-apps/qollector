@@ -2,6 +2,31 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.7.16",
+      "publishedAt": "2026-12-13",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-7-16",
+      "summary": {
+        "zh-CN": "端到端搜索性能跃升与全栈纵深加固：重构 SQLite/FTS5 v4 检索与前端输入渲染链路彻底根治搜索卡顿，同步完成多波安全边界加固、跨平台剪贴板/OCR 修复、前后端竞态清零与冗余依赖瘦身。",
+        "en-US": "End-to-end search speed overhaul and full-stack hardening: rebuilt SQLite/FTS5 v4 indexing and the frontend search pipeline to eliminate search stalls, alongside multi-wave security boundary fixes, cross-platform clipboard/OCR fixes, UI race elimination, and dead-code/CVE cleanup."
+      },
+      "highlights": {
+        "zh-CN": [
+          "搜索性能端到端重构（毫秒级响应）：SQLite 升级至 Schema v12 与 FTS5 v4（覆盖排序索引、局部非空备注索引、统一标签与 1-3 字符前缀索引、两阶段 CTE、64KB 单条分词上限与 Jieba 后台预热）；前端新增中文输入法 IME 组词防护、150ms 防抖、200 条分页检索、可见行懒计算解释、240 字封顶 ASCII 拼音匹配、收藏区轻量 search_item_ids 通道与并发代际取消。",
+          "全链路安全与隐私边界收敛：收紧资产协议访问范围并在重置数据时清除全部敏感凭据；修复密码管理器忽略名单失效与锁屏模式持久化；加固文件/OCR/分享/邮件路径边界、DNS 固定防 SSRF、日志敏感信息脱敏、聊天上下文采集边界，并升级 Collector Go 1.24 与修复多项 npm 依赖 CVE。",
+          "Rust 数据库与跨平台剪贴板/OCR 稳定性：编辑富文本时原子清理陈旧 HTML/RTF 原始格式；修复 FTS5 标点查询异常与默认工作区/标签筛选精度；解决 Windows/macOS 剪贴板竞态与句柄泄漏、Vision/WinRT/Tesseract OCR 异常与图片重复解码问题。",
+          "前端交互、多视图一致性与状态竞态清零：修复收藏区空列表回退误删、复制卡片 skipTouch IPC 语义、调色板点击穿透、AI 另存新条目与设置路由；解决删除确认态串扰、空序位排序异常、对比/AI 异步竞态、弹层快捷键冲突、引导流程及长列表渲染性能。",
+          "代码瘦身与质量防线强化：移除废弃 S3 同步/冗余工作区与 rust-s3 等无用依赖，合并重复 VLM OCR 逻辑；补充搜索性能与回归测试套件（JS 53 项、Rust 83 项、Go 竞态 13 项全部通过）。"
+        ],
+        "en-US": [
+          "End-to-End Search Speed Overhaul: Upgraded SQLite to Schema v12 and FTS5 v4 (covering rank index, partial non-empty note index, unified tag & 1–3 char prefix indexing, two-phase CTEs, 64KB per-item tokenization cap, and background Jieba prewarm); added frontend IME composition guard, 150ms debounce, 200-row paginated search, lazy visible-row match explanation, 240-char ASCII-gated PinyinMatch, lightweight CollectionBoard search_item_ids IPC, and generation-based query cancellation.",
+          "Security & Privacy Boundary Hardening: Locked down assetProtocol scope and wiped stored secrets on data reset; fixed password-manager ignore matching and lock-mode persistence; hardened file/OCR/share/email path boundaries, DNS-pinned SSRF checks, log redaction, chat capture scope, Collector Go 1.24 runtime, and patched npm CVEs.",
+          "Rust Repository & Cross-Platform Clipboard/OCR Fixes: Purged stale HTML/RTF raw formats atomically on rich-text edits; fixed FTS5 punctuation parsing and default workbench/tag queries; resolved Windows/macOS clipboard races & leaks, Vision/WinRT/Tesseract OCR edge cases, and redundant image decoding.",
+          "Frontend UX, Multi-View Consistency & Race Fixes: Fixed copy_item skipTouch semantics, empty Collection fallback delete leak, color-picker click bleed, AI Save-as-New, and Settings routing; resolved delete-confirm bleed, null order sorting, Compare/AI races, overlay hotkey leaks, GuidedTour, and cURL/transform edge cases.",
+          "Dead-Code Cleanup & Expanded Test Gates: Removed unreachable S3 sync/workbench code and unused rust-s3 crate, deduplicated VLM OCR logic, and expanded automated verification across 53 JS, 83 Rust, and 13 Go race tests."
+        ]
+      }
+    },
+    {
       "version": "0.7.15",
       "publishedAt": "2026-12-13",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-7-15",
