@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { loadPlaywrightAndBrowser } from './browserResolver.mjs';
 import { runNormalSuite } from './normalSuite.mjs';
 import { runMiniSuite, runThemeAndLocaleMatrix } from './miniAndMatrixSuite.mjs';
+import { runContentTypesAndCopySuite } from './contentTypesAndCopySuite.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,6 +120,7 @@ async function main() {
     await runNormalSuite(ctx);
     await runMiniSuite(ctx);
     await runThemeAndLocaleMatrix(ctx);
+    await runContentTypesAndCopySuite(ctx);
   } catch (error) {
     if (server) {
       const tail = server.getStderrTail();

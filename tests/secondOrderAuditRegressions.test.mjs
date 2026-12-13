@@ -272,11 +272,13 @@ test('share-worker enforces no-store cache headers, sanitizes BiDi filenames, an
   assert.equal(docsResp.headers.get('Referrer-Policy'), 'no-referrer');
 });
 
-test('Playwright smoke discoveries: preview overlay above header, fit-content alias hit-area, stacked SettingToggleRow, and non-blocking toast', () => {
+test('Playwright smoke discoveries: preview overlay above header, fit-content alias hit-area, stacked SettingToggleRow, non-blocking toast, copied toolbar bg, and QuickNote focus preservation', () => {
   const workspaceCss = fs.readFileSync(path.resolve('src/styles/workspace.css'), 'utf8');
   const historyCss = fs.readFileSync(path.resolve('src/styles/history.css'), 'utf8');
   const settingsCss = fs.readFileSync(path.resolve('src/Settings.css'), 'utf8');
   const baseCss = fs.readFileSync(path.resolve('src/styles/base.css'), 'utf8');
+  const previewCss = fs.readFileSync(path.resolve('src/styles/preview.css'), 'utf8');
+  const historyIndexJsx = fs.readFileSync(path.resolve('src/components/HistoryStream/index.jsx'), 'utf8');
 
   assert.match(
     workspaceCss,
@@ -294,4 +296,46 @@ test('Playwright smoke discoveries: preview overlay above header, fit-content al
     baseCss,
     /\.app-feedback-toast\s*\{[^}]*pointer-events:\s*none/s,
   );
+  assert.match(
+    previewCss,
+    /html:not\(\.dark-mode\)\s+\.preview-tool-btn\.secondary:not\(\.copied\):not\(\.active\)/,
+  );
+  assert.match(
+    previewCss,
+    /\.preview-action-toast\s*\{[^}]*top:\s*52px;[^}]*pointer-events:\s*none/s,
+  );
+  assert.match(
+    historyIndexJsx,
+    /const handleCloseQuickNote = useCallback\(\(\) => \{\s*setQuickNotePopoverState\(null\);\s*\}, \[\]\);/,
+  );
+});
+
+test('PreviewPanel & FilePreview declutter: no compact radius brackets, borderless embedded markdown, no double footer lines, and directory item count instead of 0 B', () => {
+  const previewCss = fs.readFileSync(path.resolve('src/styles/preview.css'), 'utf8');
+  const filePreviewCss = fs.readFileSync(path.resolve('src/components/Panel/FilePreview.css'), 'utf8');
+  const filePreviewJsx = fs.readFileSync(path.resolve('src/components/Panel/FilePreview.jsx'), 'utf8');
+  const headerNavJsx = fs.readFileSync(path.resolve('src/components/Panel/PreviewHeaderNav.jsx'), 'utf8');
+
+  assert.match(
+    previewCss,
+    /\.file-preview-markdown-wrapper\s*\{[^}]*border:\s*none;/s,
+  );
+  assert.doesNotMatch(
+    previewCss,
+    /\.density-compact\s+\.preview-tags-section,\s*\.density-compact\s+\.preview-note-section,\s*\.density-compact\s+\.preview-meta,\s*\.density-compact\s+\.preview-toolbar\s*\{[^}]*border-radius:/s,
+  );
+  assert.match(
+    previewCss,
+    /\.preview-meta,\s*\.density-compact\s+\.preview-meta\s*\{[^}]*border:\s*none;/s,
+  );
+  assert.doesNotMatch(
+    previewCss,
+    /\.preview-meta,\s*\.density-compact\s+\.preview-meta\s*\{[^}]*border-top:/s,
+  );
+  assert.match(
+    filePreviewCss,
+    /\.file-preview-header\s*\{[^}]*border-bottom:\s*none;/s,
+  );
+  assert.match(filePreviewJsx, /filePreview\.itemCount/);
+  assert.match(headerNavJsx, /preview-tags-section \$\{isTagsEmpty \? 'is-empty' : ''\}/);
 });
