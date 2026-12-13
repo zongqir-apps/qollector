@@ -32,17 +32,31 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn is_image_extension(ext: &str) -> bool {
+fn is_inlineable_image_extension(ext: &str) -> bool {
     matches!(
-        ext.to_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tiff" | "tif" | "jfif" | "avif"
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "jfif"
     )
 }
 
+fn attachment_mime_for_extension(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "txt" | "log" | "md" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
 fn convert_to_web_friendly_image(bytes: Vec<u8>, ext: &str) -> (Vec<u8>, String, String) {
-    let lower_ext = ext.to_lowercase();
+    let lower_ext = ext.to_ascii_lowercase();
     match lower_ext.as_str() {
-        "jpg" | "jpeg" => (bytes, "jpg".to_string(), "image/jpeg".to_string()),
+        "jpg" | "jpeg" | "jfif" => (bytes, "jpg".to_string(), "image/jpeg".to_string()),
         "gif" => (bytes, "gif".to_string(), "image/gif".to_string()),
         "png" => (bytes, "png".to_string(), "image/png".to_string()),
         _ => {
@@ -57,8 +71,11 @@ fn convert_to_web_friendly_image(bytes: Vec<u8>, ext: &str) -> (Vec<u8>, String,
             let mime = match lower_ext.as_str() {
                 "webp" => "image/webp",
                 "bmp" => "image/bmp",
+                "tiff" | "tif" => "image/tiff",
                 "svg" => "image/svg+xml",
-                _ => "image/png",
+                "ico" => "image/x-icon",
+                "avif" => "image/avif",
+                _ => "application/octet-stream",
             };
             (bytes, lower_ext, mime.to_string())
         }
@@ -99,6 +116,7 @@ impl EmailService {
             "tls" => {
                 let tls_params = TlsParameters::builder(smtp_host.clone())
                     .dangerous_accept_invalid_certs(config.allow_insecure_certs)
+                    .dangerous_accept_invalid_hostnames(config.allow_insecure_certs)
                     .build()
                     .map_err(|e| format!("TLS build error: {}", e))?;
                 AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp_host)
@@ -109,6 +127,7 @@ impl EmailService {
             "starttls" => {
                 let tls_params = TlsParameters::builder(smtp_host.clone())
                     .dangerous_accept_invalid_certs(config.allow_insecure_certs)
+                    .dangerous_accept_invalid_hostnames(config.allow_insecure_certs)
                     .build()
                     .map_err(|e| format!("TLS build error: {}", e))?;
                 AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp_host)
@@ -152,7 +171,7 @@ impl EmailService {
         config: &EmailRelayConfig,
         target_recipient: Option<String>,
     ) -> Result<String, String> {
-        config.validate()?;
+        config.validate_connection_fields()?;
         let transport = Self::build_transport(config)?;
 
         let recipient_str = target_recipient
@@ -201,20 +220,29 @@ impl EmailService {
         config.validate()?;
         let transport = Self::build_transport(config)?;
 
-        // 确定收件人列表：若未显式指定，且勾选了默认发给自己，则以发件人自己为收件人
-        let final_recipients = if target_recipients.is_empty() {
-            if config.send_to_self_by_default {
-                vec![config.from_address.clone()]
-            } else if !config.default_recipients.is_empty() {
-                config.default_recipients.clone()
-            } else {
-                vec![config.from_address.clone()]
-            }
+        // 确定收件人列表：过滤空白条目后再回退默认收件人或发件人自己
+        let cleaned_targets: Vec<String> = target_recipients
+            .into_iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let cleaned_defaults: Vec<String> = config
+            .default_recipients
+            .iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let final_recipients = if !cleaned_targets.is_empty() {
+            cleaned_targets
+        } else if config.send_to_self_by_default {
+            vec![config.from_address.trim().to_string()]
+        } else if !cleaned_defaults.is_empty() {
+            cleaned_defaults
         } else {
-            target_recipients
+            vec![config.from_address.trim().to_string()]
         };
 
-        if final_recipients.is_empty() {
+        if final_recipients.is_empty() || final_recipients.iter().all(|r| r.is_empty()) {
             return Err("未指定收件人邮箱".into());
         }
 
@@ -308,7 +336,7 @@ impl EmailService {
                         if total_attachment_bytes.saturating_add(metadata.len() as usize)
                             > MAX_EMAIL_TOTAL_ATTACHMENT_BYTES
                         {
-                            break;
+                            continue;
                         }
                         if let Ok(raw_bytes) = tokio::fs::read(&canonical).await {
                             let ext = canonical
@@ -322,7 +350,7 @@ impl EmailService {
                                 .unwrap_or("attachment")
                                 .to_string();
 
-                            if is_image_extension(&ext) {
+                            if is_inlineable_image_extension(&ext) {
                                 let ext_for_convert = ext.clone();
                                 let (bytes, safe_ext, mime) = tokio::task::spawn_blocking(move || {
                                     convert_to_web_friendly_image(raw_bytes, &ext_for_convert)
@@ -356,7 +384,7 @@ impl EmailService {
                                     total_attachment_bytes.saturating_add(raw_bytes.len());
                                 file_attachments.push(EmailAttachment {
                                     filename: original_name,
-                                    mime_type: "application/octet-stream".to_string(),
+                                    mime_type: attachment_mime_for_extension(&ext).to_string(),
                                     bytes: raw_bytes,
                                 });
                             }
@@ -657,14 +685,21 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
                 ));
             }
 
-            if item.type_ == "file" && !text_content.is_empty() {
-                html_body.push_str(&format!(
-                    r##"  <div style="font-size: 12px; color: #64748b; margin: -6px 0 16px 0; padding: 0 4px; word-break: break-all;">
-    <strong>来源文件路径：</strong>{}
+            if item.type_ == "file" {
+                let safe_names = inline_images
+                    .iter()
+                    .map(|img| img.filename.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !safe_names.is_empty() {
+                    html_body.push_str(&format!(
+                        r##"  <div style="font-size: 12px; color: #64748b; margin: -6px 0 16px 0; padding: 0 4px; word-break: break-all;">
+    <strong>已附图片文件：</strong>{}
   </div>
 "##,
-                    html_escape(text_content)
-                ));
+                        html_escape(&safe_names)
+                    ));
+                }
             }
 
             if let Some(ref ocr) = item.ocr_text {

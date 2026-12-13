@@ -132,6 +132,12 @@ fn show_main_window_near_cursor(app: &tauri::AppHandle) {
         }
     };
 
+    // Unminimize before reading outer_size/setting position so Windows doesn't report
+    // the minimized (-32000, -32000) / 160x28 bounds.
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+
     if let Ok(size) = window.outer_size() {
         let cursor = platform::cursor::get_cursor_position();
         let mon = window
@@ -150,9 +156,13 @@ fn show_main_window_near_cursor(app: &tauri::AppHandle) {
             .or_else(|| window.primary_monitor().ok().flatten());
 
         let (scr_x, scr_y, scr_w, scr_h) = if let Some(m) = mon {
-            let pos = m.position();
-            let sz = m.size();
-            (pos.x, pos.y, sz.width as i32, sz.height as i32)
+            let work_area = m.work_area();
+            (
+                work_area.position.x,
+                work_area.position.y,
+                work_area.size.width as i32,
+                work_area.size.height as i32,
+            )
         } else {
             (0, 0, 3840, 2160)
         };
@@ -168,7 +178,6 @@ fn show_main_window_near_cursor(app: &tauri::AppHandle) {
     }
 
     let _ = window.show();
-    let _ = window.unminimize();
     let _ = window.set_focus();
 }
 
@@ -583,6 +592,7 @@ pub fn run() {
                     config: mcp_config_arc.clone(),
                     config_repo: config_repo.clone(),
                     server: mcp_server_slot,
+                    lifecycle_lock: Arc::new(TokioMutex::new(())),
                     clipboard_manager: manager.clone(),
                     lock_state: app_lock_state.clone(),
                     app_dir: app_dir_for_mcp,
@@ -732,15 +742,23 @@ pub fn run() {
                         "shortcut",
                         &format!("global shortcut plugin init failed: {}", error),
                     );
-                } else if let Err(error) =
-                    apply_shortcut_config(&app_handle, &shortcut_binding_state, &startup_general_config)
-                {
-                    eprintln!("[Shortcut] Failed to apply startup shortcut config: {}", error);
-                    crash_log::log_runtime(
-                        "WARN",
-                        "shortcut",
-                        &format!("failed to apply startup shortcut config: {}", error),
-                    );
+                } else {
+                    shortcut_binding_state.mark_plugin_ready();
+                    if let Err(error) = apply_shortcut_config(
+                        &app_handle,
+                        &shortcut_binding_state,
+                        &startup_general_config,
+                    ) {
+                        eprintln!(
+                            "[Shortcut] Failed to apply startup shortcut config: {}",
+                            error
+                        );
+                        crash_log::log_runtime(
+                            "WARN",
+                            "shortcut",
+                            &format!("failed to apply startup shortcut config: {}", error),
+                        );
+                    }
                 }
                 setup_meter.mark("register_global_shortcuts");
             }
@@ -933,19 +951,25 @@ pub fn run() {
                         .try_state::<AppExitState>()
                         .map(|state| state.is_user_requested_exit())
                         .unwrap_or(false);
-                    // Only suppress implicit background exit (code == None without explicit user quit).
-                    // Explicit exit codes (e.g. updater/relaunch/app.exit(0)) must proceed cleanly.
-                    if code.is_none() && !user_requested_exit {
+                    // Only suppress implicit background exit when all windows have been closed
+                    // (`webview_windows().is_empty()`). When the main window still exists (hidden
+                    // or visible), an ExitRequested with code == None comes from explicit OS/user
+                    // termination (macOS Cmd+Q, Dock Quit, OS logout) and must not be blocked.
+                    let no_windows_remaining = app.webview_windows().is_empty();
+                    if code.is_none() && !user_requested_exit && no_windows_remaining {
                         api.prevent_exit();
                         println!("[Shutdown] Exit requested without explicit quit, keeping app alive");
                         crash_log::record_lifecycle_event(
                             "EXIT_REQUESTED_PREVENTED",
-                            "RunEvent::ExitRequested arrived without explicit user quit; kept alive",
+                            "RunEvent::ExitRequested arrived with no windows remaining; kept alive",
                         );
                     } else {
                         crash_log::record_lifecycle_event(
                             "EXIT_REQUESTED_ALLOWED",
-                            &format!("Exit allowed (code={:?}, user_requested={})", code, user_requested_exit),
+                            &format!(
+                                "Exit allowed (code={:?}, user_requested={}, windows_empty={})",
+                                code, user_requested_exit, no_windows_remaining
+                            ),
                         );
                     }
                 }

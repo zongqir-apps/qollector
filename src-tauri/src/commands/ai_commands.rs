@@ -27,21 +27,20 @@ pub async fn update_ai_config(
             crate::ai::validate_ai_base_url(base_url).map_err(|e| e.to_string())?;
         }
     }
-    // 更新内存中的配置
+    // 先持久化到数据库，成功后再同步更新内存配置，避免持久化失败导致内存与磁盘漂移
+    state
+        .config_repo
+        .save_ai_config(&config)
+        .await
+        .map_err(|e| format!("保存配置失败: {}", e))?;
+
     {
         let mut current_config = state.config.lock();
         *current_config = config.clone();
     }
 
     // 同步更新 ClipboardManager 中的配置
-    manager.update_ai_config(config.clone());
-
-    // 持久化到数据库
-    state
-        .config_repo
-        .save_ai_config(&config)
-        .await
-        .map_err(|e| format!("保存配置失败: {}", e))?;
+    manager.update_ai_config(config);
 
     Ok(())
 }
@@ -192,10 +191,21 @@ pub async fn translate_clipboard_item(
     .filter(|s| !s.is_empty())
     .ok_or_else(|| "Item has no translatable text".to_string())?;
 
-    let source = config.auto_translate_source_lang.as_str();
     let target = target_lang
         .as_deref()
         .unwrap_or(config.auto_translate_target_lang.as_str());
+    let configured_source = config.auto_translate_source_lang.as_str();
+    // When the caller explicitly picks a target language, or when the configured auto-translate
+    // source matches the requested target, auto-detect source language instead of forcing
+    // a nonsensical same-language translation (e.g. English -> English).
+    let source = if target_lang.is_some()
+        || crate::core::translation_guard::normalize_lang(configured_source)
+            == crate::core::translation_guard::normalize_lang(target)
+    {
+        "auto"
+    } else {
+        configured_source
+    };
 
     let service = AIService::new(config.clone());
     let translated = service

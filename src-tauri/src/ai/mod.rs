@@ -109,7 +109,11 @@ pub fn validate_ai_base_url(raw: &str) -> Result<String, AIError> {
         }
     }
 
-    if is_loopback && parsed.port_or_known_default() == Some(38470) {
+    if is_loopback
+        && parsed
+            .port_or_known_default()
+            .is_some_and(|p| (38470..=38475).contains(&p))
+    {
         return Err(AIError::ConfigError(
             "Blocked internal Qollect MCP loopback port".to_string(),
         ));
@@ -134,22 +138,32 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
     let mut ai_title: Option<String> = None;
     let mut ai_queries: Vec<String> = Vec::new();
     let mut tag_lines: Vec<String> = Vec::new();
+    let mut fallback_lines: Vec<String> = Vec::new();
+    let mut saw_structured_field = false;
+    let mut expecting_tags_continuation = false;
 
     for line in normalized_lines {
-        if code_language.is_none() {
-            if let Some(lang_val) = strip_prefixed_value(line, "LANG:") {
-                code_language = normalize_optional_text(Some(lang_val)).map(|lang| lang.to_lowercase());
-                continue;
+        if let Some(lang_val) = strip_prefixed_value(line, "LANG") {
+            saw_structured_field = true;
+            expecting_tags_continuation = false;
+            if code_language.is_none() {
+                code_language =
+                    normalize_optional_text(Some(lang_val)).map(|lang| lang.to_lowercase());
             }
+            continue;
         }
-        if ai_title.is_none() {
-            if let Some(title) = normalize_optional_text(strip_prefixed_value(line, "TITLE:")) {
-                ai_title = Some(title);
-                continue;
+        if let Some(title_val) = strip_prefixed_value(line, "TITLE") {
+            saw_structured_field = true;
+            expecting_tags_continuation = false;
+            if ai_title.is_none() {
+                ai_title = normalize_optional_text(Some(title_val));
             }
+            continue;
         }
 
-        if let Some(queries_part) = strip_prefixed_value(line, "QUERIES:") {
+        if let Some(queries_part) = strip_prefixed_value(line, "QUERIES") {
+            saw_structured_field = true;
+            expecting_tags_continuation = false;
             let clean = queries_part.trim();
             if !is_placeholder_ai_token(clean) {
                 ai_queries = clean
@@ -165,22 +179,42 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
             continue;
         }
 
-        if let Some(tags_part) = strip_prefixed_value(line, "TAGS:") {
+        if let Some(tags_part) = strip_prefixed_value(line, "TAGS") {
+            saw_structured_field = true;
             let clean = tags_part.trim();
-            if !is_placeholder_ai_token(clean) {
-                tag_lines.push(clean.to_string());
+            if clean.is_empty() {
+                expecting_tags_continuation = true;
+            } else {
+                expecting_tags_continuation = false;
+                if !is_placeholder_ai_token(clean) {
+                    tag_lines.push(clean.to_string());
+                }
             }
             continue;
         }
 
-        if strip_prefixed_value(line, "LANG:").is_some()
-            || strip_prefixed_value(line, "TITLE:").is_some()
-            || strip_prefixed_value(line, "QUERIES:").is_some()
-        {
+        if expecting_tags_continuation {
+            // Stay in continuation mode for multi-line bullet lists (`TAGS:\n- rust\n- tauri`)
+            // until another recognized header is encountered; exit after a plain non-bullet line.
+            let is_bullet_line = line.starts_with("- ")
+                || line.starts_with("* ")
+                || line.starts_with("• ");
+            if !is_bullet_line {
+                expecting_tags_continuation = false;
+            }
+            if !is_placeholder_ai_token(line) {
+                tag_lines.push(line.to_string());
+            }
             continue;
         }
 
-        tag_lines.push(line.to_string());
+        if !saw_structured_field {
+            fallback_lines.push(line.to_string());
+        }
+    }
+
+    if !saw_structured_field {
+        tag_lines = fallback_lines;
     }
 
     let tags_text: String = tag_lines.join("\n");
@@ -194,10 +228,10 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
         })
         .filter(|s| {
             !is_placeholder_ai_token(s)
-                && strip_prefixed_value(s, "LANG:").is_none()
-                && strip_prefixed_value(s, "TITLE:").is_none()
-                && strip_prefixed_value(s, "QUERIES:").is_none()
-                && strip_prefixed_value(s, "TAGS:").is_none()
+                && strip_prefixed_value(s, "LANG").is_none()
+                && strip_prefixed_value(s, "TITLE").is_none()
+                && strip_prefixed_value(s, "QUERIES").is_none()
+                && strip_prefixed_value(s, "TAGS").is_none()
         })
         .filter(|s| seen.insert(s.to_lowercase()))
         .take(MAX_AI_TAGS)
@@ -246,26 +280,56 @@ pub fn get_timeline_prompt(language: &str) -> &'static str {
     }
 }
 
-fn strip_prefixed_value<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    let value_bytes = value.as_bytes();
-    let prefix_bytes = prefix.as_bytes();
+fn strip_prefixed_value<'a>(value: &'a str, key: &str) -> Option<&'a str> {
+    let key = key.trim_end_matches(':');
+    // Strip common markdown list/heading prefixes (`- `, `* `, `• `, `**`)
+    let mut s = value.trim();
+    loop {
+        if let Some(rest) = s
+            .strip_prefix("- ")
+            .or_else(|| s.strip_prefix("* "))
+            .or_else(|| s.strip_prefix("• "))
+        {
+            s = rest.trim_start();
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("**") {
+            s = rest.trim_start();
+            continue;
+        }
+        break;
+    }
 
-    if value_bytes.len() < prefix_bytes.len() {
+    let s_bytes = s.as_bytes();
+    let key_bytes = key.as_bytes();
+    if s_bytes.len() < key_bytes.len()
+        || !s_bytes[..key_bytes.len()].eq_ignore_ascii_case(key_bytes)
+    {
         return None;
     }
 
-    // Compare ASCII prefix on raw bytes first. This avoids split_at on a non-char boundary
-    // for lines that do not actually start with this prefix (e.g. "TAGS:回应..." with "TITLE:").
-    if !value_bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes) {
-        return None;
+    let mut rest = &s[key_bytes.len()..];
+    // Allow optional closing bold markers before the colon (e.g. `**TITLE**: foo` or `**TITLE:** foo`)
+    rest = rest.trim_start();
+    if let Some(after_bold) = rest.strip_prefix("**") {
+        rest = after_bold.trim_start();
     }
-
-    Some(value[prefix_bytes.len()..].trim())
+    let rest = rest
+        .strip_prefix(':')
+        .or_else(|| rest.strip_prefix('：'))?;
+    let mut cleaned = rest.trim();
+    if let Some(after_bold) = cleaned.strip_prefix("**") {
+        cleaned = after_bold.trim();
+    }
+    if let Some(before_bold) = cleaned.strip_suffix("**") {
+        cleaned = before_bold.trim();
+    }
+    Some(cleaned)
 }
 
 fn normalize_optional_text(value: Option<&str>) -> Option<String> {
-    let normalized = value.unwrap_or("").trim();
-    if normalized.is_empty() || normalized.eq_ignore_ascii_case("none") {
+    let normalized = value.unwrap_or("").trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    if is_placeholder_ai_token(normalized) {
         None
     } else {
         Some(normalized.to_string())
@@ -522,15 +586,78 @@ struct Choice {
 
 #[derive(Debug, Deserialize)]
 struct Message {
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ErrorResponse {
     code: Option<i32>,
+    #[serde(default)]
     message: String,
     #[serde(default)]
     data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NestedErrorEnvelope {
+    error: NestedErrorDetail,
+}
+
+#[derive(Debug, Deserialize)]
+struct NestedErrorDetail {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    code: Option<serde_json::Value>,
+    #[serde(rename = "type", default)]
+    error_type: Option<String>,
+}
+
+fn extract_api_error_from_body(body: &str, is_http_error: bool) -> Option<String> {
+    if let Ok(nested) = serde_json::from_str::<NestedErrorEnvelope>(body) {
+        let msg = nested.error.message.unwrap_or_default();
+        let code_part = nested
+            .error
+            .code
+            .map(|v| format!(" (code {})", v))
+            .or_else(|| nested.error.error_type.map(|t| format!(" ({})", t)))
+            .unwrap_or_default();
+        if !msg.trim().is_empty() || !code_part.is_empty() {
+            return Some(format!("API error{}: {}", code_part, msg.trim()));
+        }
+    }
+    if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(body) {
+        if let Some(code) = error_response.code {
+            // Ignore nominal success codes (0 or 200) on HTTP 200 responses.
+            if is_http_error || !matches!(code, 0 | 200) {
+                let detail = error_response
+                    .data
+                    .map(|value| format!(" | data: {}", value))
+                    .unwrap_or_default();
+                return Some(format!(
+                    "API error code {}: {}{}",
+                    code, error_response.message, detail
+                ));
+            }
+        } else if is_http_error && !error_response.message.trim().is_empty() {
+            return Some(error_response.message);
+        }
+    }
+    None
+}
+
+fn parse_chat_response(body: &str) -> Result<ChatResponse, AIError> {
+    if let Some(err_msg) = extract_api_error_from_body(body, false) {
+        return Err(AIError::ApiError(err_msg));
+    }
+    serde_json::from_str::<ChatResponse>(body).map_err(|parse_err| {
+        if let Some(err_msg) = extract_api_error_from_body(body, true) {
+            AIError::ApiError(err_msg)
+        } else {
+            AIError::ApiError(format!("Failed to parse response: {}", parse_err))
+        }
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -661,6 +788,7 @@ impl AIService {
             let send_result = self
                 .client
                 .post(&url)
+                .timeout(Duration::from_secs(45))
                 .header("Authorization", format!("Bearer {}", api_key))
                 .header("Content-Type", "application/json")
                 .json(&request)
@@ -668,9 +796,25 @@ impl AIService {
                 .await;
 
             match send_result {
-                Ok(response) => break response,
+                Ok(response) => {
+                    let status = response.status();
+                    if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
+                        && attempt < AI_REQUEST_MAX_ATTEMPTS
+                    {
+                        let backoff_ms = 400_u64 * attempt as u64;
+                        eprintln!(
+                            "[AI] transient HTTP {} (attempt {}/{}), retry in {}ms",
+                            status, attempt, AI_REQUEST_MAX_ATTEMPTS, backoff_ms
+                        );
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    break response;
+                }
                 Err(err) => {
-                    if attempt >= AI_REQUEST_MAX_ATTEMPTS {
+                    let retryable = err.is_timeout() || err.is_connect() || err.is_body();
+                    if !retryable || attempt >= AI_REQUEST_MAX_ATTEMPTS {
                         return Err(AIError::RequestError(err));
                     }
 
@@ -692,7 +836,9 @@ impl AIService {
             let error_text =
                 crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
             eprintln!("[AI] request failed with status {}", status);
-            return Err(AIError::ApiError(error_text));
+            let formatted =
+                extract_api_error_from_body(&error_text, true).unwrap_or(error_text);
+            return Err(AIError::ApiError(formatted));
         }
 
         let response_text =
@@ -700,23 +846,10 @@ impl AIService {
                 .await?;
         println!("[AI] response size: {} bytes", response_text.len());
 
-        // First try to parse as error response
-        if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&response_text) {
-            if let Some(code) = error_response.code {
-                return Err(AIError::ApiError(format!(
-                    "API error code {}: {}",
-                    code,
-                    error_response.message
-                )));
-            }
-        }
-
-        // Parse as successful response
-        let chat_response: ChatResponse = serde_json::from_str(&response_text)
-            .map_err(|e| AIError::ApiError(format!("Failed to parse response: {}", e)))?;
+        let chat_response = parse_chat_response(&response_text)?;
 
         if let Some(choice) = chat_response.choices.first() {
-            let raw_text = choice.message.content.trim();
+            let raw_text = choice.message.content.as_deref().unwrap_or("").trim();
             println!("[AI] generated response length: {}", raw_text.len());
 
             let (tags, code_language, ai_title, ai_queries) = parse_ai_tag_output(raw_text);
@@ -765,18 +898,10 @@ impl AIService {
         let body =
             crate::http_client::read_response_text_bounded(response, 256 * 1024).await?;
         if !status.is_success() {
-            return Err(AIError::ApiError(format!("HTTP {}: {}", status, body)));
+            let formatted = extract_api_error_from_body(&body, true).unwrap_or(body);
+            return Err(AIError::ApiError(format!("HTTP {}: {}", status, formatted)));
         }
-        if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&body) {
-            if let Some(code) = error_response.code {
-                return Err(AIError::ApiError(format!(
-                    "API error code {}: {}",
-                    code, error_response.message
-                )));
-            }
-        }
-        let chat_response: ChatResponse = serde_json::from_str(&body)
-            .map_err(|e| AIError::ApiError(format!("Failed to parse response: {}", e)))?;
+        let chat_response = parse_chat_response(&body)?;
         if chat_response.choices.is_empty() {
             return Err(AIError::ApiError("Empty choices from model".to_string()));
         }
@@ -831,32 +956,21 @@ impl AIService {
         if !response.status().is_success() {
             let error_text =
                 crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
-            return Err(AIError::ApiError(error_text));
+            let formatted =
+                extract_api_error_from_body(&error_text, true).unwrap_or(error_text);
+            return Err(AIError::ApiError(formatted));
         }
 
         let response_text =
             crate::http_client::read_response_text_bounded(response, MAX_AI_RESPONSE_BYTES)
                 .await?;
-        if let Ok(error_response) = serde_json::from_str::<ErrorResponse>(&response_text) {
-            if let Some(code) = error_response.code {
-                let detail = error_response
-                    .data
-                    .map(|value| format!(" | data: {}", value))
-                    .unwrap_or_default();
-                return Err(AIError::ApiError(format!(
-                    "API error code {}: {}{}",
-                    code, error_response.message, detail
-                )));
-            }
-        }
-
-        let chat_response: ChatResponse = serde_json::from_str(&response_text)
-            .map_err(|e| AIError::ApiError(format!("Failed to parse response: {}", e)))?;
+        let chat_response = parse_chat_response(&response_text)?;
 
         let output = chat_response
             .choices
             .first()
-            .map(|choice| choice.message.content.trim().to_string())
+            .and_then(|choice| choice.message.content.as_deref())
+            .map(|c| c.trim().to_string())
             .unwrap_or_default();
 
         if output.is_empty() {
@@ -965,7 +1079,9 @@ impl AIService {
             let error_text =
                 crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
             eprintln!("[Timeline AI] request failed with status {}", status);
-            return Err(AIError::ApiError(error_text));
+            let formatted =
+                extract_api_error_from_body(&error_text, true).unwrap_or(error_text);
+            return Err(AIError::ApiError(formatted));
         }
 
         let response_text =
@@ -976,23 +1092,16 @@ impl AIService {
             response_text.len()
         );
 
-        if let Ok(err_resp) = serde_json::from_str::<ErrorResponse>(&response_text) {
-            if let Some(code) = err_resp.code {
-                return Err(AIError::ApiError(format!(
-                    "API error code {}: {}",
-                    code, err_resp.message
-                )));
-            }
-            if !err_resp.message.trim().is_empty() {
-                return Err(AIError::ApiError(err_resp.message));
-            }
-        }
-
-        let chat_response: ChatResponse = serde_json::from_str(&response_text)
-            .map_err(|e| AIError::ApiError(format!("Failed to parse response: {}", e)))?;
+        let chat_response = parse_chat_response(&response_text)?;
 
         if let Some(choice) = chat_response.choices.first() {
-            let summary = choice.message.content.trim().to_string();
+            let summary = choice
+                .message
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if summary.is_empty() {
                 return Err(AIError::ApiError("AI returned an empty timeline summary".to_string()));
             }

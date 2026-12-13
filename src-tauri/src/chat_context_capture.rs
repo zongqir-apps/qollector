@@ -316,9 +316,6 @@ async fn dispatch_chat_snapshot(
     title: String,
     jpeg_data: Vec<u8>,
 ) {
-    if !upload_breaker.allow_attempt() {
-        return;
-    }
     let Ok(permit) = SNAPSHOT_DISPATCH_SEMAPHORE.clone().try_acquire_owned() else {
         println!("[ChatContextCapture] Dropping snapshot: upload concurrency cap reached");
         return;
@@ -326,6 +323,9 @@ async fn dispatch_chat_snapshot(
     let collector_cfg = manager.config_repo().load_collector_config().await.ok().flatten();
     if let Some(cfg) = collector_cfg {
         if cfg.enabled && !cfg.endpoint.is_empty() && !cfg.token.is_empty() {
+            if !upload_breaker.allow_attempt() {
+                return;
+            }
             let current_mode = state.mode();
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
@@ -370,6 +370,8 @@ async fn dispatch_chat_snapshot(
                                     upload_breaker.record_success();
                                     println!("[ChatContextCapture] Successfully uploaded local OCR snapshot for {app_name}");
                                 }
+                            } else {
+                                upload_breaker.cancel_probe();
                             }
                         }
                         Err(e) => {
@@ -467,6 +469,8 @@ pub fn start_chat_context_monitor(
                                     pending_jpeg = Some(fresh.jpeg_bytes);
                                     dirty = true;
                                 }
+                            } else {
+                                capture_breaker.cancel_probe();
                             }
                         }
                     }
@@ -509,6 +513,8 @@ pub fn start_chat_context_monitor(
                                     pending_jpeg = Some(fresh.jpeg_bytes);
                                     dirty = true;
                                 }
+                            } else {
+                                capture_breaker.cancel_probe();
                             }
                         }
                     }

@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { QUICK_INPUT_SOURCE } from '../../../utils/sourceConstants';
+
+export default function useHistoryQuickAdd({
+  t,
+  searchQuery,
+  debouncedSearchQuery,
+  isBackendSearchPending,
+  emptyDiagnosticMode,
+  loadItems,
+  setSearchQuery,
+  setFocusedIndex,
+  focusSearchInput,
+}) {
+  const quickAddFeedbackTimerRef = useRef(null);
+  const addFromSearchButtonRef = useRef(null);
+  const addToHistoryFromSearchButtonRef = useRef(null);
+  const quickAddPendingRef = useRef(false);
+  const quickAddUndoPendingRef = useRef(false);
+
+  const [quickAddFeedback, setQuickAddFeedback] = useState(null);
+  const [quickAddPending, setQuickAddPending] = useState(false);
+  const [quickAddMode, setQuickAddMode] = useState(null);
+  const [quickAddUndoPending, setQuickAddUndoPending] = useState(false);
+
+  useEffect(() => {
+    quickAddPendingRef.current = quickAddPending;
+  }, [quickAddPending]);
+
+  useEffect(() => {
+    quickAddUndoPendingRef.current = quickAddUndoPending;
+  }, [quickAddUndoPending]);
+
+  const clearQuickAddFeedbackTimer = useCallback(() => {
+    if (!quickAddFeedbackTimerRef.current) return;
+    clearTimeout(quickAddFeedbackTimerRef.current);
+    quickAddFeedbackTimerRef.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    clearQuickAddFeedbackTimer();
+  }, [clearQuickAddFeedbackTimer]);
+
+  const showQuickAddFeedback = useCallback((payload, duration = 2200) => {
+    clearQuickAddFeedbackTimer();
+    setQuickAddFeedback(payload);
+    if (duration <= 0) return;
+    quickAddFeedbackTimerRef.current = setTimeout(() => {
+      setQuickAddFeedback(null);
+      quickAddFeedbackTimerRef.current = null;
+    }, duration);
+  }, [clearQuickAddFeedbackTimer]);
+
+  const addFromSearchQuery = useMemo(
+    () => debouncedSearchQuery.trim(),
+    [debouncedSearchQuery],
+  );
+
+  const canAddFromSearch = !isBackendSearchPending
+    && emptyDiagnosticMode === 'search-empty'
+    && addFromSearchQuery.length > 0
+    && searchQuery.trim() === addFromSearchQuery;
+
+  const focusAddFromSearchButton = useCallback(() => {
+    if (!canAddFromSearch) return false;
+    addFromSearchButtonRef.current?.focus();
+    return Boolean(addFromSearchButtonRef.current);
+  }, [canAddFromSearch]);
+
+  const addSearchQuery = useCallback(async ({ autoFavorite, mode, successMessage }) => {
+    const content = addFromSearchQuery.trim();
+    if (!content || quickAddPendingRef.current) return;
+
+    quickAddPendingRef.current = true;
+    setQuickAddPending(true);
+    setQuickAddMode(mode);
+    clearQuickAddFeedbackTimer();
+    try {
+      const itemId = await invoke('add_clipboard_item_manual', {
+        content,
+        contentType: 'text',
+        source: QUICK_INPUT_SOURCE,
+        autoFavorite,
+      });
+
+      if (!itemId) {
+        throw new Error('new item missing id');
+      }
+
+      await loadItems();
+      setSearchQuery('');
+      setFocusedIndex(-1);
+
+      showQuickAddFeedback({
+        type: 'success',
+        message: successMessage,
+        detail: '',
+        itemId,
+        undoable: true,
+      }, 5000);
+
+      requestAnimationFrame(() => {
+        focusSearchInput();
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || '');
+      showQuickAddFeedback({
+        type: 'error',
+        message: t('quickInput.failed', { error: message || t('item.unknown') }),
+        detail: '',
+        itemId: null,
+        undoable: false,
+      }, 2600);
+    } finally {
+      quickAddPendingRef.current = false;
+      setQuickAddPending(false);
+      setQuickAddMode(null);
+    }
+  }, [
+    addFromSearchQuery,
+    clearQuickAddFeedbackTimer,
+    focusSearchInput,
+    loadItems,
+    setFocusedIndex,
+    setSearchQuery,
+    showQuickAddFeedback,
+    t,
+  ]);
+
+  const addSearchQueryToFavorites = useCallback(() => (
+    addSearchQuery({
+      autoFavorite: true,
+      mode: 'favorite',
+      successMessage: t('search.empty.addedToFavorites', { defaultValue: t('search.empty.addedToWorkbench') }),
+    })
+  ), [addSearchQuery, t]);
+
+  const addSearchQueryToHistory = useCallback(() => (
+    addSearchQuery({
+      autoFavorite: false,
+      mode: 'history',
+      successMessage: t('search.empty.addedToHistory'),
+    })
+  ), [addSearchQuery, t]);
+
+  const quickAddUndoItemId = quickAddFeedback?.itemId || null;
+
+  const handleUndoAddFromSearch = useCallback(async () => {
+    const itemId = quickAddUndoItemId;
+    if (!itemId || quickAddUndoPendingRef.current) return;
+
+    quickAddUndoPendingRef.current = true;
+    setQuickAddUndoPending(true);
+    clearQuickAddFeedbackTimer();
+    try {
+      await invoke('delete_item', { id: itemId });
+      await loadItems();
+      showQuickAddFeedback({
+        type: 'info',
+        message: t('search.empty.undoAddSuccess'),
+        detail: '',
+        itemId: null,
+        undoable: false,
+      }, 1800);
+      requestAnimationFrame(() => {
+        focusSearchInput();
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || '');
+      showQuickAddFeedback({
+        type: 'error',
+        message: t('search.empty.undoAddFailed', { error: message || t('item.unknown') }),
+        detail: '',
+        itemId: null,
+        undoable: false,
+      }, 2600);
+    } finally {
+      quickAddUndoPendingRef.current = false;
+      setQuickAddUndoPending(false);
+    }
+  }, [
+    clearQuickAddFeedbackTimer,
+    focusSearchInput,
+    loadItems,
+    quickAddUndoItemId,
+    showQuickAddFeedback,
+    t,
+  ]);
+
+  const handleAddFromSearchActionKeyDown = useCallback((event) => {
+    const actionButtons = [
+      addFromSearchButtonRef.current,
+      addToHistoryFromSearchButtonRef.current,
+    ].filter((button) => button && !button.disabled);
+    const currentIndex = actionButtons.findIndex((button) => button === event.currentTarget);
+
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (currentIndex > 0) {
+        actionButtons[currentIndex - 1]?.focus();
+        return;
+      }
+      focusSearchInput();
+      return;
+    }
+
+    if (event.key === 'ArrowDown') {
+      if (currentIndex > -1 && currentIndex < actionButtons.length - 1) {
+        event.preventDefault();
+        event.stopPropagation();
+        actionButtons[currentIndex + 1]?.focus();
+      }
+      return;
+    }
+
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && actionButtons.length > 1) {
+      if (currentIndex === -1) return;
+      const nextIndex = event.key === 'ArrowRight'
+        ? (currentIndex + 1) % actionButtons.length
+        : (currentIndex - 1 + actionButtons.length) % actionButtons.length;
+      event.preventDefault();
+      event.stopPropagation();
+      actionButtons[nextIndex]?.focus();
+    }
+  }, [focusSearchInput]);
+
+  return {
+    addFromSearchButtonRef,
+    addToHistoryFromSearchButtonRef,
+    addFromSearchQuery,
+    canAddFromSearch,
+    quickAddFeedback,
+    quickAddPending,
+    quickAddMode,
+    quickAddUndoPending,
+    showQuickAddFeedback,
+    focusAddFromSearchButton,
+    addSearchQueryToFavorites,
+    addSearchQueryToHistory,
+    handleUndoAddFromSearch,
+    handleAddFromSearchActionKeyDown,
+  };
+}

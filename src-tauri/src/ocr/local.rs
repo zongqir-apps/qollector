@@ -56,6 +56,20 @@ impl LocalOcr {
             )));
         }
 
+        // 校验语言参数，防止传入以 '-' 开头或含非法字符的参数注入 tesseract 选项
+        let lang = self.language.trim();
+        if lang.is_empty()
+            || lang.starts_with('-')
+            || !lang
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
+        {
+            return Err(OcrError::ConfigError(format!(
+                "无效的 Tesseract 语言参数: {}",
+                self.language
+            )));
+        }
+
         // 创建临时输出文件
         let temp_dir = std::env::temp_dir();
         let output_base = temp_dir.join(format!("ocr_output_{}", uuid::Uuid::new_v4()));
@@ -67,7 +81,7 @@ impl LocalOcr {
             .arg(image_path)
             .arg(&output_base)
             .arg("-l")
-            .arg(&self.language)
+            .arg(lang)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -78,6 +92,29 @@ impl LocalOcr {
                 ))
             })?;
 
+        // 并发排空 stderr（上限 64 KiB），避免子进程输出撑满管道导致死锁
+        let stderr_handle = child.stderr.take().map(|mut stderr| {
+            std::thread::spawn(move || {
+                use std::io::Read;
+                const MAX_STDERR_BYTES: usize = 64 * 1024;
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if buf.len() < MAX_STDERR_BYTES {
+                                let take = (MAX_STDERR_BYTES - buf.len()).min(n);
+                                buf.extend_from_slice(&chunk[..take]);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -86,6 +123,9 @@ impl LocalOcr {
                     if started.elapsed() >= TESSERACT_TIMEOUT {
                         let _ = child.kill();
                         let _ = child.wait();
+                        if let Some(handle) = stderr_handle {
+                            let _ = handle.join();
+                        }
                         return Err(OcrError::EngineError(
                             "Tesseract 执行超时（超过 60 秒）已强制终止".to_string(),
                         ));
@@ -95,17 +135,19 @@ impl LocalOcr {
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(handle) = stderr_handle {
+                        let _ = handle.join();
+                    }
                     return Err(OcrError::EngineError(format!("等待 Tesseract 失败: {}", e)));
                 }
             }
         };
 
+        let stderr_buf = stderr_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+
         if !status.success() {
-            let mut stderr_buf = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                use std::io::Read;
-                let _ = stderr.read_to_string(&mut stderr_buf);
-            }
             return Err(OcrError::EngineError(format!(
                 "Tesseract 执行失败: {}",
                 stderr_buf.trim()
@@ -137,23 +179,48 @@ impl OcrProvider for LocalOcr {
     }
 
     async fn recognize_bytes(&self, image_data: &[u8]) -> Result<OcrResult, OcrError> {
-        // 创建临时文件
+        struct TempInputGuard(std::path::PathBuf);
+        impl Drop for TempInputGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        // 创建临时文件，并使用 RAII 保证 Future 被取消时也会清理
         let temp_dir = std::env::temp_dir();
         let temp_file = temp_dir.join(format!("ocr_temp_{}.png", uuid::Uuid::new_v4()));
+        let _temp_guard = TempInputGuard(temp_file.clone());
 
-        // 写入临时文件
-        tokio::fs::write(&temp_file, image_data)
+        // 写入临时文件（Unix 下收紧权限为 0600，避免敏感截图被同机其他用户读取）
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let bytes = image_data.to_vec();
+            let path = temp_file.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)?;
+                f.write_all(&bytes)?;
+                Ok(())
+            })
             .await
-            .map_err(|e| OcrError::IoError(e))?;
+            .map_err(|e| OcrError::EngineError(format!("写入临时文件任务失败: {}", e)))?
+            .map_err(OcrError::IoError)?;
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::fs::write(&temp_file, image_data)
+                .await
+                .map_err(OcrError::IoError)?;
+        }
 
         // 识别
         let temp_path_str = temp_file.to_string_lossy().to_string();
-        let result = self.recognize(&temp_path_str).await;
-
-        // 删除临时文件
-        let _ = tokio::fs::remove_file(&temp_file).await;
-
-        result
+        self.recognize(&temp_path_str).await
     }
 
     fn provider_name(&self) -> &str {

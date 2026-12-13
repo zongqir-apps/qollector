@@ -218,7 +218,7 @@
   color: var(--surface-strong);
   border-color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 1.5px 4px var(--shadow-xl);
 }
 
 .ai-workspace-chip.active .ai-workspace-chip-name {
@@ -235,7 +235,7 @@
 }
 
 .ai-workspace-chip.running {
-  animation: aiWorkspacePulse 1.2s infinite ease-in-out;
+  animation: aiWorkspacePulse var(--motion-anchor-pulse) infinite var(--ease-pulse);
 }
 
 @keyframes aiWorkspacePulse {
@@ -337,7 +337,7 @@
   background: var(--surface-elevated);
   border: 1px solid var(--surface-border-soft);
   border-radius: var(--radius-md, 10px);
-  box-shadow: 0 8px 24px var(--shadow-lg, rgba(0, 0, 0, 0.28));
+  box-shadow: 0 8px 24px var(--shadow-lg);
   padding: 5px;
   z-index: 100;
   display: flex;
@@ -371,8 +371,8 @@
 }
 
 .ai-workspace-dropdown-item.danger:hover {
-  background: color-mix(in srgb, #ef4444 12%, transparent);
-  color: #ef4444;
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
 }
 
 .ai-workspace-dropdown-divider {
@@ -470,15 +470,15 @@
 }
 
 .ai-workspace-status.error {
-  border: 1px solid color-mix(in srgb, #ef4444 30%, transparent);
-  background: color-mix(in srgb, #ef4444 8%, var(--surface-elevated));
+  border: 1px solid color-mix(in srgb, var(--color-danger) 30%, transparent);
+  background: color-mix(in srgb, var(--color-danger) 8%, var(--surface-elevated));
   color: var(--text-primary);
 }
 
 .ai-workspace-error-msg {
   font-size: 13px;
   text-align: center;
-  color: #ef4444;
+  color: var(--color-danger);
   line-height: 1.5;
 }
 
@@ -633,7 +633,7 @@
 .ai-workspace-btn.primary {
   border: 1px solid transparent;
   background: var(--accent-color);
-  color: #ffffff;
+  color: var(--text-on-accent);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--accent-color) 28%, transparent);
 }
 
@@ -650,16 +650,16 @@
 }
 
 .ai-workspace-btn.success {
-  background: color-mix(in srgb, #10b981 16%, var(--surface-muted));
-  color: #10b981;
-  border-color: #10b981;
+  background: color-mix(in srgb, var(--state-success-fg) 16%, var(--surface-muted));
+  color: var(--state-success-fg);
+  border-color: var(--state-success-fg);
 }
 
 /* 编辑 / 新增弹层（防误触，防穿透） */
 .ai-workspace-modal-overlay {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, #000000 45%, transparent);
+  background: var(--shadow-overlay);
   backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
@@ -675,7 +675,7 @@
   background: var(--surface-elevated);
   border: 1px solid var(--surface-border-soft);
   border-radius: var(--radius-lg, 14px);
-  box-shadow: 0 16px 36px var(--shadow-lg, rgba(0, 0, 0, 0.35));
+  box-shadow: 0 16px 36px var(--shadow-lg);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -771,7 +771,7 @@
 
 .ai-workspace-modal-error {
   font-size: 11px;
-  color: #ef4444;
+  color: var(--color-danger);
   line-height: 1.4;
 }
 
@@ -823,7 +823,7 @@
 
 .ai-workspace-modal-btn.primary {
   background: var(--accent-color);
-  color: #ffffff;
+  color: var(--text-on-accent);
   box-shadow: 0 2px 6px color-mix(in srgb, var(--accent-color) 25%, transparent);
 }
 
@@ -833,7 +833,7 @@
 
 .ai-workspace-modal-btn.danger-link {
   background: transparent;
-  color: #ef4444;
+  color: var(--color-danger);
   padding: 0 6px;
 }
 

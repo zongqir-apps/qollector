@@ -95,9 +95,10 @@ function encodeBase64Utf8(value) {
 export function tokenizeShellCommand(commandText) {
   if (!commandText) return [];
 
-  // Normalize Windows cmd `^` and bash `\` line continuations
-  const normalized = commandText
-    .replace(/\^\r?\n/g, ' ')
+  const isCmdStyle = /\^\r?\n|\^"|\^\\\^"/.test(commandText);
+
+  // Normalize Windows cmd `^` (when cmd-style) and bash `\` line continuations
+  const normalized = (isCmdStyle ? commandText.replace(/\^\r?\n/g, ' ') : commandText)
     .replace(/\\\r?\n/g, ' ');
 
   const tokens = [];
@@ -116,10 +117,14 @@ export function tokenizeShellCommand(commandText) {
         const decoded = decodeAnsiCEscape(normalized, i);
         currentToken += decoded.value;
         i = decoded.nextIndex;
-      } else if (char === '^' && normalized[i + 1] === '"') {
+      } else if (isCmdStyle && char === '^' && normalized[i + 1] === '"') {
         // Windows cmd escaped quote sequence `\^"` -> literal `"`
         currentToken += '"';
         i += 1;
+      } else if (inDoubleQuote && !isCmdStyle && !['"', '\\', '$', '`'].includes(char)) {
+        // In POSIX/Bash double quotes, backslash only escapes `"`, `\`, `$`, and `` ` ``;
+        // preserve `\` literally before other characters (e.g. `\d`, `\w`, `\n`).
+        currentToken += `\\${char}`;
       } else {
         currentToken += char;
       }
@@ -148,10 +153,9 @@ export function tokenizeShellCommand(commandText) {
     }
 
     // Windows cmd caret escapes (Chrome "Copy as cURL (cmd)"):
-    // `^\^"` is a literal quote inside a quoted argument;
-    // `^"` opens/closes a cmd-quoted argument;
-    // `^{`, `^}`, `^&`, `^%`, `^^`, etc. escape cmd metacharacters.
-    if (char === '^' && !inSingleQuote && i + 1 < normalized.length) {
+    // Only apply when the command actually uses Windows cmd escaping so Bash strings
+    // containing literal `^` (regexes, headers, JSON) are never corrupted.
+    if (isCmdStyle && char === '^' && !inSingleQuote && i + 1 < normalized.length) {
       if (
         normalized[i + 1] === '\\'
         && normalized[i + 2] === '^'
@@ -283,6 +287,8 @@ export function parseCurl(curlText) {
       }
     } else if (arg.startsWith('--header=')) {
       pushHeaderFromString(arg.slice('--header='.length));
+    } else if (arg.startsWith('-H') && arg.length > 2) {
+      pushHeaderFromString(arg.slice(2));
     } else if (
       arg === '-d' ||
       arg === '--data' ||
@@ -297,24 +303,32 @@ export function parseCurl(curlText) {
     } else if (/^--data(?:-(?:raw|binary|ascii|urlencode))?=/.test(arg)) {
       const eqIdx = arg.indexOf('=');
       bodyParts.push(arg.slice(eqIdx + 1));
+    } else if (arg.startsWith('-d') && arg.length > 2) {
+      bodyParts.push(arg.slice(2));
     } else if (arg === '-u' || arg === '--user') {
       if (i + 1 < args.length) {
         userAuth = args[++i];
       }
     } else if (arg.startsWith('--user=')) {
       userAuth = arg.slice('--user='.length);
+    } else if (arg.startsWith('-u') && arg.length > 2) {
+      userAuth = arg.slice(2);
     } else if (arg === '-A' || arg === '--user-agent') {
       if (i + 1 < args.length) {
         userAgent = args[++i];
       }
     } else if (arg.startsWith('--user-agent=')) {
       userAgent = arg.slice('--user-agent='.length);
+    } else if (arg.startsWith('-A') && arg.length > 2) {
+      userAgent = arg.slice(2);
     } else if (arg === '-e' || arg === '--referer') {
       if (i + 1 < args.length) {
         referer = args[++i];
       }
     } else if (arg.startsWith('--referer=')) {
       referer = arg.slice('--referer='.length);
+    } else if (arg.startsWith('-e') && arg.length > 2) {
+      referer = arg.slice(2);
     } else if (arg === '-b' || arg === '--cookie') {
       if (i + 1 < args.length) {
         const nextCookie = args[++i].trim();
@@ -517,7 +531,11 @@ const toPythonLiteral = (value, indent = 0) => {
 export function formatAsCleanCurl(parsed) {
   if (!parsed || !parsed.url) return '';
 
-  const lines = [`curl -X ${parsed.method || 'GET'} ${shellSingleQuote(parsed.url)}`];
+  const rawMethod = String(parsed.method || 'GET').trim().toUpperCase() || 'GET';
+  const safeMethodToken = /^[A-Z][A-Z0-9_-]*$/.test(rawMethod)
+    ? rawMethod
+    : shellSingleQuote(rawMethod);
+  const lines = [`curl -X ${safeMethodToken} ${shellSingleQuote(parsed.url)}`];
 
   if (Array.isArray(parsed.headers)) {
     parsed.headers.forEach(h => {
@@ -583,7 +601,16 @@ export function generatePythonCode(parsed) {
     lines.push('headers = {}');
   }
 
-  const method = (parsed.method || 'GET').toLowerCase();
+  const STANDARD_PY_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
+  const rawMethod = String(parsed.method || 'GET').trim().toUpperCase() || 'GET';
+  const method = rawMethod.toLowerCase();
+  const buildRequestsCall = (extraArgs = '') => {
+    const suffix = extraArgs ? `, ${extraArgs}` : '';
+    if (STANDARD_PY_METHODS.has(method)) {
+      return `response = requests.${method}(url, headers=headers${suffix})`;
+    }
+    return `response = requests.request(${JSON.stringify(rawMethod)}, url, headers=headers${suffix})`;
+  };
 
   if (parsed.rawBody && !['get', 'head'].includes(method)) {
     if (parsed.isJsonBody) {
@@ -597,17 +624,17 @@ export function generatePythonCode(parsed) {
       }
       if (parsedOk) {
         lines.push(`data = ${toPythonLiteral(jsonVal)}`);
-        lines.push(`response = requests.${method}(url, headers=headers, json=data)`);
+        lines.push(buildRequestsCall('json=data'));
       } else {
         lines.push(`data = ${JSON.stringify(parsed.rawBody)}`);
-        lines.push(`response = requests.${method}(url, headers=headers, data=data)`);
+        lines.push(buildRequestsCall('data=data'));
       }
     } else {
       lines.push(`data = ${JSON.stringify(parsed.rawBody)}`);
-      lines.push(`response = requests.${method}(url, headers=headers, data=data)`);
+      lines.push(buildRequestsCall('data=data'));
     }
   } else {
-    lines.push(`response = requests.${method}(url, headers=headers)`);
+    lines.push(buildRequestsCall());
   }
 
   lines.push('print(response.status_code)');

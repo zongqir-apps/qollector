@@ -1,10 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import { getTags } from '../utils/tagHelpers';
+import { getTags } from '../utils/tagHelpers.js';
 import {
   getFilenameStemFromMetadata,
   mergeAiNamingIntoMetadata,
   mergeAiRetrievalIntoMetadata,
-} from '../utils/filenameNaming';
+} from '../utils/filenameNaming.js';
 
 const toTaggedAITags = (aiTags) => (
   (aiTags || []).map((tag) => `AI:${tag}`)

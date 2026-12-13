@@ -809,8 +809,7 @@
     :hover,
     :focus-visible,
     :focus-within,
-    :has(.compact-card-color-picker),
-    :has(.workbench-card-color-picker)
+    :has(.compact-card-color-picker)
   ) .panel-card-actions--hover-reveal {
     opacity: var(--card-toolbar-visible-opacity);
     transform: translateY(var(--card-toolbar-shell-visible-translate)) scale(1);

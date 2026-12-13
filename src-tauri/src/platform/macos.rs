@@ -4,7 +4,7 @@ use super::clipboard_trait::{
 use crate::core::models::{ClipboardContent, WindowMetadata};
 use async_trait::async_trait;
 use cocoa::appkit::{NSFilenamesPboardType, NSPasteboard};
-use cocoa::base::{id, nil, NO};
+use cocoa::base::{id, nil, BOOL, NO, YES};
 use cocoa::foundation::{NSArray, NSAutoreleasePool, NSString, NSURL};
 use objc::{class, msg_send, sel, sel_impl};
 use parking_lot::Mutex;
@@ -72,8 +72,8 @@ impl MacosClipboard {
                 if types != nil {
                     for marker in SENSITIVE_TYPES {
                         let ns_marker = Self::autoreleased_nsstring(marker);
-                        let contains: bool = msg_send![types, containsObject: ns_marker];
-                        if contains {
+                        let contains: BOOL = msg_send![types, containsObject: ns_marker];
+                        if contains == YES {
                             sensitive = true;
                             break;
                         }
@@ -134,10 +134,23 @@ impl MacosClipboard {
                 return Ok(Vec::new());
             }
 
+            let is_array: BOOL = msg_send![property_list, isKindOfClass: class!(NSArray)];
+            if is_array != YES {
+                autorelease_pool.drain();
+                return Ok(Vec::new());
+            }
+
             let count = property_list.count();
             let mut paths = Vec::with_capacity(count as usize);
             for index in 0..count {
                 let ns_path: id = property_list.objectAtIndex(index);
+                if ns_path == nil {
+                    continue;
+                }
+                let is_string: BOOL = msg_send![ns_path, isKindOfClass: class!(NSString)];
+                if is_string != YES {
+                    continue;
+                }
                 if let Some(path) = Self::nsstring_to_string(ns_path) {
                     let trimmed = path.trim();
                     if !trimmed.is_empty() {
@@ -219,18 +232,31 @@ impl MacosClipboard {
                 ));
             }
 
-            pasteboard.clearContents();
+            let pb_item: id = msg_send![class!(NSPasteboardItem), new];
+            if pb_item == nil {
+                autorelease_pool.drain();
+                return Err(ClipboardError::AccessError(
+                    "Failed to allocate NSPasteboardItem".to_string(),
+                ));
+            }
+            let _: id = msg_send![pb_item, autorelease];
 
-            // Write plain text
+            // Attach plain text to NSPasteboardItem
             let ns_plain_type = Self::autoreleased_nsstring("public.utf8-plain-text");
             let ns_plain_data: id = msg_send![
                 class!(NSData),
                 dataWithBytes: plain.as_ptr()
                 length: plain.len()
             ];
-            let _: bool = msg_send![pasteboard, setData: ns_plain_data forType: ns_plain_type];
+            let plain_ok: BOOL = msg_send![pb_item, setData: ns_plain_data forType: ns_plain_type];
+            if plain_ok == NO {
+                autorelease_pool.drain();
+                return Err(ClipboardError::AccessError(
+                    "Failed to set plain text on NSPasteboardItem".to_string(),
+                ));
+            }
 
-            // Write rich formats
+            // Attach rich formats onto the same NSPasteboardItem
             let format_map = [
                 ("HTML Format", "public.html"),
                 ("Rich Text Format", "public.rtf"),
@@ -243,12 +269,23 @@ impl MacosClipboard {
                         dataWithBytes: data.as_ptr()
                         length: data.len()
                     ];
-                    let _: bool = msg_send![pasteboard, setData: ns_data forType: ns_type];
-                    println!("[RichFormat:macOS] Wrote '{}': {} bytes", label, data.len());
+                    let ok: BOOL = msg_send![pb_item, setData: ns_data forType: ns_type];
+                    if ok == YES {
+                        println!("[RichFormat:macOS] Wrote '{}': {} bytes", label, data.len());
+                    }
                 }
             }
 
+            pasteboard.clearContents();
+            let items_array = NSArray::arrayWithObjects(nil, &[pb_item]);
+            let write_result: BOOL = pasteboard.writeObjects(items_array);
             autorelease_pool.drain();
+
+            if write_result == NO {
+                return Err(ClipboardError::AccessError(
+                    "Failed to write multi-format item to pasteboard".to_string(),
+                ));
+            }
         }
 
         Ok(())

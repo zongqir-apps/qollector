@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const MAX_ERROR_PREVIEW_CHARS: usize = 200;
+const HALF_OPEN_PROBE_LEASE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CircuitBreakerSnapshot {
@@ -37,6 +38,8 @@ impl BreakerPhase {
 struct BreakerInner {
     phase: BreakerPhase,
     consecutive_failures: u32,
+    consecutive_trips: u32,
+    half_open_probe_until: Option<Instant>,
     total_failures: u64,
     total_trips: u64,
     last_error: Option<String>,
@@ -56,18 +59,7 @@ fn registry() -> &'static Mutex<HashMap<String, RegistryEntry>> {
 }
 
 fn sanitize_error_preview(error: &str) -> String {
-    let single_line: String = error
-        .chars()
-        .map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch })
-        .collect();
-    let trimmed = single_line.trim();
-    if trimmed.chars().count() <= MAX_ERROR_PREVIEW_CHARS {
-        trimmed.to_string()
-    } else {
-        let mut out: String = trimmed.chars().take(MAX_ERROR_PREVIEW_CHARS).collect();
-        out.push_str("...");
-        out
-    }
+    crate::crash_log::sanitize_log_message(error, MAX_ERROR_PREVIEW_CHARS)
 }
 
 /// Reusable consecutive-failure circuit breaker with exponential backoff for background workers.
@@ -99,6 +91,8 @@ impl CircuitBreaker {
             inner: Mutex::new(BreakerInner {
                 phase: BreakerPhase::Closed,
                 consecutive_failures: 0,
+                consecutive_trips: 0,
+                half_open_probe_until: None,
                 total_failures: 0,
                 total_trips: 0,
                 last_error: None,
@@ -116,11 +110,20 @@ impl CircuitBreaker {
     fn allow_attempt_at(&self, now: Instant) -> bool {
         let mut guard = self.inner.lock();
         let allowed = match guard.phase {
-            BreakerPhase::Closed | BreakerPhase::HalfOpen => true,
+            BreakerPhase::Closed => true,
+            BreakerPhase::HalfOpen => {
+                if guard.half_open_probe_until.is_some_and(|until| now < until) {
+                    false
+                } else {
+                    guard.half_open_probe_until = Some(now + HALF_OPEN_PROBE_LEASE);
+                    true
+                }
+            }
             BreakerPhase::Open => {
                 if guard.open_until.map(|until| now >= until).unwrap_or(true) {
                     guard.phase = BreakerPhase::HalfOpen;
                     guard.open_until = None;
+                    guard.half_open_probe_until = Some(now + HALF_OPEN_PROBE_LEASE);
                     true
                 } else {
                     false
@@ -136,6 +139,15 @@ impl CircuitBreaker {
         allowed
     }
 
+    /// Release an acquired half-open probe slot without recording success or failure
+    /// (for example when a caller aborts early due to an unavailable lock or empty input).
+    pub fn cancel_probe(&self) {
+        let mut guard = self.inner.lock();
+        if guard.phase == BreakerPhase::HalfOpen {
+            guard.half_open_probe_until = None;
+        }
+    }
+
     pub fn record_success(&self) {
         self.record_success_at(Instant::now());
     }
@@ -145,6 +157,8 @@ impl CircuitBreaker {
         let was_tripped = guard.phase != BreakerPhase::Closed || guard.consecutive_failures > 0;
         guard.phase = BreakerPhase::Closed;
         guard.consecutive_failures = 0;
+        guard.consecutive_trips = 0;
+        guard.half_open_probe_until = None;
         guard.open_until = None;
         if was_tripped {
             guard.last_error = None;
@@ -176,14 +190,22 @@ impl CircuitBreaker {
         let preview = sanitize_error_preview(error);
         guard.last_error = Some(preview.clone());
 
-        let newly_tripped =
-            guard.phase == BreakerPhase::HalfOpen || guard.consecutive_failures >= self.failure_threshold;
+        let newly_tripped = match guard.phase {
+            BreakerPhase::Open => false,
+            BreakerPhase::HalfOpen => {
+                guard.half_open_probe_until = None;
+                true
+            }
+            BreakerPhase::Closed => guard.consecutive_failures >= self.failure_threshold,
+        };
 
         let mut cooldown_secs = 0u64;
         if newly_tripped {
             guard.phase = BreakerPhase::Open;
+            guard.half_open_probe_until = None;
+            guard.consecutive_trips = guard.consecutive_trips.saturating_add(1);
             guard.total_trips = guard.total_trips.saturating_add(1);
-            let exp = (guard.total_trips.saturating_sub(1)).min(10) as u32;
+            let exp = (guard.consecutive_trips.saturating_sub(1)).min(10);
             let multiplier = 1u64.checked_shl(exp).unwrap_or(u64::MAX);
             cooldown_secs = self
                 .base_cooldown_secs
@@ -220,6 +242,8 @@ impl CircuitBreaker {
         let mut guard = self.inner.lock();
         guard.phase = BreakerPhase::Closed;
         guard.consecutive_failures = 0;
+        guard.consecutive_trips = 0;
+        guard.half_open_probe_until = None;
         guard.open_until = None;
         guard.last_error = None;
         let entry = RegistryEntry {

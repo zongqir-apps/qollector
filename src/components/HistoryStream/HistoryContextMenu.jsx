@@ -67,15 +67,20 @@ function HistoryContextMenu({
   const confirmDeleteFor = state?.confirmDeleteFor || null;
   const modifierKey = getModifierKeyLabel();
 
+  const itemContent = item?.content;
+  const itemType = item?.type_;
+  const itemCodeLanguage = item?.code_language;
+  const currentLanguage = i18n?.language;
+
   const activeTransforms = useMemo(() => {
-    if (!item?.content || isMulti || (item.type_ !== 'text' && item.type_ !== 'code' && item.type_ !== 'link' && !item.code_language)) {
+    if (!itemContent || isMulti || (itemType !== 'text' && itemType !== 'code' && itemType !== 'link' && !itemCodeLanguage)) {
       return [];
     }
-    return resolveMatchingTransforms(item.content, {
-      language: i18n?.language,
-      code_language: item.code_language,
+    return resolveMatchingTransforms(itemContent, {
+      language: currentLanguage,
+      code_language: itemCodeLanguage,
     });
-  }, [item?.content, item?.type_, item?.code_language, isMulti, i18n?.language]);
+  }, [itemContent, itemType, itemCodeLanguage, isMulti, currentLanguage]);
 
   const entries = useMemo(() => {
     if (!item) return [];

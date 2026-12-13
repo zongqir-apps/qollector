@@ -1243,7 +1243,7 @@ impl ClipboardRepository {
         only_pinned: bool,
     ) -> Result<Vec<String>, sqlx::Error> {
         let normalized_limit = limit.clamp(1, 200);
-        let normalized_query = query.unwrap_or("").trim().to_lowercase();
+        let normalized_query = query.unwrap_or("").trim().to_ascii_lowercase();
 
         if !only_favorite && !only_pinned {
             if normalized_query.is_empty() {
@@ -1287,7 +1287,7 @@ impl ClipboardRepository {
                   AND ci.tags IS NOT NULL
                   AND json_valid(ci.tags) = 1
                   AND TRIM(CAST(j.value AS TEXT)) != ''
-                  AND CAST(j.value AS TEXT) NOT LIKE 'AI:%'
+                  AND SUBSTR(UPPER(TRIM(CAST(j.value AS TEXT))), 1, 3) != 'AI:'
                   AND (? = 0 OR ci.is_favorite = 1)
                   AND (? = 0 OR ci.is_pinned = 1)
                   AND (? = 1 OR LOWER(CAST(j.value AS TEXT)) LIKE ? ESCAPE '\')
@@ -1360,11 +1360,12 @@ impl ClipboardRepository {
         let limit = limit.clamp(1, 5000);
 
         // When there's a query, combine fast partial-index note recall + unified FTS5
-        // (which now indexes content, ocr, note, title, AI queries, AND tags).
-        if !query.is_empty() {
-            let mut merged_items: Vec<ClipboardItem> = Vec::new();
-            let mut seen_ids: HashSet<String> = HashSet::new();
+        // (which now indexes content, ocr, note, title, AI queries, translations, AND tags).
+        let mut merged_items: Vec<ClipboardItem> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut run_like_fallback = query.is_empty();
 
+        if !query.is_empty() {
             // 1. Note / alias recall via partial covering index (scans only non-empty user_note rows)
             if let Ok(note_results) = self.search_notes_like(query, filters, limit).await {
                 for item in note_results {
@@ -1379,8 +1380,11 @@ impl ClipboardRepository {
             }
 
             // 2. Unified two-phase FTS5 search (covers content, OCR, notes, titles, AI intents, and tags)
+            let mut fts_failed = false;
+            let mut fts_skipped_no_tokens = false;
             match self.search_fts(query, filters, limit).await {
-                Ok(results) => {
+                Ok((results, had_tokens)) => {
+                    fts_skipped_no_tokens = !had_tokens;
                     for item in results {
                         if seen_ids.insert(item.id.clone()) {
                             merged_items.push(item);
@@ -1388,28 +1392,35 @@ impl ClipboardRepository {
                     }
                 }
                 Err(e) => {
+                    fts_failed = true;
                     eprintln!("[FTS] search failed, falling back to LIKE: {}", e);
                 }
             }
 
-            if !merged_items.is_empty() {
+            // Always run LIKE fallback if FTS failed OR query had zero indexable FTS tokens
+            // (e.g. single-char emoji/symbols like 🔥/¥/✓), even if notes matched partially.
+            if !fts_failed && !fts_skipped_no_tokens && !merged_items.is_empty() {
                 Self::rank_search_results(&mut merged_items, query);
                 merged_items.truncate(limit as usize);
                 return Ok(merged_items);
             }
 
-            // Single-character queries are already answered by FTS5 prefix='1 2 3' + CJK char tokens;
-            // avoid triggering a full-table LIKE scan for 1-char misses.
-            if query.chars().count() < 2 || is_search_cancelled(cancel_token) {
+            // Single-character alphanumeric queries are answered by FTS5 prefix='1 2 3' + CJK tokens;
+            // only fall back to LIKE for 1-char queries when FTS failed or had no indexable tokens.
+            if !fts_failed && !fts_skipped_no_tokens && query.chars().count() < 2 {
                 return Ok(vec![]);
             }
+            if is_search_cancelled(cancel_token) {
+                return Ok(vec![]);
+            }
+            run_like_fallback = true;
         }
 
-        if is_search_cancelled(cancel_token) {
-            return Ok(vec![]);
+        if !run_like_fallback || is_search_cancelled(cancel_token) {
+            return Ok(merged_items);
         }
 
-        // Fallback (structured-only filter OR >=2-char mid-word substring miss): two-phase CTE.
+        // Fallback (structured-only filter, FTS error/empty-token, OR >=2-char mid-word substring miss): two-phase CTE.
         let mut qb = QueryBuilder::<Sqlite>::new(
             "WITH top_ids AS (SELECT id, is_favorite, updated_at FROM clipboard_items WHERE is_deleted = 0",
         );
@@ -1418,12 +1429,14 @@ impl ClipboardRepository {
 
         if !query.is_empty() {
             let pattern = filter_sql::like_contains_pattern(query);
-            let lower_pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+            let lower_pattern = filter_sql::like_contains_pattern(&query.to_ascii_lowercase());
             qb.push(" AND (content LIKE ");
             qb.push_bind(pattern.clone());
             qb.push(" ESCAPE '\\' OR ocr_text LIKE ");
             qb.push_bind(pattern.clone());
             qb.push(" ESCAPE '\\' OR user_note LIKE ");
+            qb.push_bind(pattern.clone());
+            qb.push(" ESCAPE '\\' OR metadata LIKE ");
             qb.push_bind(pattern);
             qb.push(" ESCAPE '\\' OR (tags IS NOT NULL AND tags != '[]' AND LOWER(tags) LIKE ");
             qb.push_bind(lower_pattern);
@@ -1431,30 +1444,37 @@ impl ClipboardRepository {
         }
 
         if !query.is_empty() {
-            qb.push(" ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+            qb.push(" ORDER BY is_favorite DESC, updated_at DESC, id DESC LIMIT ");
         } else {
-            qb.push(" ORDER BY updated_at DESC LIMIT ");
+            qb.push(" ORDER BY updated_at DESC, id DESC LIMIT ");
         }
         qb.push_bind(limit);
         qb.push(") SELECT ");
         qb.push(search_projection_columns("ci"));
         qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY ");
         if !query.is_empty() {
-            qb.push("t.is_favorite DESC, t.updated_at DESC");
+            qb.push("t.is_favorite DESC, t.updated_at DESC, t.id DESC");
         } else {
-            qb.push("t.updated_at DESC");
+            qb.push("t.updated_at DESC, t.id DESC");
         }
 
-        let mut items = qb
+        let like_items = qb
             .build_query_as::<ClipboardItem>()
             .fetch_all(&self.pool)
             .await?;
 
-        if !query.is_empty() {
-            Self::rank_search_results(&mut items, query);
+        for item in like_items {
+            if seen_ids.insert(item.id.clone()) {
+                merged_items.push(item);
+            }
         }
 
-        Ok(items)
+        if !query.is_empty() {
+            Self::rank_search_results(&mut merged_items, query);
+            merged_items.truncate(limit as usize);
+        }
+
+        Ok(merged_items)
     }
 
     /// Lightweight ID-only search used by CollectionBoard to avoid serializing megabytes
@@ -1471,10 +1491,11 @@ impl ClipboardRepository {
         }
         let limit = limit.clamp(1, 6000);
 
-        if !query.is_empty() {
-            let mut merged_ids: Vec<String> = Vec::new();
-            let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut merged_ids: Vec<String> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut run_like_fallback = query.is_empty();
 
+        if !query.is_empty() {
             if let Ok(note_ids) = self.search_note_ids_like(query, filters, limit).await {
                 for id in note_ids {
                     if seen_ids.insert(id.clone()) {
@@ -1487,8 +1508,11 @@ impl ClipboardRepository {
                 return Ok(vec![]);
             }
 
+            let mut fts_failed = false;
+            let mut fts_skipped_no_tokens = false;
             match self.search_fts_ids(query, filters, limit).await {
-                Ok(fts_ids) => {
+                Ok((fts_ids, had_tokens)) => {
+                    fts_skipped_no_tokens = !had_tokens;
                     for id in fts_ids {
                         if seen_ids.insert(id.clone()) {
                             merged_ids.push(id);
@@ -1496,22 +1520,27 @@ impl ClipboardRepository {
                     }
                 }
                 Err(e) => {
+                    fts_failed = true;
                     eprintln!("[FTS] search_ids failed, falling back to LIKE: {}", e);
                 }
             }
 
-            if !merged_ids.is_empty() {
+            if !fts_failed && !fts_skipped_no_tokens && !merged_ids.is_empty() {
                 merged_ids.truncate(limit as usize);
                 return Ok(merged_ids);
             }
 
-            if query.chars().count() < 2 || is_search_cancelled(cancel_token) {
+            if !fts_failed && !fts_skipped_no_tokens && query.chars().count() < 2 {
                 return Ok(vec![]);
             }
+            if is_search_cancelled(cancel_token) {
+                return Ok(vec![]);
+            }
+            run_like_fallback = true;
         }
 
-        if is_search_cancelled(cancel_token) {
-            return Ok(vec![]);
+        if !run_like_fallback || is_search_cancelled(cancel_token) {
+            return Ok(merged_ids);
         }
 
         let mut qb = QueryBuilder::<Sqlite>::new(
@@ -1521,23 +1550,31 @@ impl ClipboardRepository {
 
         if !query.is_empty() {
             let pattern = filter_sql::like_contains_pattern(query);
-            let lower_pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+            let lower_pattern = filter_sql::like_contains_pattern(&query.to_ascii_lowercase());
             qb.push(" AND (content LIKE ");
             qb.push_bind(pattern.clone());
             qb.push(" ESCAPE '\\' OR ocr_text LIKE ");
             qb.push_bind(pattern.clone());
             qb.push(" ESCAPE '\\' OR user_note LIKE ");
+            qb.push_bind(pattern.clone());
+            qb.push(" ESCAPE '\\' OR metadata LIKE ");
             qb.push_bind(pattern);
             qb.push(" ESCAPE '\\' OR (tags IS NOT NULL AND tags != '[]' AND LOWER(tags) LIKE ");
             qb.push_bind(lower_pattern);
-            qb.push(" ESCAPE '\\')) ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+            qb.push(" ESCAPE '\\')) ORDER BY is_favorite DESC, updated_at DESC, id DESC LIMIT ");
         } else {
-            qb.push(" ORDER BY updated_at DESC LIMIT ");
+            qb.push(" ORDER BY updated_at DESC, id DESC LIMIT ");
         }
         qb.push_bind(limit);
 
         let rows: Vec<(String,)> = qb.build_query_as().fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        for (id,) in rows {
+            if seen_ids.insert(id.clone()) {
+                merged_ids.push(id);
+            }
+        }
+        merged_ids.truncate(limit as usize);
+        Ok(merged_ids)
     }
 
     async fn search_note_ids_like(
@@ -1550,14 +1587,14 @@ impl ClipboardRepository {
             return Ok(vec![]);
         }
 
-        let pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+        let pattern = filter_sql::like_contains_pattern(&query.to_ascii_lowercase());
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT id FROM clipboard_items WHERE is_deleted = 0 AND user_note IS NOT NULL AND user_note != ''",
         );
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
         qb.push(" AND LOWER(user_note) LIKE ");
         qb.push_bind(pattern);
-        qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+        qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC, id DESC LIMIT ");
         qb.push_bind(limit);
 
         let rows: Vec<(String,)> = qb.build_query_as().fetch_all(&self.pool).await?;
@@ -1574,7 +1611,7 @@ impl ClipboardRepository {
             return Ok(vec![]);
         }
 
-        let pattern = filter_sql::like_contains_pattern(&query.to_lowercase());
+        let pattern = filter_sql::like_contains_pattern(&query.to_ascii_lowercase());
         // Phase 1 uses the partial covering index idx_items_user_note_partial without touching
         // main-table overflow pages; Phase 2 projects preview columns only for matched rows.
         let mut qb = QueryBuilder::<Sqlite>::new(
@@ -1583,11 +1620,11 @@ impl ClipboardRepository {
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::DIRECT_COLUMNS);
         qb.push(" AND LOWER(user_note) LIKE ");
         qb.push_bind(pattern);
-        qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC LIMIT ");
+        qb.push(" ESCAPE '\\' ORDER BY is_favorite DESC, updated_at DESC, id DESC LIMIT ");
         qb.push_bind(limit);
         qb.push(") SELECT ");
         qb.push(search_projection_columns("ci"));
-        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY t.is_favorite DESC, t.updated_at DESC");
+        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY t.is_favorite DESC, t.updated_at DESC, t.id DESC");
 
         let items = qb
             .build_query_as::<ClipboardItem>()
@@ -1701,6 +1738,8 @@ impl ClipboardRepository {
         if let Ok(Some(item)) = self.find_by_id(item_id).await {
             self.update_fts(&item).await;
         }
+        // Keep usage-driven favorite_order auto-promotion consistent with `touch()`.
+        self.touch(item_id).await?;
 
         Ok(())
     }
@@ -1730,6 +1769,8 @@ impl ClipboardRepository {
         if let Ok(Some(item)) = self.find_by_id(item_id).await {
             self.update_fts(&item).await;
         }
+        // Keep usage-driven favorite_order auto-promotion consistent with `touch()`.
+        self.touch(item_id).await?;
 
         Ok(())
     }
@@ -1880,7 +1921,7 @@ impl ClipboardRepository {
 
     pub async fn touch(&self, id: &str) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().timestamp();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         let item: Option<(bool, Option<i64>)> = sqlx::query_as(
             "SELECT is_favorite, favorite_order FROM clipboard_items WHERE id = ? AND is_deleted = 0",
@@ -1895,7 +1936,7 @@ impl ClipboardRepository {
                     sqlx::query(
                         "UPDATE clipboard_items
                          SET favorite_order = favorite_order + 1
-                         WHERE is_deleted = 0 AND is_favorite = 1 AND favorite_order < ? AND id != ?",
+                         WHERE is_deleted = 0 AND is_favorite = 1 AND favorite_order > 0 AND favorite_order < ? AND id != ?",
                     )
                     .bind(order)
                     .bind(id)
@@ -1912,14 +1953,14 @@ impl ClipboardRepository {
                     .execute(&mut *tx)
                     .await?;
                 }
-                Some(_) => {
+                Some(1) => {
                     sqlx::query("UPDATE clipboard_items SET updated_at = ? WHERE id = ?")
                         .bind(now)
                         .bind(id)
                         .execute(&mut *tx)
                         .await?;
                 }
-                None => {
+                None | Some(_) => {
                     sqlx::query(
                         "UPDATE clipboard_items
                          SET favorite_order = CASE
@@ -2075,7 +2116,7 @@ impl ClipboardRepository {
             return Err(sqlx::Error::RowNotFound);
         }
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         let source_exists = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM workbenches WHERE id = ? AND is_default = 0",
@@ -2087,10 +2128,14 @@ impl ClipboardRepository {
             return Err(sqlx::Error::RowNotFound);
         }
 
+        // Normalize legacy default workbench rows alongside migrated items so pin_order stays contiguous.
         sqlx::query(
             "UPDATE clipboard_items
              SET workbench_id = ?
-             WHERE workbench_id = ? AND is_deleted = 0",
+             WHERE is_deleted = 0 AND (
+               workbench_id = ?
+               OR (is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default'))
+             )",
         )
         .bind(&default_workbench_id)
         .bind(id)
@@ -2240,8 +2285,25 @@ impl ClipboardRepository {
     ) -> Result<(), sqlx::Error> {
         if pinned {
             let target_workbench_id = workbench_id.ok_or(sqlx::Error::RowNotFound)?;
+            let default_workbench_id = self.ensure_default_workbench().await?;
+            let is_default = target_workbench_id == default_workbench_id || target_workbench_id == "default";
+            let resolved_wb = if is_default {
+                default_workbench_id.as_str()
+            } else {
+                target_workbench_id
+            };
             let pinned_at = chrono::Utc::now().timestamp();
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            if is_default {
+                sqlx::query(
+                    "UPDATE clipboard_items
+                     SET workbench_id = ?
+                     WHERE is_deleted = 0 AND is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default')",
+                )
+                .bind(resolved_wb)
+                .execute(&mut *tx)
+                .await?;
+            }
             sqlx::query(
                 "UPDATE clipboard_items
                  SET pin_order = CASE
@@ -2250,7 +2312,7 @@ impl ClipboardRepository {
                  END
                  WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?",
             )
-            .bind(target_workbench_id)
+            .bind(resolved_wb)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -2263,7 +2325,7 @@ impl ClipboardRepository {
                  WHERE id = ?",
             )
             .bind(pinned_at)
-            .bind(target_workbench_id)
+            .bind(resolved_wb)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -2292,16 +2354,34 @@ impl ClipboardRepository {
         workbench_id: &str,
         max_pinned: usize,
     ) -> Result<(), sqlx::Error> {
+        let default_workbench_id = self.ensure_default_workbench().await?;
+        let is_default = workbench_id == default_workbench_id || workbench_id == "default";
+        let resolved_wb = if is_default {
+            default_workbench_id.as_str()
+        } else {
+            workbench_id
+        };
         let pinned_at = chrono::Utc::now().timestamp();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+
+        if is_default {
+            sqlx::query(
+                "UPDATE clipboard_items
+                 SET workbench_id = ?
+                 WHERE is_deleted = 0 AND is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default')",
+            )
+            .bind(resolved_wb)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         if max_pinned > 0 {
             let existing_ids: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM clipboard_items
                  WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?
-                 ORDER BY pinned_at ASC, created_at ASC",
+                 ORDER BY pinned_at ASC, created_at ASC, id ASC",
             )
-            .bind(workbench_id)
+            .bind(resolved_wb)
             .bind(id)
             .fetch_all(&mut *tx)
             .await?;
@@ -2329,7 +2409,7 @@ impl ClipboardRepository {
              END
              WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?",
         )
-        .bind(workbench_id)
+        .bind(resolved_wb)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -2343,7 +2423,7 @@ impl ClipboardRepository {
              WHERE id = ?",
         )
         .bind(pinned_at)
-        .bind(workbench_id)
+        .bind(resolved_wb)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -2578,7 +2658,8 @@ impl ClipboardRepository {
     // ========== FTS5 Full-Text Search ==========
 
     /// FTS index version — bump this when tokenizer logic or FTS schema changes to trigger rebuild.
-    const FTS_VERSION: i64 = 4;
+    /// v5: includes `metadata.translation.text` indexing added post-v0.7.16.
+    const FTS_VERSION: i64 = 5;
 
     async fn migrate_fts_data(&self) -> Result<(), sqlx::Error> {
         // Track FTS index version in app_config-style pragma
@@ -2847,30 +2928,9 @@ impl ClipboardRepository {
     }
 
     async fn insert_fts(&self, item: &ClipboardItem) {
-        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens, tag_tokens) =
-            Self::build_fts_tokens(
-                item.content.as_deref(),
-                item.ocr_text.as_deref(),
-                item.user_note.as_deref(),
-                item.metadata.as_deref(),
-                item.tags.as_deref(),
-            );
-
-        if let Err(e) = sqlx::query(
-            "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens, tag_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&item.id)
-        .bind(&content_tokens)
-        .bind(&ocr_tokens)
-        .bind(&note_tokens)
-        .bind(&title_tokens)
-        .bind(&query_tokens)
-        .bind(&tag_tokens)
-        .execute(&self.pool)
-        .await
-        {
-            eprintln!("[FTS] insert failed for {}: {}", item.id, e);
-        }
+        // Always replace atomically via delete+insert inside BEGIN IMMEDIATE so concurrent
+        // insert/update tasks can never leave duplicate item_id rows in clipboard_fts.
+        self.update_fts(item).await;
     }
 
     async fn update_fts(&self, item: &ClipboardItem) {
@@ -2883,7 +2943,7 @@ impl ClipboardRepository {
                 item.tags.as_deref(),
             );
 
-        if let Ok(mut tx) = self.pool.begin().await {
+        if let Ok(mut tx) = self.pool.begin_with("BEGIN IMMEDIATE").await {
             let del_res = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
                 .bind(&item.id)
                 .execute(&mut *tx)
@@ -2915,7 +2975,7 @@ impl ClipboardRepository {
         query: &str,
         filters: &SearchFilters,
         limit: i32,
-    ) -> Result<Vec<String>, sqlx::Error> {
+    ) -> Result<(Vec<String>, bool), sqlx::Error> {
         let query_owned = query.to_string();
         let match_expr = tokio::task::spawn_blocking(move || {
             tokenizer::tokenize_for_query(&query_owned)
@@ -2923,20 +2983,20 @@ impl ClipboardRepository {
         .await
         .unwrap_or_default();
         if match_expr.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
 
         let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT ci.id FROM clipboard_fts fts INNER JOIN clipboard_items ci ON ci.id = fts.item_id WHERE clipboard_fts MATCH ",
+            "SELECT DISTINCT ci.id FROM clipboard_fts fts INNER JOIN clipboard_items ci ON ci.id = fts.item_id WHERE clipboard_fts MATCH ",
         );
         qb.push_bind(match_expr);
         qb.push(" AND ci.is_deleted = 0");
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::ALIASED_CI_COLUMNS);
-        qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC LIMIT ");
+        qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC, ci.id DESC LIMIT ");
         qb.push_bind(limit);
 
         let rows: Vec<(String,)> = qb.build_query_as().fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        Ok((rows.into_iter().map(|(id,)| id).collect(), true))
     }
 
     async fn search_fts(
@@ -2944,7 +3004,7 @@ impl ClipboardRepository {
         query: &str,
         filters: &SearchFilters,
         limit: i32,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
+    ) -> Result<(Vec<ClipboardItem>, bool), sqlx::Error> {
         let query_owned = query.to_string();
         let match_expr = tokio::task::spawn_blocking(move || {
             tokenizer::tokenize_for_query(&query_owned)
@@ -2952,30 +3012,30 @@ impl ClipboardRepository {
         .await
         .unwrap_or_default();
         if match_expr.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
 
         // Two-phase CTE: Phase 1 resolves and sorts top-N IDs via the covering index
         // `idx_items_search_rank` without touching overflow pages; Phase 2 projects
         // truncated preview columns + raw-format existence only for the winning <= limit rows.
         let mut qb = QueryBuilder::<Sqlite>::new(
-            "WITH top_ids AS (SELECT ci.id, ci.is_favorite, ci.updated_at FROM clipboard_fts fts INNER JOIN clipboard_items ci ON ci.id = fts.item_id WHERE clipboard_fts MATCH ",
+            "WITH top_ids AS (SELECT DISTINCT ci.id, ci.is_favorite, ci.updated_at FROM clipboard_fts fts INNER JOIN clipboard_items ci ON ci.id = fts.item_id WHERE clipboard_fts MATCH ",
         );
         qb.push_bind(match_expr);
         qb.push(" AND ci.is_deleted = 0");
         filter_sql::push_common_search_filters(&mut qb, filters, &filter_sql::ALIASED_CI_COLUMNS);
-        qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC LIMIT ");
+        qb.push(" ORDER BY ci.is_favorite DESC, ci.updated_at DESC, ci.id DESC LIMIT ");
         qb.push_bind(limit);
         qb.push(") SELECT ");
         qb.push(search_projection_columns("ci"));
-        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY t.is_favorite DESC, t.updated_at DESC");
+        qb.push(" FROM top_ids t INNER JOIN clipboard_items ci ON ci.id = t.id ORDER BY t.is_favorite DESC, t.updated_at DESC, t.id DESC");
 
         let items = qb
             .build_query_as::<ClipboardItem>()
             .fetch_all(&self.pool)
             .await?;
 
-        Ok(items)
+        Ok((items, true))
     }
 
     // ========== Timeline Query ==========
@@ -3002,7 +3062,7 @@ impl ClipboardRepository {
                     END as ocr_text,
                     code_language, NULL as embedding, tags, user_note,
                     metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, workbench_id, created_at, updated_at,
+                    pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
                     EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
                     CASE
                         WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
@@ -3014,7 +3074,7 @@ impl ClipboardRepository {
                     END as ocr_truncated
              FROM clipboard_items WHERE is_deleted = 0
              AND updated_at >= ? AND updated_at < ?
-             ORDER BY updated_at ASC
+             ORDER BY updated_at ASC, id ASC
              LIMIT 5000",
             content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
             ocr_limit = LIGHT_OCR_PREVIEW_CHARS,

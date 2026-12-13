@@ -1,7 +1,7 @@
 import {
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
   HISTORY_RECENT_SEARCHES_STORAGE_KEY,
-} from '../../constants/storageKeys';
+} from '../../constants/storageKeys.js';
 
 export const MAX_HISTORY_RECENT_SEARCHES = 10;
 

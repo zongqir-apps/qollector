@@ -2,7 +2,7 @@ import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Tag, X, Plus, Sparkles, Check } from 'lucide-react';
-import { getTags } from '../../utils/tagHelpers';
+import { getTags, hasReservedTagPrefix } from '../../utils/tagHelpers';
 
 const POPOVER_WIDTH = 300;
 const VIEWPORT_PADDING = 10;
@@ -35,16 +35,18 @@ function QuickTagPopover({
   const rawInitialTags = useMemo(() => getTags(item?.tags), [item?.tags]);
 
   const initialUserTags = useMemo(
-    () => rawInitialTags.filter((t) => typeof t === 'string' && !t.startsWith('AI:')),
+    () => rawInitialTags.filter((t) => typeof t === 'string' && !hasReservedTagPrefix(t)),
     [rawInitialTags],
   );
 
+  const tagSyncKey = `${item?.id ?? ''}\u0000${item?.tags ?? ''}`;
+  const [prevTagSyncKey, setPrevTagSyncKey] = useState(tagSyncKey);
   const [selectedUserTags, setSelectedUserTags] = useState(initialUserTags);
 
-  useEffect(() => {
-    const raw = getTags(item?.tags);
-    setSelectedUserTags(raw.filter((t) => typeof t === 'string' && !t.startsWith('AI:')));
-  }, [item?.id, item?.tags]);
+  if (tagSyncKey !== prevTagSyncKey) {
+    setPrevTagSyncKey(tagSyncKey);
+    setSelectedUserTags(initialUserTags);
+  }
 
   const aiCandidateTags = useMemo(() => {
     return rawInitialTags
@@ -81,7 +83,7 @@ function QuickTagPopover({
 
   const handleAddInputTag = useCallback(() => {
     const tag = newTagInput.trim();
-    if (!tag) return;
+    if (!tag || hasReservedTagPrefix(tag)) return;
     if (!selectedUserTags.some((t) => t.toLowerCase() === tag.toLowerCase())) {
       setSelectedUserTags((prev) => [...prev, tag]);
     }
@@ -117,9 +119,13 @@ function QuickTagPopover({
   const handleSaveAndClose = useCallback(async () => {
     if (busy || !item) return;
 
-    let finalSelected = [...selectedUserTags];
+    let finalSelected = selectedUserTags.filter((t) => typeof t === 'string' && !hasReservedTagPrefix(t));
     const draftText = newTagInput.trim();
-    if (draftText && !finalSelected.some((t) => t.toLowerCase() === draftText.toLowerCase())) {
+    if (
+      draftText
+      && !hasReservedTagPrefix(draftText)
+      && !finalSelected.some((t) => t.toLowerCase() === draftText.toLowerCase())
+    ) {
       finalSelected.push(draftText);
     }
 
@@ -134,13 +140,10 @@ function QuickTagPopover({
       (t) =>
         typeof t === 'string' &&
         !t.startsWith('AI:') &&
-        (t.startsWith('类型:') ||
-          t.startsWith('来源:') ||
-          t.startsWith('Type:') ||
-          t.startsWith('Source:')),
+        hasReservedTagPrefix(t),
     );
 
-    const finalTags = [...otherSystemTags, ...finalSelected, ...unpromotedAiTags];
+    const finalTags = Array.from(new Set([...otherSystemTags, ...finalSelected, ...unpromotedAiTags]));
 
     setBusy(true);
     try {
@@ -183,6 +186,7 @@ function QuickTagPopover({
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (event) => {
+      if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();

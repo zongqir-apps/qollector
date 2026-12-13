@@ -3,7 +3,7 @@ import {
   persistHistoryRecentSearches,
   recordHistoryRecentSearch,
   removeHistoryRecentSearch,
-} from './searchHistory';
+} from './searchHistory.js';
 
 const resolveBooleanUpdate = (updater, currentValue) => {
   const nextValue = typeof updater === 'function'
@@ -13,8 +13,12 @@ const resolveBooleanUpdate = (updater, currentValue) => {
 };
 
 export const createFilterActions = (set, get) => ({
-  setSearchQuery: (q) => set({ searchQuery: q }),
-  setCollectionSearchQuery: (q) => set({ collectionSearchQuery: q }),
+  setSearchQuery: (q) => set((state) => (
+    state.searchQuery === q ? {} : { searchQuery: q, selectedItemIds: [] }
+  )),
+  setCollectionSearchQuery: (q) => set((state) => (
+    state.collectionSearchQuery === q ? {} : { collectionSearchQuery: q, selectedItemIds: [] }
+  )),
   addHistoryRecentSearch: (query) => {
     const normalizedQuery = String(query || '').trim();
     if (!normalizedQuery) return [];
@@ -73,8 +77,10 @@ export const createFilterActions = (set, get) => ({
       collectionRecentSearches: [],
     };
   }),
-  setSelectedType: (t) => set({ selectedType: t }),
-  setSelectedTags: (tags) => set({ selectedTags: tags }),
+  setSelectedType: (t) => set((state) => (
+    state.selectedType === t ? {} : { selectedType: t, selectedItemIds: [] }
+  )),
+  setSelectedTags: (tags) => set({ selectedTags: tags, selectedItemIds: [] }),
   setShowFavoritesOnly: (v) => set((state) => {
     const next = resolveBooleanUpdate(v, state.showFavoritesOnly);
     return next === state.showFavoritesOnly
@@ -90,6 +96,7 @@ export const createFilterActions = (set, get) => ({
       selectedTags: selectedTags.includes(tag)
         ? selectedTags.filter((value) => value !== tag)
         : [...selectedTags, tag],
+      selectedItemIds: [],
     });
   },
 
@@ -99,6 +106,7 @@ export const createFilterActions = (set, get) => ({
       selectedTags: selectedTags.includes(tag)
         ? selectedTags.filter((value) => value !== tag)
         : [...selectedTags, tag],
+      selectedItemIds: [],
     });
   },
 });

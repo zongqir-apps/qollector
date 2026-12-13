@@ -172,41 +172,8 @@
   z-index: 1;
 }
 
-.workbench-panel,
-.preview-panel,
-.timeline-panel {
+.preview-panel {
   background: transparent;
-}
-
-
-.timeline-panel,
-.workbench-panel {
-  padding: 4px 8px 8px;
-  gap: 2px;
-}
-
-.workbench-panel.workbench-panel--docked-bottom-bar {
-  padding-bottom: 2px;
-}
-
-.workbench-panel.workbench-panel--compact-bottom-bar {
-  padding: 4px 8px 4px;
-  gap: 2px;
-}
-
-.workbench-panel.workbench-panel--compact-bottom-bar.workbench-panel--docked-bottom-bar {
-  padding-bottom: 2px;
-}
-
-.timeline-header,
-.timeline-date-switcher,
-.timeline-content,
-.workbench-filter-row,
-.workbench-bottom-bar,
-.workbench-bottom-feedback,
-.workbench-content,
-.workbench-header {
-  border-radius: 12px;
 }
 
 .app.mini-mode .workspace {
@@ -786,15 +753,103 @@
   padding: 0 4px;
 }
 
+/* App shell atmosphere & focus mode (migrated from polish.css) */
+.app {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface-elevated) 96%, transparent), color-mix(in srgb, var(--surface-muted) 92%, transparent));
+}
+
+.app:not(.mini-mode) .titlebar {
+  animation: shellEnterTop var(--motion-slow) var(--ease-standard) both;
+}
+
+.app:not(.mini-mode) .history-stream {
+  animation: shellEnterLeft var(--motion-slow) var(--ease-standard) both;
+}
+
+.app:not(.mini-mode) .polymorphic-panel {
+  animation: shellEnterRight var(--motion-slow) var(--ease-standard) both;
+}
+
+@keyframes shellEnterTop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shellEnterLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes shellEnterRight {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* Focus mode when right panel is hidden */
+.app.panel-hidden .history-stream {
+  border-right: none;
+}
+
+.app.panel-hidden .history-stream-content {
+  --timeline-track-x: 18px;
+  --timeline-node-x: 16px;
+  --timeline-card-offset: 24px;
+}
+
+.app.panel-hidden .history-stream-virtuoso,
+.density-compact .app.panel-hidden .history-stream-virtuoso {
+  max-width: none;
+  margin-inline: 0;
+  width: 100%;
+}
+
+.app.panel-hidden .history-stream-row {
+  padding-left: var(--history-card-gutter-inline-start);
+  padding-right: var(--history-card-gutter-inline-end);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .app:not(.mini-mode) .titlebar,
+  .app:not(.mini-mode) .history-stream,
+  .app:not(.mini-mode) .polymorphic-panel,
   .titlebar-btn,
+  .header,
   .header-icon-btn,
+  .type-filter-btn,
+  .tag-dropdown-item,
+  .type-dropdown-item,
   .compact-card,
+  .preview-nav,
+  .preview-content-area,
   .preview-action-btn,
   .preview-tool-btn,
+  .preview-tool-btn.secondary,
   .multi-select-btn {
     transition-duration: var(--motion-reduced) !important;
     animation: none !important;
     transform: none !important;
+  }
+
+  .app-feedback-toast {
+    animation: none !important;
   }
 }

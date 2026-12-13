@@ -52,7 +52,7 @@ export default function useHistoryRowInteractions({
   toggleSelectItem,
   clearSelection,
   handleCopyAndAutoPaste,
-  switchToWorkbench,
+  closeRightPanel,
 }) {
   const clickTimerRef = useRef(null);
   const lastClickRef = useRef({ itemId: null, timestamp: 0 });
@@ -233,9 +233,9 @@ export default function useHistoryRowInteractions({
       return;
     }
     if (panelMode === 'preview') {
-      switchToWorkbench();
+      closeRightPanel();
     }
-  }, [panelMode, switchToWorkbench, selectedItemIds.length, clearSelection]);
+  }, [panelMode, closeRightPanel, selectedItemIds.length, clearSelection]);
 
   return {
     handleCardClick,

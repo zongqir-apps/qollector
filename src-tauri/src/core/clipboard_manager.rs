@@ -251,12 +251,12 @@ impl ClipboardManager {
                         collector_breaker.reset();
                         continue;
                     }
-                    if !collector_breaker.allow_attempt() {
-                        continue;
-                    }
                     let Ok(_sync_guard) = collector_sync_lock.try_lock() else {
                         continue;
                     };
+                    if !collector_breaker.allow_attempt() {
+                        continue;
+                    }
                     match Self::sync_recent_collector_items_locked(repo.clone(), config_repo.clone()).await
                     {
                         Ok(result) => {

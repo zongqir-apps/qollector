@@ -2,20 +2,21 @@ import { invoke } from '@tauri-apps/api/core';
 import { persistHistoryStreamEnabled } from './historyStreamVisibility.js';
 
 export const createPanelVisibilityActions = (set, get) => ({
-  setWorkbenchPanelEnabled: (v) => {
-    set({ workbenchPanelEnabled: Boolean(v) });
+  setRightPanelEnabled: (v) => {
+    set({ rightPanelEnabled: Boolean(v) });
   },
 
-  toggleWorkbenchPanel: async () => {
-    const next = !get().workbenchPanelEnabled;
-    get().setWorkbenchPanelEnabled(next);
+  toggleRightPanel: async () => {
+    const next = !get().rightPanelEnabled;
+    get().setRightPanelEnabled(next);
     try {
       const generalConfig = await invoke('get_general_config');
       await invoke('update_general_config', {
+        // Legacy compatibility: Rust GeneralConfig persists this flag as `workbench_panel_enabled`.
         config: { ...generalConfig, workbench_panel_enabled: next },
       });
     } catch (error) {
-      console.error('persist workbench panel visibility failed:', error);
+      console.error('persist right panel visibility failed:', error);
     }
   },
 
@@ -26,8 +27,8 @@ export const createPanelVisibilityActions = (set, get) => ({
       return;
     }
     const updates = { historyStreamEnabled: next };
-    if (!next && !state.workbenchPanelEnabled) {
-      updates.workbenchPanelEnabled = true;
+    if (!next && !state.rightPanelEnabled) {
+      updates.rightPanelEnabled = true;
     }
     set(updates);
     if (options?.persist !== false) {
@@ -38,7 +39,7 @@ export const createPanelVisibilityActions = (set, get) => ({
   toggleHistoryStream: () => {
     const state = get();
     if (state.isMiniMode) return;
-    const visibleNow = state.historyStreamEnabled || !state.workbenchPanelEnabled;
+    const visibleNow = state.historyStreamEnabled || !state.rightPanelEnabled;
     get().setHistoryStreamEnabled(!visibleNow);
   },
 });

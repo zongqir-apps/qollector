@@ -83,7 +83,8 @@ export const createLoadConfigsAction = ({
           hasPassword: effectiveHasPassword,
           isLocked: effectiveIsLocked,
           ...(generalConfig ? {
-            workbenchPanelEnabled: generalConfig.workbench_panel_enabled !== false,
+            // Legacy compatibility: Rust GeneralConfig stores right-panel state as `workbench_panel_enabled`.
+            rightPanelEnabled: generalConfig.workbench_panel_enabled !== false,
             autoPasteOnDoubleClick: supportsAutoPasteOnDoubleClick
               && Boolean(generalConfig.auto_paste_on_double_click),
             copyOnSelectEnabled: supportsCopyOnSelect
@@ -100,12 +101,10 @@ export const createLoadConfigsAction = ({
             cleanupMaxItems: Math.max(100, Number(generalConfig.cleanup_max_items || 50000)),
             cleanupMaxAgeDays: Math.max(1, Number(generalConfig.cleanup_max_age_days || 90)),
             startupFavoritesViewEnabled: Boolean(generalConfig.startup_favorites_view_enabled),
-            autoLayoutSwitchEnabled: true,
             textChunkSplitterEnabled: Boolean(generalConfig.text_chunk_splitter_enabled),
             showFavoritesOnly: (
               applyStartupView
               && !state.showFavoritesOnly
-              && !state.activeFilterViewId
               && Boolean(generalConfig.startup_favorites_view_enabled)
             ) ? true : state.showFavoritesOnly,
           } : {}),

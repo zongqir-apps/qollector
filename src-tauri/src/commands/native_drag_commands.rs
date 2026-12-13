@@ -112,8 +112,9 @@ fn sanitize_filename_stem(raw: Option<&str>, extension: &str) -> String {
         "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
         "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
     ];
-    if reserved.contains(&stem.to_ascii_lowercase().as_str()) {
-        stem.push_str("_file");
+    let first_dot_segment = stem.split('.').next().unwrap_or("").trim().to_ascii_lowercase();
+    if reserved.contains(&first_dot_segment.as_str()) {
+        stem = format!("{}_file", stem);
     }
 
     if stem.is_empty() {
@@ -170,10 +171,38 @@ fn create_temp_drag_text_file(
     let drag_session_dir = temp_root.join(format!("drag_{}", Uuid::new_v4().simple()));
     std::fs::create_dir_all(&drag_session_dir)
         .map_err(|error| format!("failed to create drag session dir: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&drag_session_dir, std::fs::Permissions::from_mode(0o700));
+    }
     let output_path = drag_session_dir.join(format!("{base_name}.{extension}"));
 
-    std::fs::write(&output_path, content)
-        .map_err(|error| format!("failed to write drag temp file: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&output_path)
+            .map_err(|error| {
+                let _ = std::fs::remove_dir_all(&drag_session_dir);
+                format!("failed to create drag temp file: {error}")
+            })?;
+        f.write_all(content.as_bytes()).map_err(|error| {
+            let _ = std::fs::remove_dir_all(&drag_session_dir);
+            format!("failed to write drag temp file: {error}")
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&output_path, content).map_err(|error| {
+            let _ = std::fs::remove_dir_all(&drag_session_dir);
+            format!("failed to write drag temp file: {error}")
+        })?;
+    }
 
     Ok(output_path)
 }
@@ -237,13 +266,20 @@ pub async fn start_native_text_drag(
     tokio::task::spawn_blocking(move || {
         let temp_path =
             create_temp_drag_text_file(&content, language.as_deref(), filename_stem.as_deref())?;
+        let session_dir = temp_path.parent().map(PathBuf::from);
         let request = DragOutRequest {
             paths: vec![temp_path],
             operation,
         };
-        backend_arc
+        let res = backend_arc
             .start_file_drag(app, window, request)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if res.is_err() {
+            if let Some(dir) = session_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        res
     })
     .await
     .map_err(|e| format!("drag task failed: {e}"))?

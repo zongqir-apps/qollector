@@ -32,10 +32,62 @@ pub async fn update_share_config(
     if let Some(ref relay) = config.relay_url {
         let trimmed = relay.trim();
         if !trimmed.is_empty() {
+            if trimmed.chars().any(|c| c.is_control()) {
+                return Err("Relay URL contains invalid control characters".to_string());
+            }
             let parsed = url::Url::parse(trimmed)
                 .map_err(|_| "Relay URL must be a valid HTTPS URL".to_string())?;
             if parsed.scheme() != "https" || parsed.host().is_none() {
                 return Err("Relay URL must use https://".to_string());
+            }
+            if parsed.query().is_some() || parsed.fragment().is_some() {
+                return Err("Relay URL must not contain query parameters or '#' fragments".to_string());
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err("Relay URL must not contain embedded credentials".to_string());
+            }
+            match parsed.host() {
+                Some(url::Host::Ipv4(v4)) => {
+                    if v4.is_link_local() || v4.is_loopback() {
+                        return Err(
+                            "Relay URL cannot target loopback or link-local addresses".to_string(),
+                        );
+                    }
+                }
+                Some(url::Host::Ipv6(v6)) => {
+                    let v4_blocked = v6
+                        .to_ipv4_mapped()
+                        .or_else(|| v6.to_ipv4())
+                        .is_some_and(|v4| v4.is_loopback() || v4.is_link_local());
+                    let segs = v6.segments();
+                    let is_link_local_or_imds =
+                        (segs[0] & 0xffc0) == 0xfe80 || (segs[0] == 0xfd00 && segs[1] == 0x0ec2);
+                    if v6.is_loopback() || v4_blocked || is_link_local_or_imds {
+                        return Err(
+                            "Relay URL cannot target loopback or link-local addresses".to_string(),
+                        );
+                    }
+                }
+                Some(url::Host::Domain(domain)) => {
+                    let host = domain.trim_end_matches('.').to_ascii_lowercase();
+                    if matches!(
+                        host.as_str(),
+                        "localhost"
+                            | "metadata.google.internal"
+                            | "metadata.goog"
+                            | "metadata.azure.internal"
+                            | "metadata"
+                            | "instance-data"
+                    ) || host.ends_with(".localhost")
+                    {
+                        return Err(
+                            "Relay URL cannot target localhost or metadata endpoints".to_string(),
+                        );
+                    }
+                }
+                None => {
+                    return Err("Relay URL must include a host".to_string());
+                }
             }
         }
     }
@@ -81,14 +133,27 @@ pub async fn get_item_share_data(
             if original.is_empty() {
                 return Err("Empty image path".to_string());
             }
-            if !crate::core::safe_open::is_path_within_dir(
-                std::path::Path::new(&original),
-                manager.image_dir(),
-            ) {
-                return Err("Image path outside managed image directory".to_string());
-            }
-            let bytes = tokio::fs::read(&original).await.map_err(|e| e.to_string())?;
-            let ext = std::path::Path::new(&original)
+            const MAX_RAW_SHARE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+            let image_dir = manager.image_dir().to_path_buf();
+            let original_for_check = original.clone();
+            let canonical = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+                let c = crate::core::safe_open::canonicalize_non_unc_path(&original_for_check)?;
+                if !crate::core::safe_open::is_path_within_dir(&c, &image_dir) {
+                    return Err("Image path outside managed image directory".to_string());
+                }
+                let meta = std::fs::metadata(&c).map_err(|e| e.to_string())?;
+                if !meta.is_file() {
+                    return Err("Image target is not a regular file".to_string());
+                }
+                if meta.len() > MAX_RAW_SHARE_IMAGE_BYTES {
+                    return Err("Image exceeds 20MB maximum readable size for sharing".to_string());
+                }
+                Ok(c)
+            })
+            .await
+            .map_err(|e| format!("Image validation task failed: {}", e))??;
+            let bytes = tokio::fs::read(&canonical).await.map_err(|e| e.to_string())?;
+            let ext = canonical
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("png")

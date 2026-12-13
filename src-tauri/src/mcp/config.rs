@@ -18,7 +18,9 @@ pub struct McpConfig {
     /// 通信模式: stdio 或 http
     pub mode: McpMode,
     /// Local HTTP Bearer authentication token (auto-generated CSPRNG hex).
-    #[serde(default = "generate_mcp_auth_token")]
+    /// Must default to empty string so `ensure_auth_token()` detects missing tokens on upgrade
+    /// and first run and persists them to SQLite instead of rotating every restart.
+    #[serde(default)]
     pub auth_token: String,
 }
 
@@ -35,7 +37,7 @@ impl Default for McpConfig {
             enabled: false,      // 默认关闭（Beta）
             port: Some(38470),   // 更偏门的默认端口
             mode: McpMode::Http, // 默认 HTTP 模式
-            auth_token: generate_mcp_auth_token(),
+            auth_token: String::new(),
         }
     }
 }

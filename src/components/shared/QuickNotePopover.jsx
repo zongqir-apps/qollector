@@ -19,12 +19,15 @@ function QuickNotePopover({
   const { t } = useTranslation();
   const popoverRef = useRef(null);
   const inputRef = useRef(null);
+  const itemNoteKey = `${item?.id ?? ''}\u0000${typeof item?.user_note === 'string' ? item.user_note : ''}`;
+  const [prevItemNoteKey, setPrevItemNoteKey] = useState(itemNoteKey);
   const [noteInput, setNoteInput] = useState(() => (typeof item?.user_note === 'string' ? item.user_note : ''));
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  if (itemNoteKey !== prevItemNoteKey) {
+    setPrevItemNoteKey(itemNoteKey);
     setNoteInput(typeof item?.user_note === 'string' ? item.user_note : '');
-  }, [item?.id, item?.user_note]);
+  }
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {

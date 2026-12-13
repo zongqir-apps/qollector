@@ -33,10 +33,11 @@ export default function CurlBox({ item, onFeedback }) {
   const parsed = useMemo(() => parseCurl(item?.content), [item?.content]);
 
   // Request editable state
-  const [method, setMethod] = useState('GET');
-  const [url, setUrl] = useState('');
-  const [headers, setHeaders] = useState([]);
-  const [body, setBody] = useState('');
+  const [prevParsed, setPrevParsed] = useState(parsed);
+  const [method, setMethod] = useState(() => parsed?.method || 'GET');
+  const [url, setUrl] = useState(() => parsed?.url || '');
+  const [headers, setHeaders] = useState(() => (parsed?.headers ? parsed.headers.map((h) => ({ ...h })) : []));
+  const [body, setBody] = useState(() => parsed?.formattedJsonBody || parsed?.rawBody || '');
   const [showHeaders, setShowHeaders] = useState(false);
   const [showRunner, setShowRunner] = useState(false);
 
@@ -44,6 +45,19 @@ export default function CurlBox({ item, onFeedback }) {
   const [isSending, setIsSending] = useState(false);
   const [response, setResponse] = useState(null);
   const [sendError, setSendError] = useState(null);
+
+  if (parsed !== prevParsed) {
+    setPrevParsed(parsed);
+    setIsSending(false);
+    if (parsed) {
+      setMethod(parsed.method || 'GET');
+      setUrl(parsed.url || '');
+      setHeaders(parsed.headers ? parsed.headers.map((h) => ({ ...h })) : []);
+      setBody(parsed.formattedJsonBody || parsed.rawBody || '');
+      setResponse(null);
+      setSendError(null);
+    }
+  }
 
   // Copy state feedback
   const [copiedAction, setCopiedAction] = useState(null);
@@ -74,8 +88,8 @@ export default function CurlBox({ item, onFeedback }) {
   }, [parsed]);
 
   useEffect(() => {
-    resetToParsed();
-  }, [resetToParsed]);
+    requestSeqRef.current += 1;
+  }, [parsed]);
 
   const showCopyToast = useCallback(async (actionKey, text) => {
     try {
@@ -415,7 +429,7 @@ export default function CurlBox({ item, onFeedback }) {
             {showHeaders && (
               <div className="curl-runner-headers-list">
                 {headers.length === 0 ? (
-                  <div className="curl-runner-empty-headers">No custom headers</div>
+                  <div className="curl-runner-empty-headers">{t('curl.noCustomHeaders')}</div>
                 ) : (
                   headers.map((h, idx) => (
                     <div key={idx} className="curl-header-row">

@@ -1,5 +1,5 @@
-import { buildItemDerivations } from './itemsIndex';
-import { clearCodeDetectionCache } from '../../services/codeDetectionService';
+import { buildItemDerivations } from './itemsIndex.js';
+import { clearCodeDetectionCache } from '../../services/codeDetectionService.js';
 import {
   ACTIVE_WORKBENCH_ID_STORAGE_KEY,
   COLLECTION_RECENT_SEARCHES_STORAGE_KEY,
@@ -9,7 +9,7 @@ import {
   QUICK_NOTE_DRAFT_STORAGE_KEY,
   WORKBENCH_FILTER_VIEWS_STORAGE_KEY,
   WORKBENCH_RECENT_SEARCHES_STORAGE_KEY,
-} from '../../constants/storageKeys';
+} from '../../constants/storageKeys.js';
 
 const EXTRA_USER_STORAGE_KEYS = [
   'qollect_ai_custom_actions_v3',
@@ -40,15 +40,12 @@ export const createRuntimeActions = (set, clearHistorySnapshot) => ({
       ...buildItemDerivations([]),
       historyRecentSearches: [],
       collectionRecentSearches: [],
-      savedFilterViews: [],
-      activeFilterViewId: null,
       searchQuery: '',
       debouncedSearchQuery: '',
       collectionSearchQuery: '',
       selectedType: 'all',
       selectedTags: [],
       showFavoritesOnly: false,
-      selectedDateRange: null,
       focusedIndex: -1,
       loading: false,
       hasMore: false,
@@ -62,11 +59,6 @@ export const createRuntimeActions = (set, clearHistorySnapshot) => ({
       compareCandidateIds: [],
       compareItemIds: [],
       compareSourceItems: [],
-      timelineItems: [],
-      timelineSummary: null,
-      timelineSummaryCache: {},
-      timelineLoading: false,
-      timelineSummaryLoading: false,
       selectedItemIds: [],
       copiedItemId: null,
       copyFeedbackSource: null,

@@ -70,7 +70,7 @@
   border: 3px solid color-mix(in srgb, var(--text-on-accent) 12%, transparent);
   border-top-color: var(--accent-color);
   border-radius: 50%;
-  animation: share-spin 0.8s linear infinite;
+  animation: share-spin var(--motion-spin) var(--ease-linear) infinite;
 }
 
 @keyframes share-spin {
@@ -113,7 +113,8 @@
 }
 
 .share-qr-container {
-  background: #ffffff;
+  --share-qr-bg: #ffffff;
+  background: var(--share-qr-bg);
   border-radius: 12px;
   padding: 12px;
   display: flex;
@@ -386,8 +387,8 @@
 }
 
 .share-email-result.success {
-  background: var(--state-success-bg, rgba(46, 160, 67, 0.15));
-  color: var(--state-success-fg, #3fb950);
+  background: var(--state-success-bg);
+  color: var(--state-success-fg);
 }
 
 .share-email-result.error {

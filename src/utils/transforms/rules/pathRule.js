@@ -1,7 +1,8 @@
 import { FolderOpen } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
-const WINDOWS_DRIVE_PATH_RE = /\b[a-zA-Z]:\\(?:[^<>:"/|?*\r\n]+\\)*[^<>:"/|?*\r\n]*/;
+const WINDOWS_DRIVE_PATH_RE = /(?:^|[\s"'([{,;])([a-zA-Z]:\\(?:[^<>:"/|?*\r\n]+\\)*[^<>:"/|?*\r\n]*)/;
+const WINDOWS_DRIVE_PATH_GLOBAL_RE = /(^|[\s"'([{,;])([a-zA-Z]:\\[^<>:"|?*\r\n]*)/g;
 
 export const pathRule = {
   id: 'windows_path_posix',
@@ -19,9 +20,9 @@ export const pathRule = {
 
   apply: (text) => {
     if (typeof text !== 'string') return '';
-    // 将 Windows 盘符路径中的反斜杠替换为正斜杠
-    return text.replace(/([a-zA-Z]:)\\[^<>:"|?*\r\n]*/g, (match) => {
-      return match.replace(/\\/g, '/');
-    });
+    // 将 Windows 盘符路径中的反斜杠替换为正斜杠（保留边界前缀，避免误伤标识符后缀）
+    return text.replace(WINDOWS_DRIVE_PATH_GLOBAL_RE, (_, prefix, drivePath) => (
+      `${prefix}${drivePath.replace(/\\+/g, '/')}`
+    ));
   },
 };

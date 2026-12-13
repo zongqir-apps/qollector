@@ -620,10 +620,12 @@ fn image_source_path(item: &ClipboardItem) -> Result<String, String> {
 fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::time::Duration;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
-        VK_LSHIFT, VK_LWIN, VK_MENU, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+        GetAsyncKeyState, GetKeyboardLayout, MapVirtualKeyExW, SendInput, INPUT, INPUT_0,
+        INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     const VK_V_KEY: u16 = 0x56;
     const FALLBACK_SCAN_LCTRL: u16 = 0x1D;
@@ -638,12 +640,15 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         vk: u16,
         scan: u16,
         key_up: bool,
+        extended: bool,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let flags = if key_up {
-            KEYEVENTF_KEYUP
-        } else {
-            Default::default()
-        };
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if key_up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
 
         let input = INPUT {
             r#type: INPUT_KEYBOARD,
@@ -665,15 +670,17 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
 
-    struct LeftCtrlGuard {
+    struct KeyReleaseGuard {
+        vk: u16,
         scan: u16,
+        extended: bool,
         active: bool,
     }
 
-    impl Drop for LeftCtrlGuard {
+    impl Drop for KeyReleaseGuard {
         fn drop(&mut self) {
             if self.active {
-                let _ = send_key_event(VK_LCONTROL.0, self.scan, true);
+                let _ = send_key_event(self.vk, self.scan, true, self.extended);
                 self.active = false;
             }
         }
@@ -689,18 +696,39 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        // Release any lingering physical non-Ctrl modifiers to avoid distorting Ctrl+V.
-        for modifier in [
-            VK_MENU, VK_LMENU, VK_RMENU, VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN,
+        // Release any lingering physical non-Left-Ctrl modifiers (including Right Ctrl / AltGr)
+        // with proper KEYEVENTF_EXTENDEDKEY flags to avoid distorting Ctrl+V.
+        for (modifier, is_extended) in [
+            (VK_MENU, false),
+            (VK_LMENU, false),
+            (VK_RMENU, true),
+            (VK_RCONTROL, true),
+            (VK_SHIFT, false),
+            (VK_LSHIFT, false),
+            (VK_RSHIFT, false),
+            (VK_LWIN, true),
+            (VK_RWIN, true),
         ] {
             if (GetAsyncKeyState(modifier.0 as i32) as u16 & 0x8000) != 0 {
-                let _ = send_key_event(modifier.0, 0, true);
+                let _ = send_key_event(modifier.0, 0, true, is_extended);
             }
         }
     }
 
+    // Resolve the target foreground thread's active keyboard layout (HKL) so scancodes match
+    // non-QWERTY layouts (e.g. Dvorak/Colemak/AZERTY) in the destination window.
+    let target_hkl = unsafe {
+        let fg = GetForegroundWindow();
+        let target_tid = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        GetKeyboardLayout(target_tid)
+    };
+
     let scan_ctrl = unsafe {
-        let mapped = MapVirtualKeyW(VK_LCONTROL.0 as u32, MAPVK_VK_TO_VSC) as u16;
+        let mapped = MapVirtualKeyExW(VK_LCONTROL.0 as u32, MAPVK_VK_TO_VSC, target_hkl) as u16;
         if mapped != 0 {
             mapped
         } else {
@@ -708,7 +736,7 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     };
     let scan_v = unsafe {
-        let mapped = MapVirtualKeyW(VK_V_KEY as u32, MAPVK_VK_TO_VSC) as u16;
+        let mapped = MapVirtualKeyExW(VK_V_KEY as u32, MAPVK_VK_TO_VSC, target_hkl) as u16;
         if mapped != 0 {
             mapped
         } else {
@@ -717,17 +745,30 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
 
     // 1. Press concrete Left Ctrl down and allow target window & IME to register modifier state.
-    send_key_event(VK_LCONTROL.0, scan_ctrl, false)?;
-    let ctrl_guard = LeftCtrlGuard {
+    send_key_event(VK_LCONTROL.0, scan_ctrl, false, false)?;
+    let ctrl_guard = KeyReleaseGuard {
+        vk: VK_LCONTROL.0,
         scan: scan_ctrl,
+        extended: false,
         active: true,
     };
     std::thread::sleep(Duration::from_millis(20));
 
-    // 2. Press V down -> brief hold -> release V up.
-    send_key_event(VK_V_KEY, scan_v, false)?;
+    // 2. Press V down (guarded so early error/panic still releases V) -> brief hold -> release V up.
+    send_key_event(VK_V_KEY, scan_v, false, false)?;
+    let mut v_guard = KeyReleaseGuard {
+        vk: VK_V_KEY,
+        scan: scan_v,
+        extended: false,
+        active: true,
+    };
     std::thread::sleep(Duration::from_millis(15));
-    send_key_event(VK_V_KEY, scan_v, true)?;
+    let v_up_res = send_key_event(VK_V_KEY, scan_v, true, false);
+    if v_up_res.is_ok() {
+        v_guard.active = false;
+    }
+    drop(v_guard);
+    v_up_res?;
 
     // 3. Trailing hold before releasing Left Ctrl so async apps/IME never read Ctrl=up on V.
     std::thread::sleep(Duration::from_millis(30));

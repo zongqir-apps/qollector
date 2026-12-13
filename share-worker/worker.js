@@ -571,18 +571,18 @@ function renderDecryptionHtml(id, data) {
           const filename = payload.filename || 'shared-file.bin';
           const byteSize = decryptedBuffer.byteLength;
           const sizeLabel = byteSize >= 1024 * 1024
-            ? `${(byteSize / (1024 * 1024)).toFixed(2)} MB`
+            ? (byteSize / (1024 * 1024)).toFixed(2) + ' MB'
             : byteSize >= 1024
-              ? `${(byteSize / 1024).toFixed(1)} KB`
-              : `${byteSize} B`;
+              ? (byteSize / 1024).toFixed(1) + ' KB'
+              : byteSize + ' B';
           const blob = new Blob([decryptedBuffer], { type: 'application/octet-stream' });
           const url = URL.createObjectURL(blob);
           const textEl = document.getElementById('textContent');
-          textEl.innerText = `文件：${filename}\n大小：${sizeLabel}`;
+          textEl.innerText = '文件：' + filename + '\\n大小：' + sizeLabel;
 
           const copyBtn = document.getElementById('copyBtn');
           copyBtn.style.display = 'flex';
-          document.getElementById('btnLabel').innerText = `下载文件 (${sizeLabel})`;
+          document.getElementById('btnLabel').innerText = '下载文件 (' + sizeLabel + ')';
           copyBtn.onclick = () => {
             const a = document.createElement('a');
             a.href = url;

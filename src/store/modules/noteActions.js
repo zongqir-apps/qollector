@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { fetchItemByIdSafe } from './itemHydration';
-import { buildItemDerivations } from './itemsIndex';
+import { fetchItemByIdSafe } from './itemHydration.js';
+import { buildItemDerivations } from './itemsIndex.js';
 
 export const createNoteActions = (set, get) => ({
   startEditNote: (item) => {

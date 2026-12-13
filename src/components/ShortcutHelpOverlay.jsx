@@ -3,7 +3,8 @@ import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import useAppStore from '../store/useAppStore';
 import useEscapeDismiss from './hooks/useEscapeDismiss';
-import { detectClientPlatform } from '../utils/platformSupport';
+import { detectClientPlatform } from '../store/modules/platformSupport';
+import './ShortcutHelpOverlay.css';
 
 function getPlatformModifiers() {
   const isMac = detectClientPlatform() === 'macos';
@@ -37,15 +38,13 @@ function ShortcutHelpOverlay({ isOpen, onClose }) {
   const panelMode = useAppStore(s => s.panelMode);
   const selectedCount = useAppStore(s => s.selectedItemIds.length);
   const historyTagShortcutEnabled = useAppStore(s => s.historyTagShortcutEnabled);
-  const workbenchPanelEnabled = useAppStore(s => s.workbenchPanelEnabled);
 
   const modifiers = useMemo(() => getPlatformModifiers(), []);
   const contextLabel = useMemo(() => {
     if (isMiniMode) return t('shortcutHelp.context.mini');
-    if (panelMode === 'timeline') return t('shortcutHelp.context.timeline');
     if (panelMode === 'preview') return t('shortcutHelp.context.preview');
     if (panelMode === 'compare') return t('shortcutHelp.context.compare');
-    return t('shortcutHelp.context.workbench');
+    return t('shortcutHelp.sections.history');
   }, [isMiniMode, panelMode, t]);
 
   const sections = useMemo(() => {
@@ -101,25 +100,9 @@ function ShortcutHelpOverlay({ isOpen, onClose }) {
       });
     }
 
-    if (!isMiniMode && workbenchPanelEnabled) {
-      result.push({
-        id: 'workbench',
-        title: t('shortcutHelp.sections.workbench'),
-        items: [
-          {
-            id: 'select-all-workbench',
-            combo: `${modifiers.primary}+A`,
-            label: t('shortcutHelp.items.selectAllWorkbench'),
-          },
-        ],
-      });
-    }
-
     return result;
   }, [
-    workbenchPanelEnabled,
     historyTagShortcutEnabled,
-    isMiniMode,
     modifiers.primary,
     modifiers.secondary,
     selectedCount,

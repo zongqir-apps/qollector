@@ -106,6 +106,11 @@ pub fn prepare_share_data(
                     filename: None,
                 });
             }
+            if text.len() as u64 > MAX_SHARE_FILE_BYTES {
+                return Err(ShareError::InvalidConfig(
+                    "Text content exceeds 1.4MB E2EE relay share limit".into(),
+                ));
+            }
             let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
             Ok(ShareResult {
                 method: ShareMethod::NeedUpload,
@@ -156,7 +161,11 @@ pub fn prepare_share_data(
             if paths_str.is_empty() {
                 return Err(ShareError::InvalidConfig("No file paths".into()));
             }
-            let first_path = paths_str.lines().next().unwrap_or("").trim();
+            let first_path = paths_str
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("");
             if first_path.is_empty() {
                 return Err(ShareError::InvalidConfig("Empty file path".into()));
             }

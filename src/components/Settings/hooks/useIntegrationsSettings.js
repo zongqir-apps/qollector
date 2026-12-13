@@ -126,7 +126,9 @@ function useIntegrationsSettings({ t, onConfigChange }) {
 
   const activeAiProviderType = getAiProviderValue();
   const aiConfigRef = useRef(aiConfig);
-  aiConfigRef.current = aiConfig;
+  useEffect(() => {
+    aiConfigRef.current = aiConfig;
+  }, [aiConfig]);
 
   useEffect(() => {
     const latestAiConfig = aiConfigRef.current;
@@ -162,14 +164,26 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     // Custom Name / Custom URL never re-fetches models or wipes the user's API key & model.
   }, [activeAiProviderType, aiConfigLoadedVersion]);
 
-  useEffect(() => {
-    if (!ocrConfig.current_provider) return;
-    const providerKey = normalizeOcrProvider(ocrConfig.current_provider).toLowerCase();
-    const creds = ocrConfig.credentials[providerKey];
-    setCurrentOcrApiKey(creds?.api_key || '');
-    setCurrentOcrApiSecret(creds?.api_secret || '');
-    setCurrentOcrModel(creds?.model || '');
-  }, [ocrConfig.current_provider, ocrConfig.credentials]);
+  const [prevOcrSync, setPrevOcrSync] = useState({
+    provider: ocrConfig.current_provider,
+    credentials: ocrConfig.credentials,
+  });
+  if (
+    prevOcrSync.provider !== ocrConfig.current_provider
+    || prevOcrSync.credentials !== ocrConfig.credentials
+  ) {
+    setPrevOcrSync({
+      provider: ocrConfig.current_provider,
+      credentials: ocrConfig.credentials,
+    });
+    if (ocrConfig.current_provider) {
+      const providerKey = normalizeOcrProvider(ocrConfig.current_provider).toLowerCase();
+      const creds = ocrConfig.credentials[providerKey];
+      setCurrentOcrApiKey(creds?.api_key || '');
+      setCurrentOcrApiSecret(creds?.api_secret || '');
+      setCurrentOcrModel(creds?.model || '');
+    }
+  }
 
   const loadIntegrationConfigs = async () => {
     const [ai, ocr, mcp, collector, collectorStatus, liveMcpPort, share, emailRelay] = await Promise.all([
@@ -492,16 +506,11 @@ function useIntegrationsSettings({ t, onConfigChange }) {
       };
       await invoke('update_ai_config', { config: newConfig });
       const loadedConfig = await invoke('get_ai_config');
+      aiConfigRef.current = loadedConfig;
       setAiConfig(loadedConfig);
+      // Bump loaded version so the sequenced useEffect fetches models & restores
+      // provider credentials once without issuing duplicate parallel IPC calls.
       setAiConfigLoadedVersion((v) => v + 1);
-      const models = await invoke('get_ai_models', { provider: value });
-      const defaultModel = await invoke('get_default_ai_model', { provider: value });
-      setAvailableModels(models);
-      const newProviderKey = getProviderKey(loadedConfig.current_provider);
-      const newCreds = loadedConfig.credentials[newProviderKey];
-
-      setCurrentAiApiKey(newCreds?.api_key || '');
-      setCurrentAiModel(newCreds?.model || defaultModel);
       setModelInputMode('select');
     } catch (error) {
       console.error('Settings operation failed:', error);

@@ -122,7 +122,9 @@ function DragDrop({ onItemAdded }) {
   const [isDragging, setIsDragging] = useState(false);
 
   const onItemAddedRef = useRef(onItemAdded);
-  onItemAddedRef.current = onItemAdded;
+  useEffect(() => {
+    onItemAddedRef.current = onItemAdded;
+  }, [onItemAdded]);
 
   const cleanupRef = useRef(null);
   const nativeDropDragActiveRef = useRef(false);
@@ -259,7 +261,8 @@ function DragDrop({ onItemAdded }) {
         return;
       }
 
-      const handleNativeDragStart = () => {
+      const handleNativeDragStart = (event) => {
+        if (event.defaultPrevented) return;
         internalDragActiveRef.current = true;
         document.documentElement.setAttribute('data-internal-drag', 'true');
       };
@@ -321,7 +324,7 @@ function DragDrop({ onItemAdded }) {
         setDomDragActive(false);
       };
 
-      document.addEventListener('dragstart', handleNativeDragStart, true);
+      document.addEventListener('dragstart', handleNativeDragStart, false);
       window.addEventListener('dragover', handleNativeDragOver, true);
       window.addEventListener('drop', handleNativeDrop, true);
       window.addEventListener('dragend', handleNativeDragEnd, true);
@@ -329,7 +332,7 @@ function DragDrop({ onItemAdded }) {
 
       const cleanup = () => {
         unlistenTauriDrop();
-        document.removeEventListener('dragstart', handleNativeDragStart, true);
+        document.removeEventListener('dragstart', handleNativeDragStart, false);
         window.removeEventListener('dragover', handleNativeDragOver, true);
         window.removeEventListener('drop', handleNativeDrop, true);
         window.removeEventListener('dragend', handleNativeDragEnd, true);

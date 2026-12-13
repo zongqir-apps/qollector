@@ -1,54 +1,78 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import zhCN from './locales/zh-CN.json';
-import enUS from './locales/en-US.json';
 
-console.log('[Perf:i18n] START at', performance.now().toFixed(1), 'ms');
+const SUPPORTED_LANGUAGES = new Set(['zh-CN', 'en-US']);
 
-// 检测系统语言
-function detectSystemLanguage() {
-  // 获取浏览器/系统语言
-  const systemLang = navigator.language || 'en-US';
-  console.log('[Perf:i18n] System language detected:', systemLang);
-
-  // 如果是中文（简体、繁体、香港等），统一使用简体中文
-  if (systemLang.startsWith('zh')) {
-    return 'zh-CN';
-  }
-
-  // 默认英文
+const normalizeLanguage = (lang) => {
+  if (SUPPORTED_LANGUAGES.has(lang)) return lang;
+  if (typeof lang === 'string' && lang.toLowerCase().startsWith('zh')) return 'zh-CN';
   return 'en-US';
+};
+
+function detectSystemLanguage() {
+  const systemLang = typeof navigator !== 'undefined' ? (navigator.language || 'en-US') : 'en-US';
+  return normalizeLanguage(systemLang);
 }
 
-// 从 localStorage 获取保存的语言设置
-// 如果没有保存过，使用系统语言检测
-const savedLanguage = localStorage.getItem('language');
-const initialLanguage = savedLanguage || detectSystemLanguage();
+const loadLocaleBundle = async (lang) => {
+  const target = normalizeLanguage(lang);
+  if (i18n.hasResourceBundle(target, 'translation')) return target;
+  const mod = target === 'zh-CN'
+    ? await import('./locales/zh-CN.json')
+    : await import('./locales/en-US.json');
+  const translation = mod?.default || mod;
+  i18n.addResourceBundle(target, 'translation', translation, true, true);
+  return target;
+};
 
-// 如果是首次启动（没有保存的语言），保存检测到的语言
+let savedLanguage = null;
+try {
+  savedLanguage = typeof localStorage !== 'undefined' ? localStorage.getItem('language') : null;
+} catch {
+  savedLanguage = null;
+}
+
+const initialLanguage = savedLanguage ? normalizeLanguage(savedLanguage) : detectSystemLanguage();
+
 if (!savedLanguage) {
-  localStorage.setItem('language', initialLanguage);
-  console.log('[Perf:i18n] First launch detected, language set to:', initialLanguage);
-} else {
-  console.log('[Perf:i18n] Using saved language:', savedLanguage);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('language', initialLanguage);
+    }
+  } catch {
+    // Ignore storage failures.
+  }
 }
 
-console.log('[Perf:i18n] i18n initializing with language:', initialLanguage);
+const rawChangeLanguage = i18n.changeLanguage.bind(i18n);
 
-i18n
-  .use(initReactI18next)
-  .init({
-    resources: {
-      'zh-CN': { translation: zhCN },
-      'en-US': { translation: enUS },
-    },
-    lng: initialLanguage,
-    fallbackLng: 'en-US',
-    interpolation: {
-      escapeValue: false,
-    },
-  });
+export const ensureLanguageLoaded = async (lang) => {
+  const target = normalizeLanguage(lang);
+  await loadLocaleBundle(target);
+  return target;
+};
 
-console.log('[Perf:i18n] COMPLETE at', performance.now().toFixed(1), 'ms');
+export const i18nReady = (async () => {
+  await i18n
+    .use(initReactI18next)
+    .init({
+      resources: {},
+      lng: initialLanguage,
+      fallbackLng: initialLanguage,
+      interpolation: {
+        escapeValue: false,
+      },
+    });
+  await loadLocaleBundle(initialLanguage);
+  await rawChangeLanguage(initialLanguage);
+})();
+
+i18n.changeLanguage = (lng, callback) => {
+  if (!lng) return rawChangeLanguage(lng, callback);
+  const target = normalizeLanguage(lng);
+  return i18nReady
+    .then(() => loadLocaleBundle(target))
+    .then(() => rawChangeLanguage(target, callback));
+};
 
 export default i18n;

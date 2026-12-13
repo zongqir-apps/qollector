@@ -49,7 +49,12 @@ mod platform_impl {
 
     fn query_x11_cursor() -> Result<CursorPosition, Box<dyn std::error::Error>> {
         let (conn, screen_num) = x11rb::connect(None)?;
-        let screen = &conn.setup().roots[screen_num];
+        let screen = conn
+            .setup()
+            .roots
+            .get(screen_num)
+            .or_else(|| conn.setup().roots.first())
+            .ok_or("No X11 root screens available")?;
         let reply = x11rb::protocol::xproto::query_pointer(&conn, screen.root)?.reply()?;
         Ok(CursorPosition {
             x: reply.root_x as i32,
@@ -63,41 +68,77 @@ mod platform_impl {
 #[cfg(target_os = "macos")]
 mod platform_impl {
     use super::CursorPosition;
+    use std::ffi::c_void;
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    type CGDirectDisplayID = u32;
+    type CGError = i32;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CGGetDisplaysWithPoint(
+            point: CGPoint,
+            max_displays: u32,
+            displays: *mut CGDirectDisplayID,
+            matching_display_count: *mut u32,
+        ) -> CGError;
+        fn CGMainDisplayID() -> CGDirectDisplayID;
+        fn CGDisplayCopyDisplayMode(display: CGDirectDisplayID) -> *const c_void;
+        fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
+        fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
+        fn CGDisplayModeRelease(mode: *const c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    /// Uses thread-safe CoreGraphics APIs (no AppKit main-thread requirement or autorelease leak)
+    /// and scales by the backing scale factor of the display actually containing the cursor.
     pub fn get_cursor_position_impl() -> CursorPosition {
-        use cocoa::base::nil;
-        use cocoa::foundation::NSRect;
-        use objc::{class, msg_send, sel, sel_impl};
-
         unsafe {
-            // [NSEvent mouseLocation] - class method
-            let location: cocoa::foundation::NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return CursorPosition { x: 0, y: 0 };
+            }
+            let loc = CGEventGetLocation(event);
+            CFRelease(event);
 
-            // Get primary screen height for coordinate conversion (bottom-left -> top-left)
-            let screens: cocoa::base::id = msg_send![class!(NSScreen), screens];
-            if screens == nil {
-                return CursorPosition { x: 0, y: 0 };
-            }
-            let count: usize = msg_send![screens, count];
-            if count == 0 {
-                return CursorPosition { x: 0, y: 0 };
-            }
-            let primary: cocoa::base::id = msg_send![screens, objectAtIndex: 0usize];
-            if primary == nil {
-                return CursorPosition { x: 0, y: 0 };
-            }
-            let frame: NSRect = msg_send![primary, frame];
-            let scale: f64 = msg_send![primary, backingScaleFactor];
-            let scale = if scale.is_finite() && scale > 0.0 {
-                scale
+            let mut display_id: CGDirectDisplayID = 0;
+            let mut count: u32 = 0;
+            let rc = CGGetDisplaysWithPoint(loc, 1, &mut display_id, &mut count);
+            let target_display = if rc == 0 && count > 0 {
+                display_id
             } else {
-                1.0
+                CGMainDisplayID()
             };
 
-            let y = frame.size.height - location.y;
+            let mut scale = 1.0_f64;
+            let mode = CGDisplayCopyDisplayMode(target_display);
+            if !mode.is_null() {
+                let logical_w = CGDisplayModeGetWidth(mode);
+                let pixel_w = CGDisplayModeGetPixelWidth(mode);
+                CGDisplayModeRelease(mode);
+                if logical_w > 0 && pixel_w > 0 {
+                    let computed = pixel_w as f64 / logical_w as f64;
+                    if computed.is_finite() && computed > 0.0 {
+                        scale = computed;
+                    }
+                }
+            }
+
             CursorPosition {
-                x: (location.x * scale).round() as i32,
-                y: (y * scale).round() as i32,
+                x: (loc.x * scale).round() as i32,
+                y: (loc.y * scale).round() as i32,
             }
         }
     }

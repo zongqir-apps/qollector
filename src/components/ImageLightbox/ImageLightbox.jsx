@@ -78,6 +78,7 @@ function ImageLightbox({ src, onClose }) {
   return (
     <div
       className="image-lightbox-overlay"
+      data-modal-overlay="true"
       role="dialog"
       aria-modal="true"
       onClick={handleOverlayClick}

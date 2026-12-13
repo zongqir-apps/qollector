@@ -1,6 +1,7 @@
 use crate::config::GeneralConfig;
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::AppHandle;
 
@@ -19,9 +20,18 @@ struct ShortcutBindingsSnapshot {
 #[derive(Default)]
 pub struct ShortcutBindingState {
     inner: Mutex<ShortcutBindingsSnapshot>,
+    plugin_ready: AtomicBool,
 }
 
 impl ShortcutBindingState {
+    pub fn mark_plugin_ready(&self) {
+        self.plugin_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_plugin_ready(&self) -> bool {
+        self.plugin_ready.load(Ordering::SeqCst)
+    }
+
     pub fn action_for_shortcut_id(&self, shortcut_id: u32) -> ShortcutAction {
         let snapshot = self.inner.lock();
         if snapshot.toggle_window_id == Some(shortcut_id) {
@@ -29,21 +39,16 @@ impl ShortcutBindingState {
         }
         ShortcutAction::None
     }
-
-    fn snapshot(&self) -> ShortcutBindingsSnapshot {
-        self.inner.lock().clone()
-    }
-
-    fn replace(&self, snapshot: ShortcutBindingsSnapshot) {
-        *self.inner.lock() = snapshot;
-    }
 }
 
 fn has_modifier(shortcut: &str) -> bool {
-    const MODIFIERS: [&str; 8] = [
-        "ctrl", "control", "alt", "shift", "super", "cmd", "command", "meta",
+    const MODIFIERS: [&str; 9] = [
+        "ctrl", "control", "alt", "option", "shift", "super", "cmd", "command", "meta",
     ];
-    MODIFIERS.iter().any(|m| shortcut.contains(m))
+    shortcut
+        .split('+')
+        .map(str::trim)
+        .any(|token| MODIFIERS.contains(&token))
 }
 
 fn normalize_shortcut_token(token: &str) -> String {
@@ -165,6 +170,13 @@ pub fn apply_shortcut_config(
 ) -> Result<(), String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+    if !state.is_plugin_ready() {
+        return Err(
+            "Global shortcut plugin is not initialized on this system; shortcuts cannot be applied."
+                .to_string(),
+        );
+    }
+
     let mut desired = ShortcutBindingsSnapshot::default();
     let mut desired_items: Vec<(ShortcutAction, String)> = Vec::new();
 
@@ -177,23 +189,33 @@ pub fn apply_shortcut_config(
         desired_items.push((ShortcutAction::ToggleWindow, shortcut_text));
     }
 
-    let previous = state.snapshot();
+    // Hold the binding lock across OS registration/unregistration to prevent concurrent
+    // settings updates from racing and leaving stale OS shortcut bindings behind.
+    let mut guard = state.inner.lock();
+    let previous = guard.clone();
     let global_shortcut = app.global_shortcut();
 
-    if let Some(shortcut) = previous.toggle_window_shortcut.as_deref() {
-        let _ = global_shortcut.unregister(shortcut);
+    let prev_shortcut = previous.toggle_window_shortcut.as_deref();
+    let next_shortcut = desired.toggle_window_shortcut.as_deref();
+    let same_shortcut = match (prev_shortcut, next_shortcut) {
+        (Some(a), Some(b)) => shortcut_token_set(a) == shortcut_token_set(b),
+        (None, None) => true,
+        _ => false,
+    };
+
+    if same_shortcut {
+        *guard = desired;
+        return Ok(());
     }
 
+    // Register the new shortcut BEFORE unregistering the old one so a registration failure
+    // never drops the user's currently working shortcut.
     let mut registered_now: Vec<String> = Vec::new();
     for (_, shortcut) in &desired_items {
         if let Err(error) = global_shortcut.register(shortcut.as_str()) {
             for registered in &registered_now {
                 let _ = global_shortcut.unregister(registered.as_str());
             }
-            if let Some(shortcut) = previous.toggle_window_shortcut.as_deref() {
-                let _ = global_shortcut.register(shortcut);
-            }
-            state.replace(previous);
             return Err(format!(
                 "Failed to register shortcut '{}': {}. It may be occupied by another app or blocked by the OS. Try a different combination.",
                 shortcut, error
@@ -202,7 +224,11 @@ pub fn apply_shortcut_config(
         registered_now.push(shortcut.clone());
     }
 
-    state.replace(desired);
+    if let Some(old_shortcut) = prev_shortcut {
+        let _ = global_shortcut.unregister(old_shortcut);
+    }
+
+    *guard = desired;
     Ok(())
 }
 

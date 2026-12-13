@@ -200,6 +200,13 @@ function SearchBar({
     setShowRecentSearches(true);
   }, [canShowRecentSearches]);
 
+  const effectiveShowRecentSearches = showRecentSearches && canShowRecentSearches;
+  const effectiveActiveRecentSearchIndex = effectiveShowRecentSearches
+    ? (activeRecentSearchIndex >= normalizedRecentSearches.length
+      ? normalizedRecentSearches.length - 1
+      : activeRecentSearchIndex)
+    : -1;
+
   const coordinatedDropdowns = useMemo(() => ({
     type: {
       isOpen: showTypeFilter,
@@ -212,7 +219,7 @@ function SearchBar({
       close: closeTagFilter,
     },
     recentSearches: {
-      isOpen: showRecentSearches,
+      isOpen: effectiveShowRecentSearches,
       open: openRecentSearches,
       close: closeRecentSearches,
     },
@@ -222,28 +229,9 @@ function SearchBar({
     showTagFilter,
     onToggleTagFilter,
     closeTagFilter,
-    showRecentSearches,
+    effectiveShowRecentSearches,
     openRecentSearches,
     closeRecentSearches,
-  ]);
-
-  useEffect(() => {
-    if (!showRecentSearches) {
-      setActiveRecentSearchIndex(-1);
-      return;
-    }
-    if (!canShowRecentSearches) {
-      closeRecentSearches();
-      return;
-    }
-    setActiveRecentSearchIndex((current) => (
-      current >= normalizedRecentSearches.length ? normalizedRecentSearches.length - 1 : current
-    ));
-  }, [
-    canShowRecentSearches,
-    closeRecentSearches,
-    normalizedRecentSearches.length,
-    showRecentSearches,
   ]);
 
   const {
@@ -255,7 +243,9 @@ function SearchBar({
   useEscapeDismiss(hasOpenDropdown, dismissOpenDropdowns);
 
   const dismissOpenDropdownsRef = useRef(dismissOpenDropdowns);
-  dismissOpenDropdownsRef.current = dismissOpenDropdowns;
+  useEffect(() => {
+    dismissOpenDropdownsRef.current = dismissOpenDropdowns;
+  }, [dismissOpenDropdowns]);
 
   // 1) 重新打开主窗口（获得 window focus）时，收起上次遗留的下拉框并聚焦输入框
   useEffect(() => {
@@ -424,34 +414,35 @@ function SearchBar({
       }
     }
 
-    if (canShowRecentSearches) {
+    if (effectiveShowRecentSearches) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        setShowRecentSearches(true);
         setActiveRecentSearchIndex((current) => {
-          if (current < 0) return 0;
-          return Math.min(current + 1, normalizedRecentSearches.length - 1);
+          const base = current >= normalizedRecentSearches.length ? normalizedRecentSearches.length - 1 : current;
+          if (base < 0) return 0;
+          return Math.min(base + 1, normalizedRecentSearches.length - 1);
         });
         return;
       }
 
-      if (event.key === 'ArrowUp' && showRecentSearches) {
+      if (event.key === 'ArrowUp') {
         event.preventDefault();
         setActiveRecentSearchIndex((current) => {
-          if (current <= 0) return normalizedRecentSearches.length - 1;
-          return current - 1;
+          const base = current >= normalizedRecentSearches.length ? normalizedRecentSearches.length - 1 : current;
+          if (base <= 0) return normalizedRecentSearches.length - 1;
+          return base - 1;
         });
         return;
       }
 
-      if (event.key === 'Enter' && showRecentSearches && activeRecentSearchIndex >= 0) {
+      if (event.key === 'Enter' && effectiveActiveRecentSearchIndex >= 0) {
         event.preventDefault();
-        applyRecentSearch(normalizedRecentSearches[activeRecentSearchIndex]);
+        applyRecentSearch(normalizedRecentSearches[effectiveActiveRecentSearchIndex]);
         return;
       }
     }
 
-    if (event.key === 'Escape' && showRecentSearches) {
+    if (event.key === 'Escape' && effectiveShowRecentSearches) {
       event.preventDefault();
       closeRecentSearches();
       return;
@@ -459,15 +450,14 @@ function SearchBar({
 
     onSearchKeyDown?.(event);
   }, [
-    activeRecentSearchIndex,
+    effectiveActiveRecentSearchIndex,
     applyRecentSearch,
-    canShowRecentSearches,
     closeRecentSearches,
+    effectiveShowRecentSearches,
     normalizedRecentSearches,
     normalizedSearchQuery,
     onSearchKeyDown,
     onToggleFavorites,
-    showRecentSearches,
   ]);
 
   return (
@@ -493,7 +483,7 @@ function SearchBar({
             autoCapitalize="off"
             spellCheck={false}
           />
-          {showRecentSearches && canShowRecentSearches && (
+          {effectiveShowRecentSearches && (
             <div className="search-recent-dropdown" role="listbox" aria-label={t('search.recent.title')}>
               <div className="search-recent-header">
                 <div className="search-recent-title">
@@ -516,7 +506,7 @@ function SearchBar({
                 {normalizedRecentSearches.map((query, index) => (
                   <div
                     key={query}
-                    className={`search-recent-item ${activeRecentSearchIndex === index ? 'active' : ''}`}
+                    className={`search-recent-item ${effectiveActiveRecentSearchIndex === index ? 'active' : ''}`}
                   >
                     <button
                       type="button"

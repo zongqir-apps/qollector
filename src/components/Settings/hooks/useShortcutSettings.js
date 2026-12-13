@@ -219,13 +219,17 @@ function useShortcutSettings({
     });
   };
 
+  const effectiveRecordingTarget = activeTab === 'shortcuts' ? recordingTarget : null;
+
   const toRecordedShortcutRef = useRef(toRecordedShortcut);
-  toRecordedShortcutRef.current = toRecordedShortcut;
   const saveShortcutConfigRef = useRef(saveShortcutConfig);
-  saveShortcutConfigRef.current = saveShortcutConfig;
+  useEffect(() => {
+    toRecordedShortcutRef.current = toRecordedShortcut;
+    saveShortcutConfigRef.current = saveShortcutConfig;
+  });
 
   useEffect(() => {
-    if (!recordingTarget) return undefined;
+    if (!effectiveRecordingTarget) return undefined;
 
     const onRecordKeyDown = async (event) => {
       event.preventDefault();
@@ -245,7 +249,7 @@ function useShortcutSettings({
 
       stopShortcutRecording();
 
-      if (recordingTarget === 'toggle_window_shortcut') {
+      if (effectiveRecordingTarget === 'toggle_window_shortcut') {
         await saveShortcutConfigRef.current({
           ...generalConfig,
           toggle_window_shortcut: shortcut,
@@ -257,18 +261,12 @@ function useShortcutSettings({
     return () => {
       window.removeEventListener('keydown', onRecordKeyDown, true);
     };
-  }, [generalConfig, recordingTarget]);
-
-  useEffect(() => {
-    if (activeTab !== 'shortcuts' && recordingTarget) {
-      setRecordingTarget(null);
-    }
-  }, [activeTab, recordingTarget]);
+  }, [generalConfig, effectiveRecordingTarget]);
 
   return {
     normalizeShortcutText,
     shortcutError,
-    recordingTarget,
+    recordingTarget: effectiveRecordingTarget,
     startShortcutRecording,
     stopShortcutRecording,
     getTagShortcutDisplay,

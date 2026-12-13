@@ -1,16 +1,42 @@
 import {
   normalizeCompareCandidateIds,
   normalizeCompareItemIds,
-} from './compareSelection';
+} from './compareSelection.js';
 import {
   hydrateItemIfNeeded,
   itemNeedsHydration,
-} from './itemHydration';
+} from './itemHydration.js';
 
 const inferPreviewReturnViewMode = (state) => {
-  if (!state.workbenchPanelEnabled) return 'left';
+  if (!state.rightPanelEnabled) return 'left';
   if (!state.historyStreamEnabled) return 'right';
   return 'all';
+};
+
+const buildIdlePanelUpdates = (state) => {
+  const returnViewMode = state.previewReturnViewMode || inferPreviewReturnViewMode(state);
+  const updates = {
+    panelMode: 'idle',
+    previewItem: null,
+    previewReturnMode: 'preview',
+    compareCandidateIds: [],
+    compareItemIds: [],
+    compareSourceItems: [],
+    editingNoteId: null,
+    editNote: '',
+    addingTagItemId: null,
+    newTagInput: '',
+  };
+  // Returning to idle always ensures the history stream is visible (never restore
+  // historyStreamEnabled: false when there is no active panel content left to show).
+  if (returnViewMode === 'left') {
+    updates.rightPanelEnabled = false;
+    updates.historyStreamEnabled = true;
+  } else if (returnViewMode === 'right' || returnViewMode === 'all') {
+    updates.rightPanelEnabled = true;
+    updates.historyStreamEnabled = true;
+  }
+  return updates;
 };
 
 export const createPanelActions = (set, get) => ({
@@ -34,8 +60,10 @@ export const createPanelActions = (set, get) => ({
           compareCandidateIds: keepCompareContext ? state.compareCandidateIds : [],
           compareItemIds: keepCompareContext ? state.compareItemIds : [],
           compareSourceItems: keepCompareContext ? state.compareSourceItems : [],
-          timelineItems: [],
-          timelineSummary: null,
+          editingNoteId: null,
+          editNote: '',
+          addingTagItemId: null,
+          newTagInput: '',
         };
       });
       if (itemNeedsHydration(item)) {
@@ -45,7 +73,18 @@ export const createPanelActions = (set, get) => ({
             if (!fullItem?.id || fullItem.id !== targetId) return;
             set((state) => {
               if (state.panelMode !== 'preview' || state.previewItem?.id !== targetId) return {};
-              return { previewItem: fullItem };
+              // Merge only hydrated payload fields so concurrent local edits (note/tags/favorite/metadata)
+              // are never overwritten by an older snapshot.
+              return {
+                previewItem: {
+                  ...state.previewItem,
+                  content: fullItem.content ?? state.previewItem.content,
+                  original_content: fullItem.original_content ?? state.previewItem.original_content,
+                  ocr_text: fullItem.ocr_text ?? state.previewItem.ocr_text,
+                  content_truncated: Boolean(fullItem.content_truncated),
+                  ocr_truncated: Boolean(fullItem.ocr_truncated),
+                },
+              };
             });
           })
           .catch((error) => {
@@ -67,8 +106,6 @@ export const createPanelActions = (set, get) => ({
           compareCandidateIds: [],
           compareItemIds: [],
           compareSourceItems: [],
-          timelineItems: [],
-          timelineSummary: null,
         });
         return;
       }
@@ -90,22 +127,8 @@ export const createPanelActions = (set, get) => ({
           compareCandidateIds,
           compareItemIds: canKeepCurrentPair ? state.compareItemIds : fallbackCompareItemIds,
           compareSourceItems: nextSourceItems,
-          timelineItems: [],
-          timelineSummary: null,
         };
       });
-    } else if (mode === 'timeline') {
-      set({
-        panelMode: 'timeline',
-        previewItem: null,
-        previewReturnMode: 'preview',
-        previewReturnViewMode: inferPreviewReturnViewMode(get()),
-        compareCandidateIds: [],
-        compareItemIds: [],
-        compareSourceItems: [],
-      });
-      // Auto-load timeline data when entering timeline mode
-      get().loadTimelineData('today');
     } else {
       set({
         panelMode: 'idle',
@@ -115,8 +138,6 @@ export const createPanelActions = (set, get) => ({
         compareCandidateIds: [],
         compareItemIds: [],
         compareSourceItems: [],
-        timelineItems: [],
-        timelineSummary: null,
       });
     }
   },
@@ -152,53 +173,17 @@ export const createPanelActions = (set, get) => ({
           previewItem: null,
           previewReturnMode: 'preview',
           previewReturnViewMode: inferPreviewReturnViewMode(state),
+          editingNoteId: null,
+          editNote: '',
+          addingTagItemId: null,
+          newTagInput: '',
         };
       }
-      const returnViewMode = state.previewReturnViewMode || inferPreviewReturnViewMode(state);
-      const updates = {
-        panelMode: 'idle',
-        previewItem: null,
-        previewReturnMode: 'preview',
-        compareCandidateIds: [],
-        compareItemIds: [],
-        compareSourceItems: [],
-      };
-      if (returnViewMode === 'left') {
-        updates.workbenchPanelEnabled = false;
-        updates.historyStreamEnabled = true;
-      } else if (returnViewMode === 'right') {
-        updates.workbenchPanelEnabled = true;
-        updates.historyStreamEnabled = false;
-      } else if (returnViewMode === 'all') {
-        updates.workbenchPanelEnabled = true;
-        updates.historyStreamEnabled = true;
-      }
-      return updates;
+      return buildIdlePanelUpdates(state);
     });
   },
 
-  switchToWorkbench: () => {
-    set((state) => {
-      const returnViewMode = state.previewReturnViewMode || inferPreviewReturnViewMode(state);
-      const updates = {
-        panelMode: 'idle',
-        previewItem: null,
-        previewReturnMode: 'preview',
-        compareCandidateIds: [],
-        compareItemIds: [],
-        compareSourceItems: [],
-      };
-      if (returnViewMode === 'left') {
-        updates.workbenchPanelEnabled = false;
-        updates.historyStreamEnabled = true;
-      } else if (returnViewMode === 'right') {
-        updates.workbenchPanelEnabled = true;
-        updates.historyStreamEnabled = false;
-      } else if (returnViewMode === 'all') {
-        updates.workbenchPanelEnabled = true;
-        updates.historyStreamEnabled = true;
-      }
-      return updates;
-    });
+  closeRightPanel: () => {
+    set((state) => buildIdlePanelUpdates(state));
   },
 });

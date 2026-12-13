@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
-import { hydrateItemIfNeeded, itemNeedsHydration } from './itemHydration';
+import { fetchItemByIdSafe, hydrateItemIfNeeded, itemNeedsHydration } from './itemHydration';
 import { buildItemDerivations } from './itemsIndex';
 
 export const createEditModalActions = (set, get) => ({
@@ -20,7 +20,17 @@ export const createEditModalActions = (set, get) => ({
             if (!fullItem?.id || fullItem.id !== editingId) return;
             set((state) => {
               if (!state.showEditModal || state.editModalMode !== 'edit' || state.editingItem?.id !== editingId) return {};
-              return { editingItem: fullItem };
+              // Merge only hydrated payload fields so concurrent edits to note/tags/flags are preserved.
+              return {
+                editingItem: {
+                  ...state.editingItem,
+                  content: fullItem.content ?? state.editingItem.content,
+                  original_content: fullItem.original_content ?? state.editingItem.original_content,
+                  ocr_text: fullItem.ocr_text ?? state.editingItem.ocr_text,
+                  content_truncated: Boolean(fullItem.content_truncated),
+                  ocr_truncated: Boolean(fullItem.ocr_truncated),
+                },
+              };
             });
           })
           .catch((error) => {
@@ -62,7 +72,12 @@ export const createEditModalActions = (set, get) => ({
         }
       } else {
         let baseItem = editingItem;
-        if (itemNeedsHydration(baseItem)) {
+        // Always fetch the latest item from DB before saving (even when not truncated)
+        // so editing note/tags/content never overwrites concurrent background AI/metadata updates.
+        const freshItem = await fetchItemByIdSafe(baseItem?.id);
+        if (freshItem?.id === baseItem?.id) {
+          baseItem = freshItem;
+        } else if (itemNeedsHydration(baseItem)) {
           const hydrated = await hydrateItemIfNeeded(baseItem);
           if (hydrated?.id === baseItem.id) {
             baseItem = hydrated;
@@ -119,6 +134,7 @@ export const createEditModalActions = (set, get) => ({
       set({ showEditModal: false, editingItem: null, editModalInitialFocus: null });
     } catch (error) {
       console.error('保存失败:', error);
+      throw error;
     }
   },
 

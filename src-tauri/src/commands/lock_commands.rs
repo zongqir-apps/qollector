@@ -156,7 +156,7 @@ pub async fn verify_lock_password(
 ) -> Result<bool, String> {
     let _verify_guard = lock_state.lock_verify_gate().await;
     lock_state.check_rate_limit()?;
-    let mut config = ai_state
+    let config = ai_state
         .config_repo
         .load_general_config()
         .await
@@ -277,12 +277,13 @@ pub async fn reset_all_data(
         .await
         .map_err(|e| format!("Failed to clear sensitive configs: {}", e))?;
 
-    // Shut down running MCP server and rotate/reset all in-memory credential states.
-    let old_mcp_server = mcp_state.server.lock().await.take();
-    if let Some(server) = old_mcp_server {
-        server.shutdown().await;
-    }
+    // Shut down running MCP server (under lifecycle_lock) and rotate/reset all in-memory credential states.
     {
+        let _mcp_lifecycle_guard = mcp_state.lifecycle_lock.lock().await;
+        let old_mcp_server = mcp_state.server.lock().await.take();
+        if let Some(server) = old_mcp_server {
+            server.shutdown().await;
+        }
         let mut mcp_cfg = mcp_state.config.lock().await;
         *mcp_cfg = McpConfig::default();
     }
@@ -301,6 +302,7 @@ pub async fn reset_all_data(
 
     secure_store::purge_master_key()?;
 
+    let _general_guard = ai_state.config_repo.lock_general_config().await;
     let mut config = ai_state
         .config_repo
         .load_general_config()

@@ -3,7 +3,6 @@ import useAppStore from '../../store/useAppStore';
 
 const PreviewPanel = lazy(() => import('./PreviewPanel'));
 const ComparePanel = lazy(() => import('./ComparePanel'));
-const TimelinePanel = lazy(() => import('./TimelinePanel'));
 
 function PolymorphicPanel() {
   const panelMode = useAppStore((s) => s.panelMode);
@@ -18,12 +17,6 @@ function PolymorphicPanel() {
         <div className="panel-view active">
           <Suspense fallback={null}>
             <ComparePanel />
-          </Suspense>
-        </div>
-      ) : panelMode === 'timeline' ? (
-        <div className="panel-view active">
-          <Suspense fallback={null}>
-            <TimelinePanel />
           </Suspense>
         </div>
       ) : (

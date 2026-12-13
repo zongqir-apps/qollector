@@ -692,16 +692,14 @@
 
 /* ========== 现代化一体化画卷重塑 (Unified Preview Canvas) ========== */
 .preview-panel,
-.density-compact .preview-panel,
-.density-cozy .preview-panel {
+.density-compact .preview-panel {
   padding: 0;
   gap: 0;
   background: var(--control-panel-bg);
 }
 
 .preview-nav,
-.density-compact .preview-nav,
-.density-cozy .preview-nav {
+.density-compact .preview-nav {
   min-height: 44px;
   padding: 6px 14px;
   border: none;
@@ -783,8 +781,7 @@
 
 /* 标签区：融入正文流顶部，取消独立浮动卡片与描边 */
 .preview-tags-section,
-.density-compact .preview-tags-section,
-.density-cozy .preview-tags-section {
+.density-compact .preview-tags-section {
   flex-shrink: 0;
   padding: 6px 14px;
   border: none;
@@ -808,8 +805,7 @@
 }
 
 .preview-content-area,
-.density-compact .preview-content-area,
-.density-cozy .preview-content-area {
+.density-compact .preview-content-area {
   border: none;
   border-radius: 0;
   background: transparent;
@@ -1085,8 +1081,7 @@
 
 /* 元信息：作为文档底部的自然注脚 */
 .preview-meta,
-.density-compact .preview-meta,
-.density-cozy .preview-meta {
+.density-compact .preview-meta {
   margin: auto 20px 8px;
   padding: 8px 0 4px;
   border: none;
@@ -1101,8 +1096,7 @@
 
 /* 底部动作工具栏：贴底贯通 Dock 栏 */
 .preview-toolbar,
-.density-compact .preview-toolbar,
-.density-cozy .preview-toolbar {
+.density-compact .preview-toolbar {
   flex-shrink: 0;
   min-height: 44px;
   padding: 7px 14px;
@@ -1641,4 +1635,225 @@
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-primary);
+}
+
+/* Right panel context, compact density & theme contrast (migrated from polish.css) */
+.preview-panel {
+  --item-accent: color-mix(in srgb, var(--accent-color) 74%, var(--surface-border-strong) 26%);
+}
+
+.preview-nav {
+  position: relative;
+  overflow: hidden;
+}
+
+.preview-nav::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--item-accent) 34%, white 66%), transparent);
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+.app.mini-mode .preview-nav::after,
+.preview-panel .copy-success-toast {
+  display: none;
+}
+
+.preview-nav-type {
+  border-color: color-mix(in srgb, var(--item-accent) 38%, var(--surface-border-soft) 62%);
+  color: color-mix(in srgb, var(--item-accent) 80%, var(--text-secondary) 20%);
+  background: color-mix(in srgb, var(--item-accent) 12%, var(--surface-muted) 88%);
+  font-weight: 600;
+}
+
+.preview-nav-source,
+.preview-nav-updated {
+  letter-spacing: 0.003em;
+}
+
+.preview-action-btn {
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+.preview-action-btn.copy-btn.copied,
+.preview-tool-btn.copied,
+.preview-tool-btn.clicked-feedback {
+  animation-duration: var(--motion-base);
+}
+
+.preview-content-area {
+  transition:
+    border-color var(--motion-base) var(--ease-standard),
+    box-shadow var(--motion-base) var(--ease-standard);
+}
+
+.preview-content-area:focus-within {
+  border-color: color-mix(in srgb, var(--item-accent) 30%, var(--surface-border-soft) 70%);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--surface-glow) 34%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--item-accent) 14%, transparent);
+}
+
+.preview-text-content,
+.preview-edit-textarea {
+  text-wrap: pretty;
+}
+
+.preview-toolbar {
+  align-items: center;
+}
+
+.preview-tool-btn {
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.preview-tool-btn:hover {
+  border-color: color-mix(in srgb, var(--item-accent) 26%, var(--surface-border-soft) 74%);
+}
+
+.preview-tool-btn.active {
+  border-color: color-mix(in srgb, var(--item-accent) 30%, transparent);
+  color: color-mix(in srgb, var(--item-accent) 86%, var(--text-primary) 14%);
+}
+
+.preview-tool-btn.secondary {
+  opacity: 0.76;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--surface-border-soft) 72%, transparent);
+  background: color-mix(in srgb, var(--surface-muted) 68%, transparent);
+}
+
+.preview-tool-btn.secondary:hover,
+.preview-tool-btn.secondary:focus-visible {
+  opacity: 1;
+  border-style: solid;
+}
+
+.preview-tool-btn.tool-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-style: solid;
+}
+
+.preview-toolbar.compact .preview-tool-btn.secondary {
+  display: none;
+}
+
+.preview-toolbar.compact.show-secondary .preview-tool-btn.secondary {
+  display: inline-flex;
+}
+
+.preview-toolbar.compact .preview-tool-btn.tool-more-btn {
+  margin-left: auto;
+}
+
+.preview-toolbar.compact .preview-tool-btn.tool-more-btn span {
+  display: inline;
+}
+
+.preview-toolbar.compact .preview-tool-btn.tool-more-btn .compact-label {
+  display: none;
+}
+
+.preview-toolbar.compact.show-secondary {
+  gap: 4px;
+}
+
+.preview-toolbar.compact.show-secondary::before {
+  content: '';
+  order: 3;
+  width: 1px;
+  height: 18px;
+  margin: 0 1px 0 3px;
+  background: color-mix(in srgb, var(--surface-border-soft) 88%, transparent);
+}
+
+.preview-toolbar.compact.show-secondary .preview-tool-btn.secondary {
+  order: 4;
+}
+
+.preview-toolbar.compact.show-secondary .preview-tool-btn.tool-more-btn {
+  order: 2;
+  border-color: color-mix(in srgb, var(--item-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent-light) 80%, transparent);
+  color: color-mix(in srgb, var(--item-accent) 85%, var(--text-primary) 15%);
+}
+
+.density-compact .preview-panel {
+  padding: 5px;
+  gap: 5px;
+}
+
+.density-compact .preview-nav {
+  min-height: 39px;
+  padding: 5px 7px;
+}
+
+.density-compact .preview-nav-context {
+  font-size: 10px;
+}
+
+.density-compact .preview-content-area {
+  padding: 11px 12px;
+}
+
+.density-compact .preview-text-content,
+.density-compact .preview-edit-textarea {
+  font-size: 12.5px;
+  line-height: 1.62;
+}
+
+.density-compact .preview-tags-section,
+.density-compact .preview-note-section,
+.density-compact .preview-meta,
+.density-compact .preview-toolbar {
+  border-radius: 9px;
+}
+
+.density-compact .preview-toolbar {
+  padding: 5px 7px;
+  gap: 4px;
+}
+
+.density-compact .preview-tool-btn {
+  min-height: 26px;
+  padding: 3px 8px;
+}
+
+.density-compact .preview-toolbar.compact .preview-tool-btn.tool-more-btn {
+  min-width: 26px;
+  padding: 3px 6px;
+}
+
+.dark-mode .preview-nav,
+.dark-mode .preview-tags-section,
+.dark-mode .preview-content-area,
+.dark-mode .preview-note-section,
+.dark-mode .preview-meta,
+.dark-mode .preview-toolbar {
+  border-color: color-mix(in srgb, var(--surface-border-strong) 74%, transparent);
+}
+
+.dark-mode .preview-tool-btn.secondary {
+  background: color-mix(in srgb, var(--surface-muted) 62%, black 38%);
+}
+
+html:not(.dark-mode) .preview-tool-btn.secondary {
+  background: color-mix(in srgb, var(--surface-muted) 72%, white 28%);
 }

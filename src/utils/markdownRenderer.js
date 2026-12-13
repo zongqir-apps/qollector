@@ -4,7 +4,7 @@ import DOMPurify from 'dompurify';
 const MARKDOWN_EXT_REGEX = /\.(?:md|markdown|mdown|mkdn)$/i;
 
 // Circuit breaker limit: 80KB max to avoid UI freeze on monstrous clipboard text
-const MAX_MARKDOWN_RENDER_LENGTH = 80 * 1024;
+export const MAX_MARKDOWN_RENDER_LENGTH = 80 * 1024;
 
 // Only allow inline raster data URIs or local blob URLs for images in pasted Markdown.
 // Blocking http:/https:/svg/file/asset prevents remote tracking pixels and SSRF/beacon leaks.
@@ -124,7 +124,7 @@ export function isLikelyMarkdown(text) {
  * Renders Markdown source text into sanitized, safe HTML.
  * Includes performance length guards, XSS protection, and remote image tracking protection.
  */
-export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify) {
+export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify, options = {}) {
   if (typeof markdownText !== 'string' || !markdownText.trim()) {
     return '';
   }
@@ -145,15 +145,18 @@ export function renderMarkdownToHtml(markdownText, sanitizer = DOMPurify) {
       : rawHtml;
 
     if (isTruncated) {
-      sanitizedHtml += '<p class="markdown-truncated-notice"><em>(Markdown preview truncated for performance)</em></p>';
+      const notice = escapeHtmlAttr(
+        options?.truncatedNotice || '(Markdown preview truncated for performance)',
+      );
+      sanitizedHtml += `<p class="markdown-truncated-notice"><em>${notice}</em></p>`;
     }
 
     return sanitizedHtml;
   } catch (error) {
     console.error('Markdown rendering error:', error);
-    const fallbackText = sanitizer && typeof sanitizer.sanitize === 'function'
-      ? sanitizer.sanitize(markdownText)
-      : escapeHtmlAttr(markdownText);
+    // Always escape fallback text as plain text so raw HTML is never rendered or lost
+    // (and avoid re-invoking a sanitizer that may have caused the error).
+    const fallbackText = escapeHtmlAttr(markdownText);
     return `<pre class="markdown-error-fallback">${fallbackText}</pre>`;
   }
 }

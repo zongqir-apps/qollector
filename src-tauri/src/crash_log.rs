@@ -90,6 +90,76 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
+fn is_sensitive_key_name(key: &str) -> bool {
+    matches!(
+        key,
+        "api_key"
+            | "apikey"
+            | "api-key"
+            | "x-api-key"
+            | "token"
+            | "access_token"
+            | "refresh_token"
+            | "id_token"
+            | "password"
+            | "passwd"
+            | "pwd"
+            | "secret"
+            | "secret_key"
+            | "client_secret"
+            | "authorization"
+            | "qollect_token"
+            | "auth_token"
+    )
+}
+
+fn redact_url_credentials_and_query(word: &str) -> Option<String> {
+    let scheme_pos = word.find("://")?;
+    let mut result = word.to_string();
+    let mut changed = false;
+
+    // Redact embedded userinfo: scheme://user:pass@host -> scheme://[REDACTED]@host
+    let authority_start = scheme_pos + 3;
+    let authority_end = result[authority_start..]
+        .find(|c| matches!(c, '/' | '?' | '#'))
+        .map(|i| authority_start + i)
+        .unwrap_or(result.len());
+    if let Some(at_rel) = result[authority_start..authority_end].rfind('@') {
+        let at_abs = authority_start + at_rel;
+        result.replace_range(authority_start..at_abs, "[REDACTED]");
+        changed = true;
+    }
+
+    // Redact sensitive query parameters: ?api_key=...&token=...
+    if let Some(q_pos) = result.find('?') {
+        let frag_pos = result[q_pos..]
+            .find('#')
+            .map(|i| q_pos + i)
+            .unwrap_or(result.len());
+        let query = &result[q_pos + 1..frag_pos];
+        let mut query_changed = false;
+        let rebuilt: Vec<String> = query
+            .split('&')
+            .map(|pair| {
+                if let Some(eq) = pair.find('=') {
+                    let k = pair[..eq].to_ascii_lowercase();
+                    if is_sensitive_key_name(&k) {
+                        query_changed = true;
+                        return format!("{}=[REDACTED]", &pair[..eq]);
+                    }
+                }
+                pair.to_string()
+            })
+            .collect();
+        if query_changed {
+            result.replace_range(q_pos + 1..frag_pos, &rebuilt.join("&"));
+            changed = true;
+        }
+    }
+
+    if changed { Some(result) } else { None }
+}
+
 fn redact_sensitive_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut words = input.split_whitespace().peekable();
@@ -101,9 +171,11 @@ fn redact_sensitive_tokens(input: &str) -> String {
         }
         first = false;
 
-        let lower = word.to_ascii_lowercase();
-        if lower == "bearer" {
-            out.push_str("Bearer");
+        let lower = word
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';'))
+            .to_ascii_lowercase();
+        if lower == "bearer" || lower == "basic" {
+            out.push_str(if lower == "bearer" { "Bearer" } else { "Basic" });
             if words.peek().is_some() {
                 let _ = words.next();
                 out.push_str(" [REDACTED]");
@@ -111,13 +183,27 @@ fn redact_sensitive_tokens(input: &str) -> String {
             continue;
         }
 
-        if let Some((prefix, _)) = split_sensitive_kv(word) {
-            out.push_str(prefix);
-            out.push_str("[REDACTED]");
+        if let Some(redacted_url) = redact_url_credentials_and_query(word) {
+            out.push_str(&redacted_url);
             continue;
         }
 
-        let trimmed_punct = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+        if let Some((prefix, value)) = split_sensitive_kv(word) {
+            out.push_str(prefix);
+            if value.is_empty() {
+                // Handle `key: <secret>` or `"api_key": "<secret>"` separated by space
+                if words.peek().is_some() {
+                    let _ = words.next();
+                    out.push_str(" [REDACTED]");
+                }
+            } else {
+                out.push_str("[REDACTED]");
+            }
+            continue;
+        }
+
+        let trimmed_punct =
+            word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '(' | '{' | '}' | '[' | ']'));
         if is_secret_like_token(trimmed_punct) {
             out.push_str("[REDACTED]");
             continue;
@@ -134,34 +220,35 @@ fn split_sensitive_kv(word: &str) -> Option<(&str, &str)> {
     let key = word[..sep_idx]
         .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | '{' | '['))
         .to_ascii_lowercase();
-    let sensitive_key = matches!(
-        key.as_str(),
-        "api_key"
-            | "apikey"
-            | "token"
-            | "access_token"
-            | "refresh_token"
-            | "password"
-            | "passwd"
-            | "secret"
-            | "secret_key"
-            | "authorization"
-            | "qollect_token"
-    );
-    if !sensitive_key {
+    if !is_sensitive_key_name(key.as_str()) {
         return None;
     }
     let value = &word[sep_idx + 1..];
-    if value.is_empty() {
-        return None;
-    }
     Some((&word[..=sep_idx], value))
 }
 
 fn is_secret_like_token(token: &str) -> bool {
-    (token.starts_with("sk-") && token.len() >= 16)
+    if (token.starts_with("sk-") && token.len() >= 16)
         || (token.starts_with("ghp_") && token.len() >= 16)
+        || (token.starts_with("github_pat_") && token.len() >= 20)
+        || (token.starts_with("glpat-") && token.len() >= 16)
         || (token.starts_with("AIza") && token.len() >= 20)
+        || ((token.starts_with("AKIA") || token.starts_with("ASIA"))
+            && token.len() == 20
+            && token.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return true;
+    }
+    // Generic 3-part JWT (eyJ... . eyJ... . sig)
+    if token.starts_with("eyJ") && token.len() >= 36 {
+        let mut parts = token.split('.');
+        if let (Some(h), Some(p), Some(s), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            return h.len() >= 8 && p.len() >= 8 && s.len() >= 8;
+        }
+    }
+    false
 }
 
 pub fn sanitize_log_message(message: &str, max_chars: usize) -> String {

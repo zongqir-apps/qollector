@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const DELETE_CONFIRM_TIMEOUT_MS = 2600;
 
@@ -79,36 +79,36 @@ export default function useHistoryContextMenu({
     return false;
   }, [contextMenuState, clearDeleteConfirmTimer]);
 
-  useEffect(() => {
+  const effectiveContextMenuState = useMemo(() => {
     const menuItemId = contextMenuState?.item?.id;
-    if (!menuItemId) return;
+    if (!menuItemId) return null;
     const scope = contextMenuState?.scope || 'history';
 
     if (contextMenuState?.isMulti) {
       if (selectedItemIds.length < 2 || !selectedItemIds.includes(menuItemId)) {
-        closeContextMenu();
-        return;
+        return null;
       }
-
-      setContextMenuState((prev) => {
-        if (!prev || !prev.isMulti) return prev;
-        if (prev.selectedCount === selectedItemIds.length) return prev;
-        return { ...prev, selectedCount: selectedItemIds.length };
-      });
-      return;
+      if (contextMenuState.selectedCount === selectedItemIds.length) {
+        return contextMenuState;
+      }
+      return { ...contextMenuState, selectedCount: selectedItemIds.length };
     }
 
     // Collection board may render backend-paged items that are not guaranteed
     // to exist in HistoryStream's local memory window, so skip strict membership
     // check to avoid immediate close right after opening context menu.
-    if (scope === 'collection') return;
+    if (scope === 'collection') return contextMenuState;
 
-    if (filteredItems.some((candidate) => candidate.id === menuItemId)) return;
-    closeContextMenu();
-  }, [contextMenuState, filteredItems, selectedItemIds, closeContextMenu]);
+    return filteredItems.some((candidate) => candidate.id === menuItemId)
+      ? contextMenuState
+      : null;
+  }, [contextMenuState, filteredItems, selectedItemIds]);
 
   useEffect(() => {
-    if (!contextMenuState) return undefined;
+    if (!effectiveContextMenuState) {
+      clearDeleteConfirmTimer();
+      return undefined;
+    }
 
     const handlePointerDown = (event) => {
       if (contextMenuRef.current?.contains(event.target)) return;
@@ -138,14 +138,14 @@ export default function useHistoryContextMenu({
       window.removeEventListener('keydown', handleEscape, true);
       scroller?.removeEventListener('scroll', handleScroll);
     };
-  }, [contextMenuState, closeContextMenu]);
+  }, [effectiveContextMenuState, clearDeleteConfirmTimer, closeContextMenu]);
 
   useEffect(() => () => clearDeleteConfirmTimer(), [clearDeleteConfirmTimer]);
 
   return {
     historyRootRef,
     contextMenuRef,
-    contextMenuState,
+    contextMenuState: effectiveContextMenuState,
     openContextMenu,
     closeContextMenu,
     armDeleteConfirm,

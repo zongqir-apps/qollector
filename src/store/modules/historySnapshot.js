@@ -1,4 +1,4 @@
-import { HISTORY_SNAPSHOT_STORAGE_KEY } from '../../constants/storageKeys';
+import { HISTORY_SNAPSHOT_STORAGE_KEY } from '../../constants/storageKeys.js';
 
 /**
  * Legacy cleartext history snapshot storage was retired for security and main-thread performance.

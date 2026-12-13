@@ -13,6 +13,7 @@ pub struct McpState {
     pub config: Arc<Mutex<McpConfig>>,
     pub config_repo: Arc<ConfigRepository>,
     pub server: Arc<Mutex<Option<Arc<McpServer>>>>,
+    pub lifecycle_lock: Arc<Mutex<()>>,
     pub clipboard_manager: Arc<ClipboardManager>,
     pub lock_state: Arc<AppLockState>,
     pub app_dir: PathBuf,
@@ -44,9 +45,11 @@ pub async fn update_mcp_config(
     mut config: McpConfig,
     state: State<'_, McpState>,
 ) -> Result<(), String> {
-    let (prev_enabled, prev_port) = {
+    let _lifecycle = state.lifecycle_lock.lock().await;
+
+    let prev_config = {
         let mut current_config = state.config.lock().await;
-        let prev = (current_config.enabled, current_config.port);
+        let prev = current_config.clone();
         if config.auth_token.trim().len() < 32 {
             if current_config.auth_token.trim().len() >= 32 {
                 config.auth_token = current_config.auth_token.clone();
@@ -59,11 +62,10 @@ pub async fn update_mcp_config(
     };
 
     // 持久化到数据库
-    state
-        .config_repo
-        .save_mcp_config(&config)
-        .await
-        .map_err(|e| format!("保存配置失败: {}", e))?;
+    if let Err(e) = state.config_repo.save_mcp_config(&config).await {
+        *state.config.lock().await = prev_config;
+        return Err(format!("保存配置失败: {}", e));
+    }
 
     let active_server = state.server.lock().await.clone();
     if !config.enabled {
@@ -74,7 +76,14 @@ pub async fn update_mcp_config(
         return Ok(());
     }
 
-    let needs_restart = active_server.is_none() || !prev_enabled || prev_port != config.port;
+    let is_actually_listening = match &active_server {
+        Some(srv) => srv.get_current_port().await.is_some(),
+        None => false,
+    };
+    let needs_restart = !is_actually_listening
+        || !prev_config.enabled
+        || prev_config.port != config.port
+        || prev_config.mode != config.mode;
     if needs_restart {
         let old = state.server.lock().await.take();
         if let Some(srv) = old {
@@ -88,6 +97,11 @@ pub async fn update_mcp_config(
             state.app_dir.clone(),
         ));
         if let Err(err) = new_server.start().await {
+            // Roll back enabled state so UI & SQLite do not falsely claim MCP is running.
+            let mut failed_config = config.clone();
+            failed_config.enabled = false;
+            *state.config.lock().await = failed_config.clone();
+            let _ = state.config_repo.save_mcp_config(&failed_config).await;
             return Err(format!("MCP 服务启动失败: {}", err));
         }
 
@@ -124,6 +138,7 @@ pub async fn test_mcp_connection(state: State<'_, McpState>) -> Result<String, S
 /// 关闭 MCP 服务器
 #[tauri::command]
 pub async fn shutdown_mcp_server(state: State<'_, McpState>) -> Result<(), String> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
     let old = state.server.lock().await.take();
     if let Some(server) = old {
         server.shutdown().await;

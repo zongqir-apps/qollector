@@ -34,6 +34,7 @@ import {
 import { applyAccentColor } from '../../../hooks/useTheme';
 import { runCustomAiAction } from '../services/promptAssistantService';
 import useAppStore from '../../../store/useAppStore';
+import { fetchItemByIdSafe } from '../../../store/modules/itemHydration';
 import './AIAssistantWorkspace.css';
 
 function AIAssistantWorkspace({
@@ -64,6 +65,7 @@ function AIAssistantWorkspace({
   const [running, setRunning] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [copied, setCopied] = useState(false);
+  const [savingResult, setSavingResult] = useState(false);
   const [replacedSuccess, setReplacedSuccess] = useState(false);
   const [savedNewSuccess, setSavedNewSuccess] = useState(false);
   const [showSource, setShowSource] = useState(false);
@@ -236,11 +238,14 @@ function AIAssistantWorkspace({
 
   // 替换原卡片内容（图片与文件卡片禁止覆写 content，防止破坏 [Image: ...] 或文件路径）
   const handleReplaceOriginal = async () => {
-    if (!resultText.trim() || !canReplaceOriginal) return;
+    if (!resultText.trim() || !canReplaceOriginal || savingResult) return;
+    setSavingResult(true);
     try {
+      const freshItem = await fetchItemByIdSafe(item.id);
+      const baseItem = freshItem?.id === item.id ? freshItem : item;
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
-        ...item,
+        ...baseItem,
         content: resultText,
         content_updated: true,
         content_truncated: false,
@@ -255,12 +260,15 @@ function AIAssistantWorkspace({
     } catch (err) {
       lastReplacedRef.current = { itemId: null, text: '' };
       setErrorText(String(err));
+    } finally {
+      setSavingResult(false);
     }
   };
 
   // 另存为新项（显式入库，避免 copy_plain_text 自写过滤导致无法新增卡片）
   const handleSaveAsNew = async () => {
-    if (!resultText.trim()) return;
+    if (!resultText.trim() || savingResult) return;
+    setSavingResult(true);
     try {
       await invoke('add_clipboard_item_manual', {
         contentType: 'text',
@@ -274,8 +282,24 @@ function AIAssistantWorkspace({
       onFeedback?.(t('aiAssistant.saveAsNewSuccess'));
     } catch (err) {
       setErrorText(String(err));
+    } finally {
+      setSavingResult(false);
     }
   };
+
+  useEffect(() => {
+    if (!editModalOpen) return undefined;
+    const handleEditModalKeyDown = (e) => {
+      if (e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setEditModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEditModalKeyDown, true);
+    return () => window.removeEventListener('keydown', handleEditModalKeyDown, true);
+  }, [editModalOpen]);
 
   // 打开新建弹层
   const handleOpenAddModal = () => {
@@ -653,7 +677,7 @@ function AIAssistantWorkspace({
             type="button"
             className={`ai-workspace-btn secondary ${savedNewSuccess ? 'success' : ''}`}
             onClick={handleSaveAsNew}
-            disabled={!resultText.trim() || running}
+            disabled={!resultText.trim() || running || savingResult}
             title={t('aiAssistant.saveAsNew')}
           >
             {savedNewSuccess ? <Check size={13} /> : <CopyPlus size={13} />}
@@ -667,7 +691,7 @@ function AIAssistantWorkspace({
               type="button"
               className={`ai-workspace-btn primary ${replacedSuccess ? 'success' : ''}`}
               onClick={handleReplaceOriginal}
-              disabled={!resultText.trim() || running}
+              disabled={!resultText.trim() || running || savingResult}
               title={t('aiAssistant.replaceOriginal')}
             >
               {replacedSuccess ? <Check size={13} /> : <Wand2 size={13} />}
@@ -681,8 +705,17 @@ function AIAssistantWorkspace({
 
       {/* 动作编辑 / 新增轻量弹层（防误触穿透） */}
       {editModalOpen && (
-        <div className="ai-workspace-modal-overlay" onClick={handleOverlayClick}>
-          <div className="ai-workspace-modal-card" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="ai-workspace-modal-overlay"
+          data-modal-overlay="true"
+          onClick={handleOverlayClick}
+        >
+          <div
+            className="ai-workspace-modal-card"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="ai-workspace-modal-head">
               <span className="ai-workspace-modal-title">
                 {editingTarget ? t('aiAssistant.editAction') : t('aiAssistant.addAction')}

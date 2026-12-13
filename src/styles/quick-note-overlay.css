@@ -1,3 +1,54 @@
+:root {
+  --quick-note-swatch-default: #d7dbe3;
+  --quick-note-swatch-amber: #f2bf4b;
+  --quick-note-swatch-mint: #59b87d;
+  --quick-note-swatch-sky: #67a5ff;
+  --quick-note-swatch-rose: #e786a5;
+
+  --quick-note-amber-bg: rgba(255, 244, 214, calc(var(--glass-opacity) * 0.96));
+  --quick-note-amber-fg: #5f4300;
+  --quick-note-amber-muted: #866319;
+  --quick-note-amber-placeholder: #ab8740;
+
+  --quick-note-mint-bg: rgba(228, 248, 236, calc(var(--glass-opacity) * 0.96));
+  --quick-note-mint-fg: #1e5031;
+  --quick-note-mint-muted: #427155;
+  --quick-note-mint-placeholder: #6d927b;
+
+  --quick-note-sky-bg: rgba(232, 242, 255, calc(var(--glass-opacity) * 0.96));
+  --quick-note-sky-fg: #21456f;
+  --quick-note-sky-muted: #486a94;
+  --quick-note-sky-placeholder: #7694b8;
+
+  --quick-note-rose-bg: rgba(252, 236, 241, calc(var(--glass-opacity) * 0.96));
+  --quick-note-rose-fg: #6a3145;
+  --quick-note-rose-muted: #91586c;
+  --quick-note-rose-placeholder: #bc8799;
+}
+
+:root.dark-mode {
+  --quick-note-swatch-default: #4b5563;
+  --quick-note-amber-bg: rgba(66, 52, 20, calc(var(--glass-opacity) * 0.96));
+  --quick-note-amber-fg: #fef3c7;
+  --quick-note-amber-muted: #fcd34d;
+  --quick-note-amber-placeholder: #d97706;
+
+  --quick-note-mint-bg: rgba(20, 56, 38, calc(var(--glass-opacity) * 0.96));
+  --quick-note-mint-fg: #d1fae5;
+  --quick-note-mint-muted: #6ee7b7;
+  --quick-note-mint-placeholder: #34d399;
+
+  --quick-note-sky-bg: rgba(22, 46, 74, calc(var(--glass-opacity) * 0.96));
+  --quick-note-sky-fg: #dbeafe;
+  --quick-note-sky-muted: #93c5fd;
+  --quick-note-sky-placeholder: #60a5fa;
+
+  --quick-note-rose-bg: rgba(70, 26, 44, calc(var(--glass-opacity) * 0.96));
+  --quick-note-rose-fg: #fce7f3;
+  --quick-note-rose-muted: #f9a8d4;
+  --quick-note-rose-placeholder: #f472b6;
+}
+
 .quick-note-overlay {
   position: fixed;
   inset: 0;

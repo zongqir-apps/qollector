@@ -140,7 +140,7 @@ function ComparePanel() {
   const compareCandidateIds = useAppStore(s => s.compareCandidateIds);
   const compareItemIds = useAppStore(s => s.compareItemIds);
   const setCompareItemIds = useAppStore(s => s.setCompareItemIds);
-  const switchToWorkbench = useAppStore(s => s.switchToWorkbench);
+  const closeRightPanel = useAppStore(s => s.closeRightPanel);
   const setPanelMode = useAppStore(s => s.setPanelMode);
   const setHistoryStreamEnabled = useAppStore(s => s.setHistoryStreamEnabled);
   const historyStreamEnabled = useAppStore(s => s.historyStreamEnabled);
@@ -275,7 +275,7 @@ function ComparePanel() {
       feedbackTimerRef.current = null;
     }
     if (focusManagedRef.current) {
-      setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current);
+      setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
       focusManagedRef.current = false;
     }
   }, [setHistoryStreamEnabled]);
@@ -312,13 +312,6 @@ function ComparePanel() {
       optionEl.scrollIntoView({ block: 'nearest' });
     }
   }, [openSelectorSide, selectorActiveIndex]);
-
-  useEffect(() => () => {
-    if (focusManagedRef.current) {
-      setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
-      focusManagedRef.current = false;
-    }
-  }, [setHistoryStreamEnabled]);
 
   const toggleFocusCompareMode = useCallback(() => {
     if (isMiniMode) return;
@@ -563,7 +556,7 @@ function ComparePanel() {
         <div className="compare-panel-header">
           <button
             className="compare-back-btn"
-            onClick={switchToWorkbench}
+            onClick={closeRightPanel}
             title={t('workbench.backToWorkbench')}
             aria-label={t('workbench.backToWorkbench')}
           >
@@ -584,7 +577,7 @@ function ComparePanel() {
       <div className="compare-panel-header">
         <button
           className="compare-back-btn"
-          onClick={switchToWorkbench}
+          onClick={closeRightPanel}
           title={t('workbench.backToWorkbench')}
           aria-label={t('workbench.backToWorkbench')}
         >

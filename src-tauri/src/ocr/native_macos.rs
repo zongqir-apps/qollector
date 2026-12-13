@@ -178,19 +178,37 @@ impl OcrProvider for MacNativeOcr {
     }
 
     async fn recognize_bytes(&self, image_data: &[u8]) -> Result<OcrResult, OcrError> {
+        struct TempFileGuard(std::path::PathBuf);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
         let temp_dir = std::env::temp_dir();
         let temp_file = temp_dir.join(format!("native_ocr_{}.png", uuid::Uuid::new_v4()));
 
-        tokio::fs::write(&temp_file, image_data)
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let data = image_data.to_vec();
+            let path = temp_file.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)?;
+                f.write_all(&data)
+            })
             .await
-            .map_err(|e| OcrError::IoError(e))?;
+            .map_err(|e| OcrError::EngineError(format!("Temp file write failed: {}", e)))?
+            .map_err(OcrError::IoError)?;
+        }
+        let _cleanup = TempFileGuard(temp_file.clone());
 
         let temp_path_str = temp_file.to_string_lossy().to_string();
-        let result = self.recognize(&temp_path_str).await;
-
-        let _ = tokio::fs::remove_file(&temp_file).await;
-
-        result
+        self.recognize(&temp_path_str).await
     }
 
     fn provider_name(&self) -> &str {

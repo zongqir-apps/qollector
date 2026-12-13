@@ -23,6 +23,7 @@ export default function useHistoryKeyboardNavigation({
   selectionAnchorIndexRef,
   historyGrouping,
   virtuosoRef,
+  containerRef = null,
   searchInputId = 'history-search-input',
   onSearchArrowDownNoResults,
   onQuickTag,
@@ -48,17 +49,19 @@ export default function useHistoryKeyboardNavigation({
     }
   }, [filteredItems, focusedIndex, setFocusedIndex, isMiniMode, setPanelMode, virtuosoRef]);
 
+  const copySourceChannel = isCollectionMode ? 'collection' : 'history';
+
   const submitFocusedSelection = useCallback(() => {
     if (focusedIndex < 0 || focusedIndex >= filteredItems.length) return false;
 
     const focusedItem = filteredItems[focusedIndex];
     if (focusedItem.type_ === 'image' || focusedItem.type_ === 'file') {
-      handleCopy(focusedItem, 'history');
+      handleCopy(focusedItem, copySourceChannel);
     } else {
-      handleCopyAndAutoPaste(focusedItem, 'history');
+      handleCopyAndAutoPaste(focusedItem, copySourceChannel);
     }
     return true;
-  }, [focusedIndex, filteredItems, handleCopy, handleCopyAndAutoPaste]);
+  }, [focusedIndex, filteredItems, handleCopy, handleCopyAndAutoPaste, copySourceChannel]);
 
   const handleSearchInputKeyDown = useCallback((e) => {
     if (e.nativeEvent?.isComposing || e.isComposing) return;
@@ -99,13 +102,14 @@ export default function useHistoryKeyboardNavigation({
         e.preventDefault();
         const topItem = filteredItems[0];
         if (topItem.type_ === 'image' || topItem.type_ === 'file') {
-          handleCopy(topItem, 'history');
+          handleCopy(topItem, copySourceChannel);
         } else {
-          handleCopyAndAutoPaste(topItem, 'history');
+          handleCopyAndAutoPaste(topItem, copySourceChannel);
         }
       }
     }
   }, [
+    copySourceChannel,
     filteredItems,
     focusedIndex,
     handleCopy,
@@ -129,11 +133,31 @@ export default function useHistoryKeyboardNavigation({
       if (e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing) return;
       if (hasActiveModalOverlay()) return;
 
+      // Bail out when the history stream container is hidden (e.g. Mini panel or standalone panel mode).
+      const containerEl = containerRef?.current;
+      if (containerEl instanceof HTMLElement && containerEl.offsetParent === null) {
+        return;
+      }
+
       const target = e.target instanceof Element ? e.target : null;
       if (isEditableElement(e.target)) return;
 
       const PANEL_SELECTOR = '.polymorphic-panel';
       if (target?.closest(PANEL_SELECTOR) || document.activeElement?.closest?.(PANEL_SELECTOR)) return;
+
+      // Never hijack Enter/Space/Tab/Backspace when focus is inside a native interactive control
+      // (buttons, links, menu items, etc.) so keyboard accessibility and toolbar controls work properly.
+      const INTERACTIVE_CONTROL_SELECTOR = 'button, a, [role="button"], [role="menuitem"], [role="option"], summary';
+      const onInteractiveControl = Boolean(
+        target?.closest(INTERACTIVE_CONTROL_SELECTOR)
+        || (document.activeElement instanceof Element && document.activeElement.closest(INTERACTIVE_CONTROL_SELECTOR))
+      );
+      if (
+        onInteractiveControl
+        && (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab' || e.key === 'Backspace' || e.key === 'Delete')
+      ) {
+        return;
+      }
 
       const isDownKey = e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'));
       const isUpKey = e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'));
@@ -273,6 +297,7 @@ export default function useHistoryKeyboardNavigation({
     historyGrouping,
     selectionAnchorIndexRef,
     virtuosoRef,
+    containerRef,
     onQuickTag,
     onQuickNote,
     onToggleFavorites,

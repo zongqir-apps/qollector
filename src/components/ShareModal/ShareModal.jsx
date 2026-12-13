@@ -82,8 +82,14 @@ function ShareModal({
   };
 
   return (
-    <div className="share-modal-overlay" onClick={handleOverlayClick}>
-      <div className="share-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="share-modal-overlay" data-modal-overlay="true" onClick={handleOverlayClick}>
+      <div
+        className="share-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('share.title')}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="share-modal-header">
           <Share2 size={16} />
           <span>{t('share.title')}</span>

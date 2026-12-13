@@ -73,6 +73,5 @@ export {
   TOUR_COMPLETED_STORAGE_KEY,
 } from '../../constants/storageKeys';
 export { createTagActions } from './tagActions';
-export { createTimelineActions } from './timelineActions';
 export { createUiActions } from './uiActions';
 export { createUpdaterActions } from './updaterActions';

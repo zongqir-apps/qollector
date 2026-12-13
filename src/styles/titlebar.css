@@ -727,3 +727,27 @@
     transform: none !important;
   }
 }
+
+/* Compact density titlebar adjustments (migrated from polish.css) */
+.density-compact .titlebar {
+  height: 36px;
+}
+
+.density-compact .app:not(.mini-mode) .titlebar {
+  padding: 1px 7px;
+}
+
+.density-compact .app:not(.mini-mode) .titlebar-buttons {
+  padding: 0;
+}
+
+.density-compact .app:not(.mini-mode) .titlebar-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.density-compact .app:not(.mini-mode) .titlebar-btn-divider {
+  height: 14px;
+  margin: 0 3px;
+}

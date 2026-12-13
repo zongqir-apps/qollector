@@ -30,19 +30,14 @@ function ItemTags({
   const blurCancelTimerRef = useRef(null);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
   const suggestionCandidates = useMemo(() => filteredUserTags.slice(0, 8), [filteredUserTags]);
+  const effectiveActiveSuggestionIndex = (isAdding && suggestionCandidates.length > 0)
+    ? (activeSuggestionIndex >= suggestionCandidates.length
+      ? suggestionCandidates.length - 1
+      : activeSuggestionIndex)
+    : -1;
   const activeSuggestion =
-    activeSuggestionIndex >= 0 ? suggestionCandidates[activeSuggestionIndex] || null : null;
+    effectiveActiveSuggestionIndex >= 0 ? suggestionCandidates[effectiveActiveSuggestionIndex] || null : null;
   const canSubmitTag = Boolean(newTagInput.trim() || activeSuggestion);
-
-  useEffect(() => {
-    if (!isAdding || suggestionCandidates.length === 0) {
-      setActiveSuggestionIndex(-1);
-      return;
-    }
-    setActiveSuggestionIndex((current) => (
-      current >= suggestionCandidates.length ? suggestionCandidates.length - 1 : current
-    ));
-  }, [isAdding, suggestionCandidates.length]);
 
   useEffect(() => {
     if (!isAdding && blurCancelTimerRef.current) {
@@ -58,12 +53,12 @@ function ItemTags({
   }, [isAdding]);
 
   useEffect(() => {
-    if (!isAdding || activeSuggestionIndex < 0) return;
+    if (!isAdding || effectiveActiveSuggestionIndex < 0) return;
     const activeItem = suggestionsRef.current?.querySelector(
-      `[data-suggestion-index="${activeSuggestionIndex}"]`,
+      `[data-suggestion-index="${effectiveActiveSuggestionIndex}"]`,
     );
     activeItem?.scrollIntoView?.({ block: 'nearest' });
-  }, [isAdding, activeSuggestionIndex]);
+  }, [isAdding, effectiveActiveSuggestionIndex]);
 
   const tagNodes = [];
 
@@ -203,7 +198,7 @@ function ItemTags({
             <div
               key={idx}
               data-suggestion-index={idx}
-              className={`tag-suggestion-item ${activeSuggestionIndex === idx ? 'active' : ''}`}
+              className={`tag-suggestion-item ${effectiveActiveSuggestionIndex === idx ? 'active' : ''}`}
               onClick={() => onAddTagToItem(item, tag)}
               onMouseEnter={() => setActiveSuggestionIndex(idx)}
               onMouseDown={(e) => e.preventDefault()}

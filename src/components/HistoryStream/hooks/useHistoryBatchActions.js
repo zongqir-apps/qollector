@@ -88,9 +88,27 @@ export default function useHistoryBatchActions({
     return [...prefixMatches, ...partialMatches].slice(0, 8);
   }, [backendUserTags, batchTagInput]);
 
+  const hasSelection = selectedItemIds.length > 0;
+  const [prevHasSelection, setPrevHasSelection] = useState(hasSelection);
+  if (hasSelection !== prevHasSelection) {
+    setPrevHasSelection(hasSelection);
+    if (!hasSelection) {
+      setShowBatchTagEditor(false);
+      setBatchTagInput('');
+      setBatchTagActiveSuggestionIndex(-1);
+      setBatchAiFeedback(null);
+    }
+  }
+
+  const effectiveBatchTagActiveSuggestionIndex = (showBatchTagEditor && filteredBatchTagSuggestions.length > 0)
+    ? (batchTagActiveSuggestionIndex >= filteredBatchTagSuggestions.length
+      ? filteredBatchTagSuggestions.length - 1
+      : batchTagActiveSuggestionIndex)
+    : -1;
+
   const activeBatchTagSuggestion =
-    batchTagActiveSuggestionIndex >= 0
-      ? filteredBatchTagSuggestions[batchTagActiveSuggestionIndex] || null
+    effectiveBatchTagActiveSuggestionIndex >= 0
+      ? filteredBatchTagSuggestions[effectiveBatchTagActiveSuggestionIndex] || null
       : null;
 
   const selectedItemsForBatchActions = useMemo(() => {
@@ -360,29 +378,15 @@ export default function useHistoryBatchActions({
 
   useEffect(() => {
     if (selectedItemIds.length > 0) return;
-    setShowBatchTagEditor(false);
-    setBatchTagInput('');
-    setBatchTagActiveSuggestionIndex(-1);
-    setBatchAiFeedback(null);
     selectionAnchorIndexRef.current = -1;
   }, [selectedItemIds.length, selectionAnchorIndexRef]);
 
   useEffect(() => {
-    if (!showBatchTagEditor || filteredBatchTagSuggestions.length === 0) {
-      setBatchTagActiveSuggestionIndex(-1);
-      return;
-    }
-    setBatchTagActiveSuggestionIndex((current) => (
-      current >= filteredBatchTagSuggestions.length ? filteredBatchTagSuggestions.length - 1 : current
-    ));
-  }, [showBatchTagEditor, filteredBatchTagSuggestions.length]);
-
-  useEffect(() => {
-    if (!showBatchTagEditor || batchTagActiveSuggestionIndex < 0) return;
+    if (!showBatchTagEditor || effectiveBatchTagActiveSuggestionIndex < 0) return;
     const activeItem = batchTagSuggestionsRef.current
-      ?.querySelector(`[data-suggestion-index="${batchTagActiveSuggestionIndex}"]`);
+      ?.querySelector(`[data-suggestion-index="${effectiveBatchTagActiveSuggestionIndex}"]`);
     activeItem?.scrollIntoView?.({ block: 'nearest' });
-  }, [showBatchTagEditor, batchTagActiveSuggestionIndex]);
+  }, [showBatchTagEditor, effectiveBatchTagActiveSuggestionIndex]);
 
   useEffect(() => {
     if (!showBatchTagEditor) return undefined;
@@ -420,7 +424,7 @@ export default function useHistoryBatchActions({
     batchTagInput,
     batchTagPending,
     batchTagFeedback,
-    batchTagActiveSuggestionIndex,
+    batchTagActiveSuggestionIndex: effectiveBatchTagActiveSuggestionIndex,
     setBatchTagActiveSuggestionIndex,
     batchAiRunningTask,
     batchAiFeedback,

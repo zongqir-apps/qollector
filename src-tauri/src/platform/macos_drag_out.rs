@@ -50,13 +50,34 @@ impl PlatformDragOut for MacosDragOutBackend {
         }
 
         let is_link = matches!(request.operation, DragOutOperation::Link);
+        let mut created_session_dir: Option<PathBuf> = None;
         let drag_paths = if is_link {
             let temp_dir = std::env::temp_dir().join("qollect_drag_links");
             std::fs::create_dir_all(&temp_dir)
                 .map_err(|e| DragOutError::Native(format!("create temp dir: {e}")))?;
+            // Clean up expired symlink drag session directories (>24h)
+            if let Ok(entries) = std::fs::read_dir(&temp_dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if let Ok(modified) = meta.modified() {
+                            if let Ok(elapsed) = modified.elapsed() {
+                                if elapsed.as_secs() > 24 * 60 * 60 {
+                                    let _ = std::fs::remove_dir_all(entry.path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let session_dir = temp_dir.join(format!("links_{}", uuid::Uuid::new_v4().simple()));
             std::fs::create_dir_all(&session_dir)
                 .map_err(|e| DragOutError::Native(format!("create session dir: {e}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&session_dir, std::fs::Permissions::from_mode(0o700));
+            }
+            created_session_dir = Some(session_dir.clone());
             let mut link_paths = Vec::with_capacity(valid_paths.len());
             let mut used_names = std::collections::HashSet::new();
             for path in &valid_paths {
@@ -72,8 +93,10 @@ impl PlatformDragOut for MacosDragOutBackend {
                     suffix += 1;
                 }
                 let link_path = session_dir.join(&candidate);
-                std::os::unix::fs::symlink(path, &link_path)
-                    .map_err(|e| DragOutError::Native(format!("symlink: {e}")))?;
+                if let Err(e) = std::os::unix::fs::symlink(path, &link_path) {
+                    let _ = std::fs::remove_dir_all(&session_dir);
+                    return Err(DragOutError::Native(format!("symlink: {e}")));
+                }
                 link_paths.push(link_path);
             }
             link_paths
@@ -87,7 +110,7 @@ impl PlatformDragOut for MacosDragOutBackend {
         };
 
         let (tx, rx) = mpsc::sync_channel::<Result<(), DragOutError>>(1);
-        app.run_on_main_thread(move || {
+        if let Err(e) = app.run_on_main_thread(move || {
             let options = Options {
                 skip_animatation_on_cancel_or_failure: true,
                 mode: drag_mode,
@@ -103,12 +126,30 @@ impl PlatformDragOut for MacosDragOutBackend {
             .map_err(|e| DragOutError::Native(e.to_string()));
 
             let _ = tx.send(result);
-        })
-        .map_err(|e| DragOutError::MainThread(e.to_string()))?;
+        }) {
+            if let Some(dir) = created_session_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return Err(DragOutError::MainThread(e.to_string()));
+        }
 
-        rx.recv()
-            .map_err(|e| DragOutError::Native(format!("failed to receive drag result: {e}")))??;
-
-        Ok(())
+        let drag_result = rx
+            .recv()
+            .map_err(|e| DragOutError::Native(format!("failed to receive drag result: {e}")));
+        match drag_result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => {
+                if let Some(dir) = created_session_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                Err(err)
+            }
+            Err(err) => {
+                if let Some(dir) = created_session_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                Err(err)
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 /// 进程锁文件管理器
 pub struct LockFile {
     path: PathBuf,
+    pid: u32,
     port: u16,
 }
 
@@ -49,7 +50,25 @@ impl LockFile {
             path, pid, port
         );
 
-        Ok(Self { path, port })
+        Ok(Self { path, pid, port })
+    }
+
+    /// 读取锁文件中的 (pid, port)
+    fn read_owner(path: &PathBuf) -> Option<(u32, u16)> {
+        let mut file = File::open(path).ok()?;
+        let mut content = String::new();
+        file.read_to_string(&mut content).ok()?;
+
+        let mut pid = None;
+        let mut port = None;
+        for line in content.lines() {
+            if let Some(pid_str) = line.strip_prefix("pid=") {
+                pid = pid_str.trim().parse::<u32>().ok();
+            } else if let Some(port_str) = line.strip_prefix("port=") {
+                port = port_str.trim().parse::<u16>().ok();
+            }
+        }
+        Some((pid?, port?))
     }
 
     /// 读取锁文件中的端口
@@ -80,15 +99,20 @@ impl LockFile {
     }
 }
 
-/// 实现 Drop trait，自动清理锁文件
+/// 实现 Drop trait，自动清理锁文件（仅当磁盘锁文件仍属于当前 (pid, port) 时删除，
+/// 避免旧服务器析构误删新启动服务的存活锁文件）
 impl Drop for LockFile {
     fn drop(&mut self) {
-        if self.path.exists() {
-            if let Err(e) = std::fs::remove_file(&self.path) {
-                eprintln!("[LockFile] 清理锁文件失败: {}", e);
-            } else {
-                println!("[LockFile] 锁文件已清理: {:?}", self.path);
-            }
+        if !self.path.exists() {
+            return;
+        }
+        if Self::read_owner(&self.path) != Some((self.pid, self.port)) {
+            return;
+        }
+        if let Err(e) = std::fs::remove_file(&self.path) {
+            eprintln!("[LockFile] 清理锁文件失败: {}", e);
+        } else {
+            println!("[LockFile] 锁文件已清理: {:?}", self.path);
         }
     }
 }

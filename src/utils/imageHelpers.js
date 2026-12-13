@@ -5,27 +5,35 @@ import { convertFileSrc } from '@tauri-apps/api/core';
  */
 
 export const getImageThumbnail = (imagePathsStr) => {
-  if (!imagePathsStr) return '';
+  if (!imagePathsStr || typeof imagePathsStr !== 'string') return '';
+  const trimmed = imagePathsStr.trim();
+  if (!trimmed) return '';
   try {
-    const paths = JSON.parse(imagePathsStr);
-    const thumbnailPath = paths.thumbnail || paths.original;
-    const converted = convertFileSrc(thumbnailPath);
-    return converted;
+    const paths = JSON.parse(trimmed);
+    const thumbnailPath = paths?.thumbnail || paths?.original || paths?.raw;
+    if (!thumbnailPath || typeof thumbnailPath !== 'string' || !thumbnailPath.trim()) {
+      return '';
+    }
+    return convertFileSrc(thumbnailPath);
   } catch (e) {
     console.error('Error parsing image paths:', e);
-    return convertFileSrc(imagePathsStr);
+    return convertFileSrc(trimmed);
   }
 };
 
 export const getImageOriginal = (imagePathsStr) => {
-  if (!imagePathsStr) return '';
+  if (!imagePathsStr || typeof imagePathsStr !== 'string') return '';
+  const trimmed = imagePathsStr.trim();
+  if (!trimmed) return '';
   try {
-    const paths = JSON.parse(imagePathsStr);
-    const originalPath = paths.original || paths.raw || paths.thumbnail;
-    const converted = convertFileSrc(originalPath);
-    return converted;
+    const paths = JSON.parse(trimmed);
+    const originalPath = paths?.original || paths?.raw || paths?.thumbnail;
+    if (!originalPath || typeof originalPath !== 'string' || !originalPath.trim()) {
+      return '';
+    }
+    return convertFileSrc(originalPath);
   } catch (e) {
     console.error('Error parsing image paths:', e);
-    return convertFileSrc(imagePathsStr);
+    return convertFileSrc(trimmed);
   }
 };

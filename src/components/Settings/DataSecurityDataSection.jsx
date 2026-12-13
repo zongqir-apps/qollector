@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import DiagnosticsDoctorCard from './DiagnosticsDoctorCard';
 
@@ -36,20 +36,10 @@ function DataSecurityDataSection({
   clearDataResult,
 }) {
   const [cleanupConfigError, setCleanupConfigError] = useState('');
-  const [maxItemsDraft, setMaxItemsDraft] = useState(
-    () => String(generalConfig.cleanup_max_items ?? 50000),
-  );
-  const [maxAgeDaysDraft, setMaxAgeDaysDraft] = useState(
-    () => String(generalConfig.cleanup_max_age_days ?? 90),
-  );
-
-  useEffect(() => {
-    setMaxItemsDraft(String(generalConfig.cleanup_max_items ?? 50000));
-  }, [generalConfig.cleanup_max_items]);
-
-  useEffect(() => {
-    setMaxAgeDaysDraft(String(generalConfig.cleanup_max_age_days ?? 90));
-  }, [generalConfig.cleanup_max_age_days]);
+  const [maxItemsOverride, setMaxItemsOverride] = useState(null);
+  const [maxAgeDaysOverride, setMaxAgeDaysOverride] = useState(null);
+  const maxItemsDraft = maxItemsOverride ?? String(generalConfig.cleanup_max_items ?? 50000);
+  const maxAgeDaysDraft = maxAgeDaysOverride ?? String(generalConfig.cleanup_max_age_days ?? 90);
 
   const persistCleanupConfig = useCallback((updated) => {
     const previous = generalConfig;
@@ -69,7 +59,7 @@ function DataSecurityDataSection({
     const nextValue = Number.isFinite(parsed)
       ? Math.max(100, Math.min(999999, parsed))
       : fallback;
-    setMaxItemsDraft(String(nextValue));
+    setMaxItemsOverride(null);
     if (nextValue !== generalConfig.cleanup_max_items) {
       persistCleanupConfig({ ...generalConfig, cleanup_max_items: nextValue });
     }
@@ -81,7 +71,7 @@ function DataSecurityDataSection({
     const nextValue = Number.isFinite(parsed)
       ? Math.max(1, Math.min(3650, parsed))
       : fallback;
-    setMaxAgeDaysDraft(String(nextValue));
+    setMaxAgeDaysOverride(null);
     if (nextValue !== generalConfig.cleanup_max_age_days) {
       persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: nextValue });
     }
@@ -116,7 +106,7 @@ function DataSecurityDataSection({
                 max={999999}
                 value={maxItemsDraft}
                 onChange={(e) => {
-                  setMaxItemsDraft(e.target.value);
+                  setMaxItemsOverride(e.target.value);
                 }}
                 onBlur={commitMaxItemsDraft}
                 onKeyDown={(e) => {
@@ -138,7 +128,7 @@ function DataSecurityDataSection({
                     deltaY: e.deltaY,
                   });
                   if (value === currentValue) return;
-                  setMaxItemsDraft(String(value));
+                  setMaxItemsOverride(null);
                   persistCleanupConfig({ ...generalConfig, cleanup_max_items: value });
                 }}
                 className="setting-input compact"
@@ -154,7 +144,7 @@ function DataSecurityDataSection({
                 max={3650}
                 value={maxAgeDaysDraft}
                 onChange={(e) => {
-                  setMaxAgeDaysDraft(e.target.value);
+                  setMaxAgeDaysOverride(e.target.value);
                 }}
                 onBlur={commitMaxAgeDaysDraft}
                 onKeyDown={(e) => {
@@ -175,7 +165,7 @@ function DataSecurityDataSection({
                     deltaY: e.deltaY,
                   });
                   if (value === currentValue) return;
-                  setMaxAgeDaysDraft(String(value));
+                  setMaxAgeDaysOverride(null);
                   persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: value });
                 }}
                 className="setting-input compact"

@@ -43,8 +43,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const draggingRef = useRef(false);
   const offsetRef = useRef({ x: 0, y: 0 });
   const posInitialized = useRef(false);
-  const initializedKeyRef = useRef(null);
-  const contentDirtyRef = useRef(false);
+  const [isContentDirty, setIsContentDirty] = useState(false);
   const savedToastTimerRef = useRef(null);
   const blurTimerRef = useRef(null);
 
@@ -101,38 +100,40 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const itemContentTruncated = Boolean(item?.content_truncated);
   const itemNote = item?.user_note ?? '';
   const itemTags = item?.tags ?? null;
+  const nextInitKey = mode === 'edit' ? `edit:${itemId || ''}` : 'new';
+  const [syncedInitKey, setSyncedInitKey] = useState(null);
 
-  useEffect(() => {
-    const nextKey = mode === 'edit' ? `edit:${itemId || ''}` : 'new';
-    if (initializedKeyRef.current !== nextKey) {
-      initializedKeyRef.current = nextKey;
-      contentDirtyRef.current = false;
-      if (mode === 'edit' && itemId) {
-        setContent(itemContent);
-        setNote(itemNote);
-        try {
-          const parsedTags = itemTags ? JSON.parse(itemTags) : [];
-          setTags(Array.isArray(parsedTags) ? parsedTags : []);
-        } catch {
-          setTags([]);
-        }
-      } else {
-        setContent('');
-        setNote('');
+  if (syncedInitKey !== nextInitKey) {
+    setSyncedInitKey(nextInitKey);
+    setIsContentDirty(false);
+    if (mode === 'edit' && itemId) {
+      setContent(itemContent);
+      setNote(itemNote);
+      try {
+        const parsedTags = itemTags ? JSON.parse(itemTags) : [];
+        setTags(Array.isArray(parsedTags) ? parsedTags : []);
+      } catch {
         setTags([]);
       }
-      setNewTag('');
-      setIsTagInputFocused(false);
-      setActiveTagSuggestionIndex(-1);
-      return;
+    } else {
+      setContent('');
+      setNote('');
+      setTags([]);
     }
-
+    setNewTag('');
+    setIsTagInputFocused(false);
+    setActiveTagSuggestionIndex(-1);
+  } else if (
+    mode === 'edit'
+    && itemId
+    && !itemContentTruncated
+    && !isContentDirty
+    && content !== itemContent
+  ) {
     // When async hydration finishes for the SAME item, populate full content ONLY
     // without clobbering user-typed notes, tags, or already-edited content.
-    if (mode === 'edit' && itemId && !itemContentTruncated && !contentDirtyRef.current) {
-      setContent(itemContent);
-    }
-  }, [mode, itemId, itemContent, itemContentTruncated, itemNote, itemTags]);
+    setContent(itemContent);
+  }
 
   const itemType = item?.type_ ?? null;
 
@@ -205,27 +206,23 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     return [...prefixMatches, ...partialMatches].slice(0, 8);
   }, [newTag, tags, rankedUserTags]);
 
-  const activeTagSuggestion = activeTagSuggestionIndex >= 0
-    ? filteredTagSuggestions[activeTagSuggestionIndex] || null
+  const effectiveActiveTagSuggestionIndex = (isTagInputFocused && filteredTagSuggestions.length > 0)
+    ? (activeTagSuggestionIndex >= filteredTagSuggestions.length
+      ? filteredTagSuggestions.length - 1
+      : activeTagSuggestionIndex)
+    : -1;
+
+  const activeTagSuggestion = effectiveActiveTagSuggestionIndex >= 0
+    ? filteredTagSuggestions[effectiveActiveTagSuggestionIndex] || null
     : null;
 
   useEffect(() => {
-    if (!isTagInputFocused || filteredTagSuggestions.length === 0) {
-      setActiveTagSuggestionIndex(-1);
-      return;
-    }
-    setActiveTagSuggestionIndex((current) => (
-      current >= filteredTagSuggestions.length ? filteredTagSuggestions.length - 1 : current
-    ));
-  }, [isTagInputFocused, filteredTagSuggestions.length]);
-
-  useEffect(() => {
-    if (!isTagInputFocused || activeTagSuggestionIndex < 0) return;
+    if (!isTagInputFocused || effectiveActiveTagSuggestionIndex < 0) return;
     const activeItem = tagSuggestionsRef.current?.querySelector(
-      `[data-suggestion-index="${activeTagSuggestionIndex}"]`,
+      `[data-suggestion-index="${effectiveActiveTagSuggestionIndex}"]`,
     );
     activeItem?.scrollIntoView?.({ block: 'nearest' });
-  }, [isTagInputFocused, activeTagSuggestionIndex]);
+  }, [isTagInputFocused, effectiveActiveTagSuggestionIndex]);
 
   const commitTag = useCallback((value) => {
     const normalized = String(value || '').trim();
@@ -271,14 +268,14 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
         content,
         note,
         tags: buildTagsForSave(),
-        contentEdited: mode === 'new' || contentDirtyRef.current,
+        contentEdited: mode === 'new' || isContentDirty,
       }));
     } catch (error) {
       console.error('Save failed:', error);
     } finally {
       setSavePending(false);
     }
-  }, [buildTagsForSave, content, mode, note, onSave, saveContinuePending, savePending]);
+  }, [buildTagsForSave, content, isContentDirty, mode, note, onSave, saveContinuePending, savePending]);
 
   const handleSaveAndContinue = useCallback(async () => {
     if (!content.trim() || savePending || saveContinuePending) return;
@@ -351,14 +348,14 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       return;
     }
 
-    if (e.key === 'Escape' && activeTagSuggestionIndex >= 0) {
+    if (e.key === 'Escape' && effectiveActiveTagSuggestionIndex >= 0) {
       e.preventDefault();
       setActiveTagSuggestionIndex(-1);
     }
   }, [
     filteredTagSuggestions.length,
     activeTagSuggestion,
-    activeTagSuggestionIndex,
+    effectiveActiveTagSuggestionIndex,
     commitTag,
     newTag,
   ]);
@@ -495,7 +492,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
                 value={content}
                 disabled={itemContentTruncated}
                 onChange={(e) => {
-                  contentDirtyRef.current = true;
+                  setIsContentDirty(true);
                   setContent(e.target.value);
                 }}
                 onKeyDown={handleKeyDown}
@@ -565,7 +562,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
                     key={tag}
                     type="button"
                     data-suggestion-index={index}
-                    className={`edit-modal-tag-suggestion-item ${activeTagSuggestionIndex === index ? 'active' : ''}`}
+                    className={`edit-modal-tag-suggestion-item ${effectiveActiveTagSuggestionIndex === index ? 'active' : ''}`}
                     onMouseEnter={() => setActiveTagSuggestionIndex(index)}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => commitTag(tag)}

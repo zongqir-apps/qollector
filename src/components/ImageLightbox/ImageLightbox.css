@@ -1,13 +1,20 @@
 .image-lightbox-overlay {
+  --lightbox-scrim: rgba(0, 0, 0, 0.85);
+  --lightbox-img-shadow: rgba(0, 0, 0, 0.5);
+  --lightbox-btn-bg: rgba(255, 255, 255, 0.15);
+  --lightbox-btn-hover-bg: rgba(255, 255, 255, 0.3);
+  --lightbox-hint-border: rgba(255, 255, 255, 0.24);
+  --lightbox-hint-bg: rgba(20, 20, 20, 0.52);
+  --lightbox-hint-fg: rgba(255, 255, 255, 0.92);
   position: fixed;
   inset: 0;
   z-index: 10000;
-  background: rgba(0, 0, 0, 0.85);
+  background: var(--lightbox-scrim);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: zoom-out;
-  animation: lightboxFadeIn 0.2s ease;
+  animation: lightboxFadeIn var(--motion-base) var(--ease-standard);
   overflow: hidden;
 }
 
@@ -16,7 +23,7 @@
   max-height: 90vh;
   object-fit: contain;
   border-radius: 8px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 8px 32px var(--lightbox-img-shadow);
   user-select: none;
   transform-origin: center center;
   transition: none;
@@ -30,17 +37,17 @@
   height: 36px;
   border: none;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
+  background: var(--lightbox-btn-bg);
+  color: var(--text-on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background var(--motion-base) var(--ease-standard);
 }
 
 .image-lightbox-close:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: var(--lightbox-btn-hover-bg);
 }
 
 .image-lightbox-hint {
@@ -51,9 +58,9 @@
   max-width: min(88vw, 780px);
   padding: 6px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(20, 20, 20, 0.52);
-  color: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--lightbox-hint-border);
+  background: var(--lightbox-hint-bg);
+  color: var(--lightbox-hint-fg);
   font-size: 12px;
   line-height: 1.25;
   text-align: center;

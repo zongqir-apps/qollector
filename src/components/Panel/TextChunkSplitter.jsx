@@ -5,6 +5,7 @@ import { splitTextIntoChunks, DEFAULT_CHUNK_THRESHOLD } from '../../utils/textSp
 
 export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
   const { t } = useTranslation();
+  const [prevText, setPrevText] = useState(text);
   const [isExpanded, setIsExpanded] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState(null);
   const [activeChunkIndex, setActiveChunkIndex] = useState(1);
@@ -13,6 +14,14 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
   const mountedRef = useRef(true);
   const dispatchTokenRef = useRef(0);
   const copiedTimerRef = useRef(null);
+
+  if (text !== prevText) {
+    setPrevText(text);
+    setIsDispatching(false);
+    setDispatchStep(0);
+    setActiveChunkIndex(1);
+    setCopiedIndex(null);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -26,10 +35,6 @@ export function TextChunkSplitter({ text, onCopyChunk, showToast }) {
   useEffect(() => {
     // Cancel any in-flight sequential dispatch when source text switches.
     dispatchTokenRef.current += 1;
-    setIsDispatching(false);
-    setDispatchStep(0);
-    setActiveChunkIndex(1);
-    setCopiedIndex(null);
   }, [text]);
 
   const chunks = useMemo(() => {

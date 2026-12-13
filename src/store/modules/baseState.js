@@ -1,4 +1,4 @@
-import { buildItemDerivations } from './itemsIndex';
+import { buildItemDerivations } from './itemsIndex.js';
 
 export const createBaseState = ({
   initialHistorySnapshot,
@@ -19,7 +19,7 @@ export const createBaseState = ({
     deletedItemIds: [],
 
     // ========== 右栏面板状态机 ==========
-    // 'idle' | 'preview' | 'compare' | 'timeline'
+    // 'idle' | 'preview' | 'compare'
     panelMode: 'idle',
     previewItem: null,
     previewReturnMode: 'preview',
@@ -27,16 +27,6 @@ export const createBaseState = ({
     compareCandidateIds: [],
     compareItemIds: [],
     compareSourceItems: [],
-
-    // ========== 时间旅行状态 ==========
-    timelineDate: 'today', // 'today' | 'yesterday'
-    timelineItems: [],
-    timelineSummary: null,
-    timelineSummaryLoading: false,
-    timelineSummaryError: null,
-    timelineLoading: false,
-    timelineError: null,
-    timelineSummaryCache: {},
 
     // ========== 搜索/筛选 ==========
     searchQuery: '',
@@ -67,7 +57,7 @@ export const createBaseState = ({
     isAlwaysOnTop: false,
     isOrderLocked: false,
     isMiniMode: false,
-    workbenchPanelBeforeMini: null,
+    rightPanelBeforeMini: null,
 
     // ========== 配置 ==========
     aiEnabled: false,
@@ -76,7 +66,7 @@ export const createBaseState = ({
     lockStatusLoaded: false,
     isLocked: true,
     hasPassword: false,
-    workbenchPanelEnabled: true,
+    rightPanelEnabled: true,
     historyStreamEnabled,
     autoPasteOnDoubleClick: false,
     copyOnSelectEnabled: false,
@@ -93,7 +83,6 @@ export const createBaseState = ({
     cleanupMaxItems: 50000,
     cleanupMaxAgeDays: 90,
     startupFavoritesViewEnabled: false,
-    autoLayoutSwitchEnabled: true,
     textChunkSplitterEnabled: false,
 
     // ========== 备注编辑 ==========
@@ -121,7 +110,6 @@ export const createBaseState = ({
     shareError: null,
     sharePendingConfirm: false,
     sharePendingData: null,
-    sharePendingProvider: null,
     shareConfig: null,
 
     // ========== 邮件中继 ==========

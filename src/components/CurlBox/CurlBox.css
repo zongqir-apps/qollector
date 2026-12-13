@@ -1,14 +1,29 @@
 .curl-box {
+  --curl-get-bg: rgba(52, 199, 89, 0.16);
+  --curl-get-fg: #34c759;
+  --curl-get-border: rgba(52, 199, 89, 0.3);
+  --curl-post-bg: rgba(0, 122, 255, 0.16);
+  --curl-post-fg: #007aff;
+  --curl-post-border: rgba(0, 122, 255, 0.3);
+  --curl-put-bg: rgba(255, 149, 0, 0.16);
+  --curl-put-fg: #ff9500;
+  --curl-put-border: rgba(255, 149, 0, 0.3);
+  --curl-delete-bg: rgba(255, 59, 48, 0.16);
+  --curl-delete-fg: #ff3b30;
+  --curl-delete-border: rgba(255, 59, 48, 0.3);
+  --curl-patch-bg: rgba(175, 82, 222, 0.16);
+  --curl-patch-fg: #af52de;
+  --curl-patch-border: rgba(175, 82, 222, 0.3);
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-bottom: 14px;
   padding: 12px;
-  background: var(--bg-secondary, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
   font-size: 13px;
-  transition: all 0.18s ease-out;
+  transition: all var(--motion-base) var(--ease-standard);
 }
 
 /* Header & Meta */
@@ -39,33 +54,33 @@
 }
 
 .curl-method-badge.method-get {
-  background: rgba(52, 199, 89, 0.16);
-  color: #34c759;
-  border: 1px solid rgba(52, 199, 89, 0.3);
+  background: var(--curl-get-bg);
+  color: var(--curl-get-fg);
+  border: 1px solid var(--curl-get-border);
 }
 
 .curl-method-badge.method-post {
-  background: rgba(0, 122, 255, 0.16);
-  color: #007aff;
-  border: 1px solid rgba(0, 122, 255, 0.3);
+  background: var(--curl-post-bg);
+  color: var(--curl-post-fg);
+  border: 1px solid var(--curl-post-border);
 }
 
 .curl-method-badge.method-put {
-  background: rgba(255, 149, 0, 0.16);
-  color: #ff9500;
-  border: 1px solid rgba(255, 149, 0, 0.3);
+  background: var(--curl-put-bg);
+  color: var(--curl-put-fg);
+  border: 1px solid var(--curl-put-border);
 }
 
 .curl-method-badge.method-delete {
-  background: rgba(255, 59, 48, 0.16);
-  color: #ff3b30;
-  border: 1px solid rgba(255, 59, 48, 0.3);
+  background: var(--curl-delete-bg);
+  color: var(--curl-delete-fg);
+  border: 1px solid var(--curl-delete-border);
 }
 
 .curl-method-badge.method-patch {
-  background: rgba(175, 82, 222, 0.16);
-  color: #af52de;
-  border: 1px solid rgba(175, 82, 222, 0.3);
+  background: var(--curl-patch-bg);
+  color: var(--curl-patch-fg);
+  border: 1px solid var(--curl-patch-border);
 }
 
 .curl-endpoint {
@@ -110,7 +125,7 @@
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   cursor: pointer;
-  transition: all 0.15s ease-out;
+  transition: all var(--motion-snappy) var(--ease-standard);
   white-space: nowrap;
 }
 
@@ -121,9 +136,9 @@
 }
 
 .curl-action-btn.primary {
-  color: #ffffff;
-  background: var(--accent-color, #007aff);
-  border-color: var(--accent-color, #007aff);
+  color: var(--text-on-accent);
+  background: var(--accent-color);
+  border-color: var(--accent-color);
 }
 
 .curl-action-btn.primary:hover {
@@ -131,8 +146,8 @@
 }
 
 .curl-action-btn.primary.active {
-  background: #0056b3;
-  border-color: #0056b3;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 /* Runner Panel */
@@ -142,7 +157,7 @@
   gap: 10px;
   margin-top: 6px;
   padding-top: 10px;
-  border-top: 1px dashed var(--border-color, rgba(255, 255, 255, 0.1));
+  border-top: 1px dashed var(--border-color);
 }
 
 .curl-runner-topbar {
@@ -157,7 +172,7 @@
   gap: 6px;
   font-weight: 600;
   font-size: 12px;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.8));
+  color: var(--text-secondary);
 }
 
 .curl-runner-reset-btn {
@@ -166,16 +181,16 @@
   gap: 4px;
   background: none;
   border: none;
-  color: var(--text-tertiary, rgba(255, 255, 255, 0.5));
+  color: var(--text-tertiary);
   font-size: 11px;
   cursor: pointer;
   padding: 2px 4px;
   border-radius: 4px;
-  transition: color 0.15s ease;
+  transition: color var(--motion-snappy) var(--ease-standard);
 }
 
 .curl-runner-reset-btn:hover {
-  color: var(--text-primary, #ffffff);
+  color: var(--text-primary);
 }
 
 /* URL Row */
@@ -212,7 +227,7 @@
 }
 
 .curl-runner-url-input:focus {
-  border-color: var(--accent-color, #007aff);
+  border-color: var(--accent-color);
 }
 
 .curl-runner-send-btn {
@@ -221,14 +236,14 @@
   gap: 6px;
   padding: 6px 12px;
   border-radius: 6px;
-  background: #34c759;
-  color: #ffffff;
+  background: var(--color-success);
+  color: var(--text-on-accent);
   border: none;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: filter 0.15s ease;
+  transition: filter var(--motion-snappy) var(--ease-standard);
 }
 
 .curl-runner-send-btn:hover:not(:disabled) {
@@ -256,7 +271,7 @@
 .curl-runner-section-header .section-title {
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.7));
+  color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
@@ -278,7 +293,7 @@
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .curl-runner-mini-btn:hover {
@@ -313,7 +328,7 @@
 }
 
 .curl-runner-body-textarea:focus {
-  border-color: var(--accent-color, #007aff);
+  border-color: var(--accent-color);
 }
 
 /* Headers Section */
@@ -354,28 +369,28 @@
 }
 
 .curl-header-input:focus {
-  border-color: var(--accent-color, #007aff);
+  border-color: var(--accent-color);
 }
 
 .curl-header-delete-btn {
   background: none;
   border: none;
-  color: var(--text-tertiary, rgba(255, 255, 255, 0.4));
+  color: var(--text-tertiary);
   cursor: pointer;
   padding: 4px;
   border-radius: 4px;
   display: inline-flex;
   align-items: center;
-  transition: color 0.15s ease;
+  transition: color var(--motion-snappy) var(--ease-standard);
 }
 
 .curl-header-delete-btn:hover {
-  color: #ff3b30;
+  color: var(--color-danger);
 }
 
 .curl-runner-empty-headers {
   font-size: 11px;
-  color: var(--text-tertiary, rgba(255, 255, 255, 0.4));
+  color: var(--text-tertiary);
   padding: 6px 0;
 }
 
@@ -385,7 +400,7 @@
   flex-direction: column;
   gap: 6px;
   padding-top: 10px;
-  border-top: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+  border-top: 1px solid var(--border-color);
 }
 
 .curl-runner-response-header {
@@ -412,22 +427,22 @@
 }
 
 .response-status-badge.status-success {
-  background: rgba(52, 199, 89, 0.18);
-  color: #34c759;
+  background: var(--state-success-bg);
+  color: var(--state-success-fg);
 }
 
 .response-status-badge.status-warning {
-  background: rgba(255, 149, 0, 0.18);
-  color: #ff9500;
+  background: var(--state-warning-bg);
+  color: var(--state-warning-fg);
 }
 
 .response-status-badge.status-error {
-  background: rgba(255, 59, 48, 0.18);
-  color: #ff3b30;
+  background: var(--state-error-bg);
+  color: var(--state-error-fg);
 }
 
 .response-metric-item {
-  color: var(--text-secondary, rgba(255, 255, 255, 0.65));
+  color: var(--text-secondary);
 }
 
 .curl-runner-error-banner {
@@ -436,9 +451,9 @@
   gap: 6px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: rgba(255, 59, 48, 0.12);
-  border: 1px solid rgba(255, 59, 48, 0.25);
-  color: #ff453a;
+  background: var(--state-error-bg);
+  border: 1px solid var(--state-error-border);
+  color: var(--state-error-fg);
   font-size: 12px;
 }
 
@@ -462,7 +477,7 @@
 }
 
 .spin-icon {
-  animation: curl-spin 1s linear infinite;
+  animation: curl-spin var(--motion-toast) var(--ease-linear) infinite;
 }
 
 @keyframes curl-spin {

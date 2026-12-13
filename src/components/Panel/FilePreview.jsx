@@ -17,11 +17,21 @@ function formatFileSize(bytes) {
 
 function FilePreviewItem({ filePath }) {
   const { t } = useTranslation();
+  const [prevFilePath, setPrevFilePath] = useState(filePath);
   const [currentPath, setCurrentPath] = useState(filePath);
   const [pathStack, setPathStack] = useState([]);
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(false);
+  const [previewState, setPreviewState] = useState({
+    path: null,
+    data: null,
+    error: false,
+  });
   const folderClickTimerRef = useRef(null);
+
+  if (filePath !== prevFilePath) {
+    setPrevFilePath(filePath);
+    setCurrentPath(filePath);
+    setPathStack([]);
+  }
 
   const clearFolderClickTimer = useCallback(() => {
     if (!folderClickTimerRef.current) return;
@@ -33,23 +43,28 @@ function FilePreviewItem({ filePath }) {
 
   useEffect(() => {
     clearFolderClickTimer();
-    setCurrentPath(filePath);
-    setPathStack([]);
-    setData(null);
-    setError(false);
   }, [filePath, clearFolderClickTimer]);
 
   useEffect(() => {
     let cancelled = false;
-    setData(null);
-    setError(false);
 
     invoke('preview_file', { filePath: currentPath })
-      .then(result => { if (!cancelled) setData(result); })
-      .catch(() => { if (!cancelled) setError(true); });
+      .then((result) => {
+        if (!cancelled) {
+          setPreviewState({ path: currentPath, data: result, error: false });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPreviewState({ path: currentPath, data: null, error: true });
+        }
+      });
 
     return () => { cancelled = true; };
   }, [currentPath]);
+
+  const data = previewState.path === currentPath ? previewState.data : null;
+  const error = previewState.path === currentPath ? previewState.error : false;
 
   const handleOpenFile = useCallback(async (path) => {
     try {

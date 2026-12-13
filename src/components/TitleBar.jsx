@@ -14,7 +14,7 @@ import {
   Minimize2,
 } from 'lucide-react';
 import useAppStore from '../store/useAppStore';
-import { isEditableElement } from '../utils/domHelpers';
+import { hasActiveModalOverlay, isEditableElement } from '../utils/domHelpers';
 import {
   GLASS_MAX,
   GLASS_MIN,
@@ -36,7 +36,6 @@ function TitleBar({
   onSelectViewMode,
 }) {
   const { t } = useTranslation();
-  const panelMode = useAppStore(s => s.panelMode);
   const hasPassword = useAppStore(s => s.hasPassword);
   const toggleOrderLocked = useAppStore(s => s.toggleOrderLocked);
   const lockAppState = useAppStore(s => s.lockAppState);
@@ -115,6 +114,8 @@ function TitleBar({
 
   useEffect(() => {
     const handleShortcut = (event) => {
+      if (event.isComposing || event.nativeEvent?.isComposing) return;
+      if (hasActiveModalOverlay()) return;
       if (isEditableElement(event.target)) return;
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'l') {
         event.preventDefault();
@@ -182,20 +183,11 @@ function TitleBar({
     hideTimerRef.current = setTimeout(() => setShowIndicator(false), 800);
   }, []);
 
-  const modeBadgeText = (!isMiniMode && panelMode === 'timeline')
-    ? t('titlebar.modeTimeline')
-    : null;
-
   return (
     <div className="titlebar" onWheel={handleWheel}>
       <div className="titlebar-drag-area" data-tauri-drag-region>
         <div className="titlebar-brand">
           <div className="titlebar-mode-cluster" data-tauri-drag-region="false">
-            {modeBadgeText && (
-              <span className={`titlebar-mode-pill ${isMiniMode ? 'mini' : 'normal'}`}>
-                {modeBadgeText}
-              </span>
-            )}
             {isMiniMode && (
               <button
                 type="button"

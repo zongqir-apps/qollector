@@ -5,8 +5,9 @@ function PdfPreview({ src }) {
   const { t } = useTranslation();
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
-  const [error, setError] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [renderStatus, setRenderStatus] = useState({ src: null, error: false });
+  const loading = renderStatus.src !== src;
+  const error = renderStatus.src === src ? renderStatus.error : false;
 
   useEffect(() => {
     let cancelled = false;
@@ -14,12 +15,10 @@ function PdfPreview({ src }) {
     let loadingTask = null;
     let renderTask = null;
 
-    setLoading(true);
-    setError(false);
-
     (async () => {
       try {
         const pdfjsLib = await import('pdfjs-dist');
+        if (cancelled) return;
         pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
           'pdfjs-dist/build/pdf.worker.mjs',
           import.meta.url,
@@ -71,11 +70,19 @@ function PdfPreview({ src }) {
         });
         await renderTask.promise;
 
-        if (!cancelled) setLoading(false);
+        // Release PDF document & worker memory immediately after first-page rasterization.
+        const docToDestroy = pdfDoc;
+        pdfDoc = null;
+        if (docToDestroy) {
+          void docToDestroy.destroy().catch(() => {});
+        }
+
+        if (!cancelled) {
+          setRenderStatus({ src, error: false });
+        }
       } catch {
         if (!cancelled) {
-          setError(true);
-          setLoading(false);
+          setRenderStatus({ src, error: true });
         }
       }
     })();

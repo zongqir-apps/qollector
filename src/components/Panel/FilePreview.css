@@ -2,8 +2,8 @@
   margin-bottom: 12px;
   border-radius: 8px;
   overflow: hidden;
-  background: var(--bg-secondary, rgba(255,255,255,0.03));
-  border: 1px solid var(--border-light, rgba(255,255,255,0.06));
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
 }
 
 .file-preview-header {
@@ -13,7 +13,7 @@
   padding: 8px 10px;
   font-size: 12px;
   color: var(--text-secondary);
-  border-bottom: 1px solid var(--border-light, rgba(255,255,255,0.06));
+  border-bottom: 1px solid var(--border-light);
 }
 
 .file-preview-header .file-name {
@@ -148,19 +148,19 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid var(--border-light, rgba(255,255,255,0.08));
-  background: var(--bg-secondary, rgba(255,255,255,0.03));
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
   color: var(--text-secondary);
   border-radius: 6px;
   padding: 4px 8px;
   font-size: 12px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s ease;
+  transition: background var(--motion-snappy) var(--ease-standard);
 }
 
 .directory-nav-back:hover:not(:disabled) {
-  background: var(--bg-hover, rgba(255,255,255,0.05));
+  background: var(--bg-hover);
 }
 
 .directory-nav-back:disabled {
@@ -217,13 +217,13 @@
   padding: 6px 8px;
   border-radius: 4px;
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background var(--motion-snappy) var(--ease-standard);
   font-size: 12px;
   user-select: none;
 }
 
 .directory-item:hover {
-  background: var(--bg-hover, rgba(255,255,255,0.05));
+  background: var(--bg-hover);
 }
 
 .directory-item-folder .directory-item-name {

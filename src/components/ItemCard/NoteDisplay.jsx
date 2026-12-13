@@ -11,13 +11,25 @@ function NoteDisplay({
 }) {
   const { t } = useTranslation();
   const noteTextRef = useRef(null);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [canExpand, setCanExpand] = useState(false);
-  const [hasExpandedOverflow, setHasExpandedOverflow] = useState(false);
+  const [expandedItemId, setExpandedItemId] = useState(null);
+  const [overflowMeasure, setOverflowMeasure] = useState({
+    key: '',
+    canExpand: false,
+    hasExpandedOverflow: false,
+  });
 
-  useEffect(() => {
-    setIsExpanded(false);
-  }, [item?.id]);
+  const currentItemId = item?.id ?? null;
+  const isExpanded = Boolean(currentItemId && expandedItemId === currentItemId);
+  const canMeasureOverflow = variant === 'preview' && editingNoteId !== currentItemId && Boolean(item?.user_note);
+  const overflowMeasureKey = canMeasureOverflow
+    ? `${currentItemId}:${item?.user_note ?? ''}:${isExpanded ? '1' : '0'}`
+    : '';
+  const canExpand = canMeasureOverflow && overflowMeasure.key === overflowMeasureKey
+    ? overflowMeasure.canExpand
+    : false;
+  const hasExpandedOverflow = canMeasureOverflow && overflowMeasure.key === overflowMeasureKey
+    ? overflowMeasure.hasExpandedOverflow
+    : false;
 
   useEffect(() => {
     if (typeof onPreviewStateChange === 'function') {
@@ -30,37 +42,33 @@ function NoteDisplay({
   }, [canExpand, hasExpandedOverflow, isExpanded, onPreviewStateChange]);
 
   useLayoutEffect(() => {
-    if (variant !== 'preview' || editingNoteId === item?.id || !item?.user_note) {
-      setCanExpand(false);
-      setHasExpandedOverflow(false);
-      return undefined;
-    }
+    if (!canMeasureOverflow) return undefined;
 
     const element = noteTextRef.current;
-    if (!element) {
-      setCanExpand(false);
-      setHasExpandedOverflow(false);
-      return undefined;
-    }
+    if (!element) return undefined;
 
+    let rafId = 0;
     const checkOverflow = () => {
       const hasOverflow = element.scrollHeight - element.clientHeight > 2;
-      if (isExpanded) {
-        setCanExpand(true);
-        setHasExpandedOverflow(hasOverflow);
-        return;
-      }
-      setCanExpand(hasOverflow);
-      setHasExpandedOverflow(false);
+      setOverflowMeasure({
+        key: overflowMeasureKey,
+        canExpand: isExpanded ? true : hasOverflow,
+        hasExpandedOverflow: isExpanded ? hasOverflow : false,
+      });
     };
 
-    checkOverflow();
+    rafId = requestAnimationFrame(checkOverflow);
 
-    if (typeof ResizeObserver === 'undefined') return undefined;
+    if (typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(rafId);
+    }
     const observer = new ResizeObserver(checkOverflow);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [editingNoteId, item?.id, item?.user_note, variant, isExpanded]);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [canMeasureOverflow, overflowMeasureKey, isExpanded]);
 
   const textareaRef = useRef(null);
 
@@ -84,6 +92,7 @@ function NoteDisplay({
           rows={variant === 'preview' ? 6 : 2}
           placeholder={variant === 'preview' ? t('edit.noteContentPlaceholder', '输入备注内容...') : t('edit.notePlaceholder')}
           onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               e.stopPropagation();
               onSaveNote(item);
@@ -153,7 +162,7 @@ function NoteDisplay({
                 className="note-toggle-btn"
                 onClick={(event) => {
                   event.stopPropagation();
-                  setIsExpanded((current) => !current);
+                  setExpandedItemId((current) => (current === currentItemId ? null : currentItemId));
                 }}
               >
                 {isExpanded ? t('item.collapse') : t('item.expand')}

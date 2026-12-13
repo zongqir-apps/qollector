@@ -16,7 +16,6 @@ import {
   createSelectionActions,
   createShareActions,
   createTagActions,
-  createTimelineActions,
   createUiActions,
   createUpdaterActions,
   SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
@@ -43,8 +42,6 @@ const useAppStore = create((set, get) => ({
     historyStreamEnabled: initialHistoryStreamEnabled,
   }),
   ...createPanelActions(set, get),
-
-  ...createTimelineActions(set, get),
 
   ...createPanelVisibilityActions(set, get),
 

@@ -1,6 +1,7 @@
-import { normalizeCopyFeedbackSource } from './copyFeedback';
-import { buildItemDerivations } from './itemsIndex';
-import { TOUR_COMPLETED_STORAGE_KEY } from '../../constants/storageKeys';
+import { normalizeCopyFeedbackSource } from './copyFeedback.js';
+import { buildItemDerivations } from './itemsIndex.js';
+import { clearCodeDetectionCache } from '../../services/codeDetectionService.js';
+import { TOUR_COMPLETED_STORAGE_KEY } from '../../constants/storageKeys.js';
 
 const GENERAL_SETTING_KEYS = new Set([
   'startupFavoritesViewEnabled',
@@ -25,15 +26,53 @@ export const createUiActions = (set) => ({
   toggleOrderLocked: () => set((state) => ({ isOrderLocked: !state.isOrderLocked })),
   setIsOrderLocked: (v) => set({ isOrderLocked: Boolean(v) }),
   setIsMiniMode: (v) => set({ isMiniMode: v }),
-  setWorkbenchPanelBeforeMini: (v) => set({ workbenchPanelBeforeMini: v }),
+  setRightPanelBeforeMini: (v) => set({ rightPanelBeforeMini: v }),
   setIsLocked: (v) => set({ isLocked: v }),
   setHasPassword: (v) => set({ hasPassword: Boolean(v) }),
-  lockAppState: () => set({
-    showSettings: false,
-    isLocked: true,
-    hasPassword: true,
-    lockStatusLoaded: true,
-  }),
+  lockAppState: () => {
+    clearCodeDetectionCache();
+    set((state) => ({
+      showSettings: false,
+      settingsInitialTab: null,
+      showEditModal: false,
+      editingItem: null,
+      editModalInitialFocus: null,
+      tourActive: false,
+      isLocked: true,
+      hasPassword: true,
+      lockStatusLoaded: true,
+      items: [],
+      ...buildItemDerivations([]),
+      hasMore: false,
+      loading: false,
+      loadingMore: false,
+      focusedIndex: -1,
+      selectedItemIds: [],
+      panelMode: 'idle',
+      previewItem: null,
+      previewReturnMode: 'preview',
+      compareCandidateIds: [],
+      compareItemIds: [],
+      compareSourceItems: [],
+      searchQuery: '',
+      debouncedSearchQuery: '',
+      collectionSearchQuery: '',
+      editingNoteId: null,
+      editNote: '',
+      addingTagItemId: null,
+      newTagInput: '',
+      shareModalItem: null,
+      shareResult: null,
+      sharePendingConfirm: false,
+      sharePendingData: null,
+      shareConfig: null,
+      emailRelayConfig: null,
+      emailRelayEnabled: false,
+      copiedItemId: null,
+      copyFeedbackSource: null,
+      itemsRevision: (state.itemsRevision || 0) + 1,
+    }));
+  },
   patchGeneralSettings: (patch) => {
     if (!patch || typeof patch !== 'object') return;
     const safePatch = {};

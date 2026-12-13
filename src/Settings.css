@@ -1,5 +1,62 @@
 /* ========== macOS System Preferences 风格设置面板 ========== */
 
+:root {
+  --settings-control-highlight: rgba(255, 255, 255, 0.35);
+  --settings-control-highlight-sm: rgba(255, 255, 255, 0.32);
+  --settings-control-highlight-hover: rgba(255, 255, 255, 0.45);
+  --settings-control-shadow: rgba(0, 0, 0, 0.08);
+  --settings-control-shadow-hover: rgba(0, 0, 0, 0.12);
+  --settings-control-shadow-inset: rgba(0, 0, 0, 0.12);
+  --settings-control-inset-soft: rgba(0, 0, 0, 0.06);
+  --settings-select-bg-top: rgba(255, 255, 255, 0.78);
+  --settings-select-bg-bottom: rgba(255, 255, 255, 0.5);
+  --settings-select-active-top: rgba(255, 255, 255, 0.52);
+  --settings-select-active-bottom: rgba(255, 255, 255, 0.35);
+  --settings-select-divider-top: rgba(0, 0, 0, 0.12);
+  --settings-select-divider-bottom: rgba(0, 0, 0, 0.08);
+  --settings-reset-bg-top: rgba(255, 255, 255, 0.72);
+  --settings-reset-bg-bottom: rgba(255, 255, 255, 0.48);
+  --settings-reset-hover-top: rgba(255, 255, 255, 0.86);
+  --settings-reset-hover-bottom: rgba(255, 255, 255, 0.62);
+  --settings-reset-highlight: rgba(255, 255, 255, 0.8);
+  --settings-reset-highlight-hover: rgba(255, 255, 255, 0.9);
+  --settings-toggle-knob-shadow: rgba(0, 0, 0, 0.15);
+  --settings-toggle-knob-ring: rgba(0, 0, 0, 0.04);
+  --settings-pro-badge-end: #5856d6;
+  --settings-clear-zone-border: rgba(255, 59, 48, 0.18);
+  --settings-clear-zone-bg: rgba(255, 59, 48, 0.04);
+  --settings-clear-zone-fg: #d83a32;
+}
+
+:root.dark-mode {
+  --settings-dark-surface: rgba(255, 255, 255, 0.08);
+  --settings-dark-surface-hover: rgba(255, 255, 255, 0.12);
+  --settings-dark-surface-hover-soft: rgba(255, 255, 255, 0.11);
+  --settings-dark-surface-active: rgba(255, 255, 255, 0.06);
+  --settings-dark-surface-disabled: rgba(255, 255, 255, 0.05);
+  --settings-dark-border: rgba(255, 255, 255, 0.12);
+  --settings-dark-border-strong: rgba(255, 255, 255, 0.14);
+  --settings-dark-border-pill: rgba(255, 255, 255, 0.16);
+  --settings-dark-border-disabled: rgba(255, 255, 255, 0.1);
+  --settings-dark-highlight: rgba(255, 255, 255, 0.04);
+  --settings-dark-highlight-xs: rgba(255, 255, 255, 0.03);
+  --settings-dark-highlight-hover: rgba(255, 255, 255, 0.06);
+  --settings-dark-highlight-reset: rgba(255, 255, 255, 0.1);
+  --settings-dark-highlight-reset-hover: rgba(255, 255, 255, 0.16);
+  --settings-dark-shadow: rgba(0, 0, 0, 0.3);
+  --settings-dark-shadow-md: rgba(0, 0, 0, 0.35);
+  --settings-dark-shadow-strong: rgba(0, 0, 0, 0.4);
+  --settings-dark-shadow-reset: rgba(0, 0, 0, 0.32);
+  --settings-dark-divider-top: rgba(255, 255, 255, 0.04);
+  --settings-dark-divider-bottom: rgba(255, 255, 255, 0.02);
+  --settings-dark-option-fg: #eef2f7;
+  --settings-dark-option-bg: #21262d;
+  --settings-dark-placeholder: rgba(255, 255, 255, 0.45);
+  --settings-clear-zone-border: rgba(255, 107, 99, 0.28);
+  --settings-clear-zone-bg: rgba(255, 107, 99, 0.09);
+  --settings-clear-zone-fg: #ff9f97;
+}
+
 /* 遮罩层 */
 .settings-overlay {
   position: fixed;
@@ -260,11 +317,11 @@
 }
 
 .input-access-probe-result.success {
-  border-color: color-mix(in srgb, var(--success-color, #2f9e44) 45%, var(--border-light));
+  border-color: color-mix(in srgb, var(--state-success-fg) 45%, var(--border-light));
 }
 
 .input-access-probe-result.error {
-  border-color: color-mix(in srgb, var(--danger-color, #d94841) 45%, var(--border-light));
+  border-color: color-mix(in srgb, var(--state-error-fg) 45%, var(--border-light));
 }
 
 .input-access-probe-result strong {
@@ -294,15 +351,15 @@
 }
 
 .chat-context-probe-result.success {
-  border-color: color-mix(in srgb, var(--success-color, #2f9e44) 45%, var(--border-light));
+  border-color: color-mix(in srgb, var(--state-success-fg) 45%, var(--border-light));
 }
 
 .chat-context-probe-result.warning {
-  border-color: color-mix(in srgb, var(--warning-color, #f59f00) 45%, var(--border-light));
+  border-color: color-mix(in srgb, var(--state-warning-fg) 45%, var(--border-light));
 }
 
 .chat-context-probe-result.error {
-  border-color: color-mix(in srgb, var(--danger-color, #d94841) 45%, var(--border-light));
+  border-color: color-mix(in srgb, var(--state-error-fg) 45%, var(--border-light));
 }
 
 .chat-context-probe-result strong {
@@ -399,11 +456,11 @@
   border-radius: 6px;
   padding: 6px 8px 6px 4px;
   margin: 0 -4px;
-  transition: background-color 0.15s ease;
+  transition: background-color var(--motion-snappy) var(--ease-standard);
 }
 
 .collapsible-title:hover {
-  background-color: var(--hover-bg, rgba(128, 128, 128, 0.1));
+  background-color: var(--bg-hover);
 }
 
 .collapsible-title svg {
@@ -463,12 +520,12 @@
   border: 1px solid var(--border-light);
   border-radius: 8px;
   font-size: 13px;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
   background: var(--bg-input);
   color: var(--text-primary);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.35),
-    0 0.5px 1.5px rgba(0, 0, 0, 0.08);
+    inset 0 1px 0 var(--settings-control-highlight),
+    0 0.5px 1.5px var(--settings-control-shadow);
 }
 
 .setting-select {
@@ -480,11 +537,11 @@
   font-weight: 510;
   letter-spacing: 0.01em;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.5) 100%),
+    linear-gradient(180deg, var(--settings-select-bg-top) 0%, var(--settings-select-bg-bottom) 100%),
     var(--bg-input);
   background-image:
     url("data:image/svg+xml,%3Csvg width='9' height='13' viewBox='0 0 9 13' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1.5 4.25L4.5 1.25L7.5 4.25' stroke='%23888' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M1.5 8.75L4.5 11.75L7.5 8.75' stroke='%23888' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.08));
+    linear-gradient(to bottom, var(--settings-select-divider-top), var(--settings-select-divider-bottom));
   background-repeat: no-repeat, no-repeat;
   background-size: 9px 13px, 1px 58%;
   background-position: right 10px center, right 28px center;
@@ -495,15 +552,15 @@
 .setting-select:hover {
   border-color: var(--accent-medium);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 1px 2px rgba(0, 0, 0, 0.12);
+    inset 0 1px 0 var(--settings-control-highlight-hover),
+    0 1px 2px var(--settings-control-shadow-hover);
 }
 
 .setting-select:active {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.35) 100%),
+    linear-gradient(180deg, var(--settings-select-active-top) 0%, var(--settings-select-active-bottom) 100%),
     var(--bg-input);
-  box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 1px 1.5px var(--settings-control-shadow-inset);
 }
 
 .setting-select option {
@@ -549,8 +606,8 @@
   margin-left: auto;
   background: var(--modal-bg);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    0 0.5px 1.2px rgba(0, 0, 0, 0.08);
+    inset 0 1px 0 var(--settings-control-highlight-sm),
+    0 0.5px 1.2px var(--settings-control-shadow);
 }
 
 .sg-row .setting-select {
@@ -560,7 +617,7 @@
   padding-right: 28px;
   background-image:
     url("data:image/svg+xml,%3Csvg width='8' height='12' viewBox='0 0 8 12' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1.25 3.75L4 1L6.75 3.75' stroke='%23888' stroke-width='1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M1.25 8.25L4 11L6.75 8.25' stroke='%23888' stroke-width='1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.08));
+    linear-gradient(to bottom, var(--settings-select-divider-top), var(--settings-select-divider-bottom));
   background-repeat: no-repeat, no-repeat;
   background-size: 8px 12px, 1px 56%;
   background-position: right 9px center, right 24px center;
@@ -568,15 +625,15 @@
 
 .sg-row .setting-select:active,
 .sg-row .setting-input-small:active {
-  box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 1px 1.5px var(--settings-control-shadow-inset);
 }
 
 .sg-row .setting-select:hover,
 .sg-row .setting-input-small:hover {
   border-color: var(--accent-medium);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    0 1px 2px rgba(0, 0, 0, 0.1);
+    inset 0 1px 0 var(--settings-control-highlight-hover),
+    0 1px 2px var(--settings-control-shadow-hover);
 }
 
 .sg-row .setting-select option {
@@ -624,10 +681,10 @@
   border-radius: 6px;
   font-size: 13px;
   text-align: center;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
   background: var(--bg-input);
   color: var(--text-primary);
-  box-shadow: inset 0 0.5px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: inset 0 0.5px 2px var(--settings-control-inset-soft);
 }
 
 .setting-input-small:focus {
@@ -642,12 +699,12 @@
   border-radius: 6px;
   font-size: 13px;
   text-align: right;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
   background: var(--bg-input);
   color: var(--accent-color);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    0 0.5px 1px rgba(0, 0, 0, 0.08);
+    inset 0 1px 0 var(--settings-control-highlight-sm),
+    0 0.5px 1px var(--settings-control-shadow);
 }
 
 .shortcut-input:focus {
@@ -676,7 +733,7 @@
   cursor: pointer;
   color: var(--accent-color);
   background: var(--accent-light);
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .shortcut-record-btn:hover:not(:disabled) {
@@ -684,8 +741,8 @@
 }
 
 .shortcut-record-btn.recording {
-  color: #b42318;
-  background: #fee4e2;
+  color: var(--state-error-fg);
+  background: var(--state-error-bg);
 }
 
 .shortcut-record-btn:disabled {
@@ -713,23 +770,23 @@
   cursor: pointer;
   color: var(--text-secondary);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.48) 100%),
+    linear-gradient(180deg, var(--settings-reset-bg-top) 0%, var(--settings-reset-bg-bottom) 100%),
     var(--bg-input);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 0.5px 1.2px rgba(0, 0, 0, 0.08);
-  transition: all 0.15s ease;
+    inset 0 1px 0 var(--settings-reset-highlight),
+    0 0.5px 1.2px var(--settings-control-shadow);
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .shortcut-reset-btn:hover {
   color: var(--accent-color);
   border-color: var(--accent-medium);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.62) 100%),
+    linear-gradient(180deg, var(--settings-reset-hover-top) 0%, var(--settings-reset-hover-bottom) 100%),
     var(--bg-input);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(0, 0, 0, 0.12);
+    inset 0 1px 0 var(--settings-reset-highlight-hover),
+    0 1px 2px var(--settings-control-shadow-hover);
 }
 
 .shortcut-reset-btn:active {
@@ -741,7 +798,7 @@
   border-color: var(--accent-color);
   box-shadow:
     0 0 0 3px var(--accent-medium),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    inset 0 1px 0 var(--settings-reset-highlight-hover);
 }
 
 .shortcut-reset-btn:disabled {
@@ -782,8 +839,8 @@
   background: var(--btn-hover-bg);
   border-radius: 11px;
   cursor: pointer;
-  transition: background 0.2s ease;
-  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06);
+  transition: background var(--motion-base) var(--ease-standard);
+  box-shadow: inset 0 0.5px 1px var(--settings-control-inset-soft);
 }
 
 .toggle-slider::before {
@@ -793,10 +850,10 @@
   height: 18px;
   left: 2px;
   top: 2px;
-  background: white;
+  background: var(--text-on-accent);
   border-radius: 50%;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  transition: transform var(--motion-base) var(--ease-emphasized);
+  box-shadow: 0 1px 3px var(--settings-toggle-knob-shadow), 0 0 0 0.5px var(--settings-toggle-knob-ring);
 }
 
 .toggle-switch input:checked + .toggle-slider {
@@ -818,7 +875,7 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
   white-space: nowrap;
 }
 
@@ -848,18 +905,18 @@
 }
 
 .test-btn.danger {
-  background: rgba(255, 59, 48, 0.08);
-  color: #ff3b30;
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
 }
 
 .test-btn.danger:hover:not(:disabled) {
-  background: rgba(255, 59, 48, 0.15);
+  background: color-mix(in srgb, var(--color-danger) 15%, transparent);
 }
 
 /* 复制成功状态 */
 .test-btn.copy-done {
-  background: rgba(52, 199, 89, 0.1);
-  color: #34c759;
+  background: var(--state-success-bg);
+  color: var(--color-success);
   pointer-events: none;
 }
 
@@ -871,13 +928,13 @@
 }
 
 .test-result.success {
-  color: #34c759;
-  background: rgba(52, 199, 89, 0.1);
+  color: var(--color-success);
+  background: var(--state-success-bg);
 }
 
 .test-result.error {
-  color: #ff3b30;
-  background: rgba(255, 59, 48, 0.1);
+  color: var(--color-danger);
+  background: var(--state-error-bg);
 }
 
 .collector-upload-status {
@@ -913,9 +970,18 @@
   padding: 12px 20px;
   border-top: 0.5px solid var(--border-light);
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.settings-footer-error {
+  margin-top: 0;
+  margin-right: auto;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .cancel-btn {
@@ -927,7 +993,7 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .cancel-btn:hover {
@@ -937,18 +1003,18 @@
 .save-btn {
   padding: 6px 16px;
   background: var(--accent-color);
-  color: white;
+  color: var(--text-on-accent);
   border: none;
   border-radius: 6px;
   cursor: pointer;
   font-size: 12px;
   font-weight: 600;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .save-btn:hover {
   background: var(--accent-hover);
-  box-shadow: 0 1px 4px rgba(0, 122, 255, 0.2);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--accent-color) 20%, transparent);
 }
 
 .save-btn:active {
@@ -980,13 +1046,13 @@
 }
 
 .setting-warning {
-  color: #ff9500;
+  color: var(--color-warning);
   display: block;
   margin-top: 2px;
 }
 
 .setting-warning-inline {
-  color: #ff9500;
+  color: var(--color-warning);
   margin-left: 6px;
 }
 
@@ -995,8 +1061,8 @@
   margin-top: 14px;
   padding: 10px 12px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 59, 48, 0.18);
-  background: rgba(255, 59, 48, 0.04);
+  border: 1px solid var(--settings-clear-zone-border);
+  background: var(--settings-clear-zone-bg);
 }
 
 .clear-data-title {
@@ -1012,7 +1078,7 @@
   margin-top: 0;
   margin-bottom: 6px;
   padding: 0;
-  color: #d83a32;
+  color: var(--settings-clear-zone-fg);
   line-height: 1.45;
 }
 
@@ -1030,8 +1096,8 @@
   font-size: 9px;
   padding: 2px 5px;
   border-radius: 3px;
-  background: linear-gradient(135deg, var(--accent-color), #5856d6);
-  color: white;
+  background: linear-gradient(135deg, var(--accent-color), var(--settings-pro-badge-end));
+  color: var(--text-on-accent);
   font-weight: 600;
   letter-spacing: 0.04em;
   line-height: 1;
@@ -1045,9 +1111,9 @@
   font-size: 9px;
   padding: 2px 5px;
   border-radius: 3px;
-  background: color-mix(in srgb, #f59e0b 22%, transparent);
-  color: #b45309;
-  border: 1px solid color-mix(in srgb, #f59e0b 42%, transparent);
+  background: var(--state-warning-bg);
+  color: var(--state-warning-fg);
+  border: 1px solid var(--state-warning-border);
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1;
@@ -1094,48 +1160,48 @@
 
 .dark-mode .setting-select {
   color-scheme: dark;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface);
+  border-color: var(--settings-dark-border);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.04),
-    0 0.5px 1px rgba(0, 0, 0, 0.3);
+    inset 0 0.5px 0 var(--settings-dark-highlight),
+    0 0.5px 1px var(--settings-dark-shadow);
   background-image:
     url("data:image/svg+xml,%3Csvg width='9' height='13' viewBox='0 0 9 13' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1.5 4.25L4.5 1.25L7.5 4.25' stroke='%23A9A9AA' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M1.5 8.75L4.5 11.75L7.5 8.75' stroke='%23A9A9AA' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.02));
+    linear-gradient(to bottom, var(--settings-dark-divider-top), var(--settings-dark-divider-bottom));
   background-repeat: no-repeat, no-repeat;
   background-size: 9px 13px, 1px 58%;
   background-position: right 10px center, right 28px center;
 }
 
 .dark-mode .setting-select option {
-  color: #eef2f7;
-  background: #21262d;
+  color: var(--settings-dark-option-fg);
+  background: var(--settings-dark-option-bg);
 }
 
 .dark-mode .setting-input {
   color-scheme: dark;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface);
+  border-color: var(--settings-dark-border);
   color: var(--text-primary);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.04),
-    0 0.5px 1px rgba(0, 0, 0, 0.3);
+    inset 0 0.5px 0 var(--settings-dark-highlight),
+    0 0.5px 1px var(--settings-dark-shadow);
 }
 
 .dark-mode .setting-input::placeholder {
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--settings-dark-placeholder);
 }
 
 .dark-mode .setting-input:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface-hover);
   border-color: var(--accent-medium);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
-    0 1px 2px rgba(0, 0, 0, 0.4);
+    inset 0 0.5px 0 var(--settings-dark-highlight-hover),
+    0 1px 2px var(--settings-dark-shadow-strong);
 }
 
 .dark-mode .setting-input:focus {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface-hover);
   border-color: var(--accent-color);
   box-shadow:
     0 0 0 3px var(--accent-medium);
@@ -1143,8 +1209,8 @@
 
 .dark-mode .setting-input:disabled {
   opacity: 0.5;
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: var(--settings-dark-surface-disabled);
+  border-color: var(--settings-dark-border-disabled);
   box-shadow: none;
 }
 
@@ -1157,11 +1223,11 @@
 .dark-mode .shortcut-input {
   color-scheme: dark;
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface);
+  border-color: var(--settings-dark-border);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.03),
-    0 0.5px 1px rgba(0, 0, 0, 0.3);
+    inset 0 0.5px 0 var(--settings-dark-highlight-xs),
+    0 0.5px 1px var(--settings-dark-shadow);
 }
 
 @keyframes spin {
@@ -1170,16 +1236,16 @@
 }
 
 .spin-animation {
-  animation: spin 1s linear infinite;
+  animation: spin var(--motion-toast) var(--ease-linear) infinite;
 }
 
 .dark-mode .sg-row .setting-input-small:hover,
 .dark-mode .shortcut-input:hover {
-  background: rgba(255, 255, 255, 0.11);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: var(--settings-dark-surface-hover-soft);
+  border-color: var(--settings-dark-border-strong);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
-    0 1px 2px rgba(0, 0, 0, 0.35);
+    inset 0 0.5px 0 var(--settings-dark-highlight-hover),
+    0 1px 2px var(--settings-dark-shadow-md);
 }
 
 .dark-mode .sg-row .setting-input-small:focus,
@@ -1189,74 +1255,65 @@
 }
 
 .dark-mode .setting-select:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface-hover);
   border-color: var(--accent-medium);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
-    0 1px 2px rgba(0, 0, 0, 0.4);
+    inset 0 0.5px 0 var(--settings-dark-highlight-hover),
+    0 1px 2px var(--settings-dark-shadow-strong);
 }
 
 .dark-mode .setting-select:active {
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+  background: var(--settings-dark-surface-active);
+  box-shadow: inset 0 1px 2px var(--settings-dark-shadow);
 }
 
 .dark-mode .sg-row .setting-select {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface);
+  border-color: var(--settings-dark-border);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.04),
-    0 0.5px 1px rgba(0, 0, 0, 0.3);
+    inset 0 0.5px 0 var(--settings-dark-highlight),
+    0 0.5px 1px var(--settings-dark-shadow);
   background-image:
     url("data:image/svg+xml,%3Csvg width='8' height='12' viewBox='0 0 8 12' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1.25 3.75L4 1L6.75 3.75' stroke='%23A9A9AA' stroke-width='1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M1.25 8.25L4 11L6.75 8.25' stroke='%23A9A9AA' stroke-width='1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.02));
+    linear-gradient(to bottom, var(--settings-dark-divider-top), var(--settings-dark-divider-bottom));
   background-repeat: no-repeat, no-repeat;
   background-size: 8px 12px, 1px 56%;
   background-position: right 9px center, right 24px center;
 }
 
 .dark-mode .sg-row .setting-select:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--settings-dark-surface-hover);
   border-color: var(--accent-medium);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
-    0 1px 2px rgba(0, 0, 0, 0.4);
+    inset 0 0.5px 0 var(--settings-dark-highlight-hover),
+    0 1px 2px var(--settings-dark-shadow-strong);
 }
 
 .dark-mode .sg-row .setting-select:active {
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+  background: var(--settings-dark-surface-active);
+  box-shadow: inset 0 1px 2px var(--settings-dark-shadow);
 }
 
 .dark-mode .shortcut-reset-btn {
   color: var(--text-primary);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.05) 100%),
+    linear-gradient(180deg, var(--settings-dark-surface) 0%, var(--settings-dark-surface-disabled) 100%),
     var(--bg-input);
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: var(--settings-dark-border-strong);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.1),
-    0 0.5px 1px rgba(0, 0, 0, 0.32);
+    inset 0 0.5px 0 var(--settings-dark-highlight-reset),
+    0 0.5px 1px var(--settings-dark-shadow-reset);
 }
 
 .dark-mode .shortcut-reset-btn:hover {
   color: var(--accent-color);
   border-color: var(--accent-medium);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.08) 100%),
+    linear-gradient(180deg, var(--settings-dark-surface-hover) 0%, var(--settings-dark-surface) 100%),
     var(--bg-input);
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.16),
-    0 1px 2px rgba(0, 0, 0, 0.4);
-}
-
-.dark-mode .clear-data-zone {
-  border-color: rgba(255, 107, 99, 0.28);
-  background: rgba(255, 107, 99, 0.09);
-}
-
-.dark-mode .clear-data-warning {
-  color: #ff9f97;
+    inset 0 0.5px 0 var(--settings-dark-highlight-reset-hover),
+    0 1px 2px var(--settings-dark-shadow-strong);
 }
 
 /* ---- 功能开关组 ---- */
@@ -1448,11 +1505,11 @@
 }
 
 .setting-status.success {
-  color: #34c759;
+  color: var(--color-success);
 }
 
 .setting-status.error {
-  color: #ff3b30;
+  color: var(--color-danger);
 }
 
 .setting-status-emphasis {
@@ -1465,13 +1522,13 @@
 }
 
 .setting-status.success.setting-status-emphasis {
-  background: color-mix(in srgb, #34c759 14%, transparent);
-  border-color: color-mix(in srgb, #34c759 30%, transparent);
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
+  border-color: color-mix(in srgb, var(--color-success) 30%, transparent);
 }
 
 .setting-status.error.setting-status-emphasis {
-  background: color-mix(in srgb, #ff3b30 11%, transparent);
-  border-color: color-mix(in srgb, #ff3b30 26%, transparent);
+  background: color-mix(in srgb, var(--color-danger) 11%, transparent);
+  border-color: color-mix(in srgb, var(--color-danger) 26%, transparent);
 }
 
 .setting-status-pill {
@@ -1488,9 +1545,9 @@
 }
 
 .setting-status-pill.on {
-  color: #157347;
-  background: rgba(22, 163, 74, 0.12);
-  border-color: rgba(22, 163, 74, 0.25);
+  color: var(--state-success-fg);
+  background: var(--state-success-bg);
+  border-color: var(--state-success-border);
 }
 
 .setting-status-pill.off {
@@ -1535,54 +1592,14 @@
   line-height: 1.45;
 }
 
-.lan-sync-code-row {
-  width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.lan-sync-list-group .sg-row {
-  align-items: stretch;
-}
-
-.lan-sync-device-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-}
-
-.lan-sync-device-head strong {
-  font-size: 13px;
-  color: var(--text-primary);
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.lan-sync-action-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.lan-sync-action-row .setting-input {
-  flex: 1 1 160px;
-  min-width: 120px;
-}
-
 .dark-mode .setting-status-pill.off {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: var(--settings-dark-surface);
+  border-color: var(--settings-dark-border-pill);
 }
 
 .dark-mode .setting-inline-code {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: var(--settings-dark-surface);
+  border-color: var(--settings-dark-border-strong);
   color: var(--text-primary);
 }
 
@@ -1600,7 +1617,7 @@
   align-items: center;
   color: var(--text-tertiary);
   border-radius: 4px;
-  transition: all 0.15s;
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .password-toggle-btn:hover {
@@ -1680,7 +1697,7 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
-  transition: all 0.15s ease;
+  transition: all var(--motion-snappy) var(--ease-standard);
 }
 
 .import-btn:hover {
@@ -1776,21 +1793,6 @@
 
   .settings-content {
     padding: 8px 4px 12px 0;
-  }
-
-  .lan-sync-device-head {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .lan-sync-action-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .lan-sync-action-row .setting-input {
-    flex: 1 1 auto;
-    width: 100%;
   }
 }
 
@@ -1900,6 +1902,11 @@
     padding: 10px 12px;
     flex-direction: column-reverse;
     align-items: stretch;
+  }
+
+  .settings-footer-error {
+    margin-right: 0;
+    text-align: center;
   }
 
   .settings-footer .cancel-btn,

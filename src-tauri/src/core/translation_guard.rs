@@ -20,7 +20,9 @@ pub fn should_auto_translate(text: &str, source_lang: &str, target_lang: &str) -
     }
 
     // If source and target language are the same, skip translation
-    if source_lang != "auto" && normalize_lang(source_lang) == normalize_lang(target_lang) {
+    let norm_source = normalize_lang(source_lang);
+    let norm_target = normalize_lang(target_lang);
+    if norm_source != "auto" && norm_source == norm_target {
         return false;
     }
 
@@ -57,16 +59,24 @@ pub fn should_auto_translate(text: &str, source_lang: &str, target_lang: &str) -
     is_source_language_matched(trimmed, source_lang, target_lang)
 }
 
-fn normalize_lang(lang: &str) -> &str {
-    let lower = lang.trim();
+pub(crate) fn normalize_lang(lang: &str) -> String {
+    let lower = lang.trim().to_ascii_lowercase();
     if lower.starts_with("zh") {
-        "zh"
+        "zh".to_string()
     } else if lower.starts_with("en") {
-        "en"
+        "en".to_string()
     } else if lower.starts_with("ja") {
-        "ja"
+        "ja".to_string()
     } else if lower.starts_with("ko") {
-        "ko"
+        "ko".to_string()
+    } else if lower.starts_with("fr") {
+        "fr".to_string()
+    } else if lower.starts_with("de") {
+        "de".to_string()
+    } else if lower.starts_with("es") {
+        "es".to_string()
+    } else if lower.starts_with("ru") {
+        "ru".to_string()
     } else {
         lower
     }
@@ -224,18 +234,69 @@ fn is_shell_command(text: &str) -> bool {
 fn is_code_snippet(text: &str) -> bool {
     let trimmed = text.trim();
 
-    // Check code statements
-    let code_signatures = [
-        "import ", "from \"", "from '", "export default", "export const",
-        "package ", "fn ", "pub fn ", "impl ", "struct ", "enum ",
-        "pub struct ", "def ", "class ", "public static void", "private ",
-        "protected ", "console.log(", "println!(", "fmt.Println(",
-        "#include <", "#include \"", "use std::", "const ", "let mut ",
+    // Unambiguous code tokens safe for substring matching
+    let strong_code_signatures = [
+        "from \"",
+        "from '",
+        "export default",
+        "export const",
+        "pub fn ",
+        "pub struct ",
+        "public static void",
+        "console.log(",
+        "println!(",
+        "fmt.Println(",
+        "#include <",
+        "#include \"",
+        "use std::",
+        "let mut ",
     ];
 
-    for sig in &code_signatures {
+    for sig in &strong_code_signatures {
         if trimmed.contains(sig) {
             return true;
+        }
+    }
+
+    // Ambiguous keywords that also appear in ordinary English prose ("The package arrived",
+    // "Keep your private key", "first class ticket"): only treat as code when appearing at
+    // line start with actual syntactic code delimiters.
+    let line_start_keywords = [
+        "import ",
+        "package ",
+        "fn ",
+        "impl ",
+        "struct ",
+        "enum ",
+        "def ",
+        "class ",
+        "private ",
+        "protected ",
+        "const ",
+    ];
+    for line in trimmed.lines() {
+        let l = line.trim_start();
+        for kw in &line_start_keywords {
+            if let Some(rest) = l.strip_prefix(kw) {
+                let rest = rest.trim();
+                let has_code_syntax = rest.contains('{')
+                    || rest.contains('(')
+                    || rest.contains(';')
+                    || rest.contains('=')
+                    || rest.contains(':')
+                    || rest.contains('<')
+                    || rest.contains("->")
+                    || rest.contains("=>");
+                let is_simple_import_or_pkg = matches!(*kw, "import " | "package ")
+                    && !rest.is_empty()
+                    && !rest.contains(char::is_whitespace)
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '"' | '\'' | '*' | ';'));
+                if has_code_syntax || is_simple_import_or_pkg {
+                    return true;
+                }
+            }
         }
     }
 
@@ -337,6 +398,9 @@ fn is_code_identifier_or_hash(text: &str) -> bool {
 
 fn is_source_language_matched(text: &str, source_lang: &str, target_lang: &str) -> bool {
     let mut cjk_count = 0usize;
+    let mut kana_count = 0usize;
+    let mut hangul_count = 0usize;
+    let mut cyrillic_count = 0usize;
     let mut latin_count = 0usize;
     let mut total_alpha = 0usize;
 
@@ -347,8 +411,28 @@ fn is_source_language_matched(text: &str, source_lang: &str, target_lang: &str) 
         {
             cjk_count += 1;
             total_alpha += 1;
-        } else if ch.is_ascii_alphabetic() {
-            latin_count += 1;
+        } else if ('\u{3040}'..='\u{309F}').contains(&ch)
+            || ('\u{30A0}'..='\u{30FF}').contains(&ch)
+            || ('\u{31F0}'..='\u{31FF}').contains(&ch)
+        {
+            kana_count += 1;
+            total_alpha += 1;
+        } else if ('\u{AC00}'..='\u{D7AF}').contains(&ch)
+            || ('\u{1100}'..='\u{11FF}').contains(&ch)
+            || ('\u{3130}'..='\u{318F}').contains(&ch)
+        {
+            hangul_count += 1;
+            total_alpha += 1;
+        } else if ('\u{0400}'..='\u{04FF}').contains(&ch)
+            || ('\u{0500}'..='\u{052F}').contains(&ch)
+        {
+            cyrillic_count += 1;
+            total_alpha += 1;
+        } else if ch.is_alphabetic() {
+            // Includes ASCII Latin and accented European Latin letters (é, ü, ñ, etc.)
+            if ch.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&ch) {
+                latin_count += 1;
+            }
             total_alpha += 1;
         }
     }
@@ -356,44 +440,66 @@ fn is_source_language_matched(text: &str, source_lang: &str, target_lang: &str) 
     let norm_source = normalize_lang(source_lang);
     let norm_target = normalize_lang(target_lang);
 
-    match norm_source {
+    match norm_source.as_str() {
         "en" => {
             // Must have sufficient Latin characters
             if latin_count < 3 {
                 return false;
             }
-            // Must not be predominantly Chinese (CJK ratio < 15%)
-            if cjk_count > 0 && (cjk_count as f32 / total_alpha as f32) > 0.15 {
+            // Must not be predominantly CJK/Kana/Hangul/Cyrillic
+            let non_latin_scripts = cjk_count + kana_count + hangul_count + cyrillic_count;
+            if non_latin_scripts > 0 && (non_latin_scripts as f32 / total_alpha.max(1) as f32) > 0.15 {
                 return false;
             }
             true
         }
         "zh" => {
-            // Must have sufficient Chinese characters
-            if cjk_count < 2 {
+            // Must have sufficient Chinese characters and not be Japanese (kana-heavy)
+            if cjk_count < 2 || kana_count > cjk_count {
                 return false;
             }
-            // CJK characters should be significant
             if (cjk_count as f32 / total_alpha.max(1) as f32) < 0.25 {
                 return false;
             }
             true
         }
+        "ja" => {
+            if kana_count >= 2 {
+                return true;
+            }
+            // Pure kanji Japanese phrases (no kana): allow if CJK-heavy
+            cjk_count >= 2 && (cjk_count as f32 / total_alpha.max(1) as f32) >= 0.4
+        }
+        "ko" => hangul_count >= 2 && (hangul_count as f32 / total_alpha.max(1) as f32) >= 0.25,
+        "ru" => cyrillic_count >= 3 && (cyrillic_count as f32 / total_alpha.max(1) as f32) >= 0.25,
+        "fr" | "de" | "es" => {
+            latin_count >= 3 && (latin_count as f32 / total_alpha.max(1) as f32) >= 0.5
+        }
         "auto" => {
-            // If text is primarily CJK and target is zh, reject
-            if cjk_count >= latin_count && norm_target == "zh" {
+            if total_alpha < 3 {
                 return false;
             }
-            // If text is primarily Latin and target is en, reject
-            if latin_count > cjk_count && norm_target == "en" {
+            let non_latin = cjk_count + kana_count + hangul_count + cyrillic_count;
+            // Skip when dominant script obviously matches the target language
+            if norm_target == "zh" && cjk_count >= latin_count && kana_count == 0 && cjk_count >= 2
+            {
                 return false;
             }
-            total_alpha >= 3
+            if norm_target == "en" && latin_count > non_latin && latin_count >= 3 {
+                return false;
+            }
+            if norm_target == "ja" && kana_count >= 2 {
+                return false;
+            }
+            if norm_target == "ko" && hangul_count >= 2 && hangul_count >= latin_count {
+                return false;
+            }
+            if norm_target == "ru" && cyrillic_count >= 3 && cyrillic_count >= latin_count {
+                return false;
+            }
+            true
         }
-        _ => {
-            // For other languages, ensure there are enough alphabetic characters
-            total_alpha >= 3
-        }
+        _ => total_alpha >= 3,
     }
 }
 

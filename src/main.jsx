@@ -4,12 +4,13 @@ import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import { installGlobalFrontendErrorHandlers } from './utils/frontendErrorReporter';
 import './styles/index.css';
-import './i18n';
+import { i18nReady } from './i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import useAppStore from './store/useAppStore';
 
 async function bootstrap() {
+  await i18nReady;
   if (import.meta.env.DEV) {
     await import('./mocks/browserTauriMock');
     if (typeof window !== 'undefined') {

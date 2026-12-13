@@ -1,21 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
-import { generateAITagsForItem } from '../../services/aiService';
+import { generateAITagsForItem } from '../../services/aiService.js';
 import {
   copyItemToClipboard,
   deleteItem as deleteItemSvc,
-} from '../../services/clipboardService';
+} from '../../services/clipboardService.js';
 import {
   getCardBackgroundIdFromMetadata,
   normalizeCardBackgroundId,
   withCardBackgroundInMetadata,
-} from '../../utils/cardBackgrounds';
-import { getSourceApp } from '../../utils/tagHelpers';
-import { isQollectManagedSource } from '../../utils/sourceConstants';
-import { SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK } from './platformSupport';
-import { pushCopyFeedback } from './copyFeedback';
-import { fetchItemByIdSafe, hydrateItemIfNeeded } from './itemHydration';
-import { buildItemDerivations, parsePositiveOrder } from './itemsIndex';
-import { mergeUniqueById } from './historyListRuntime';
+} from '../../utils/cardBackgrounds.js';
+import { getSourceApp } from '../../utils/tagHelpers.js';
+import { isQollectManagedSource } from '../../utils/sourceConstants.js';
+import { SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK } from './platformSupport.js';
+import { pushCopyFeedback } from './copyFeedback.js';
+import { fetchItemByIdSafe, hydrateItemIfNeeded } from './itemHydration.js';
+import { buildItemDerivations, parsePositiveOrder } from './itemsIndex.js';
+import { mergeUniqueById } from './historyListRuntime.js';
 
 const shouldSkipInternalSourceCopy = (item, allowInternalCopy, options = {}) => {
   if (options?.bypassInternalSourceProtection) return false;
@@ -74,7 +74,12 @@ const syncCopiedItemActivity = (state, itemId, updatedAt) => {
     : state.previewItem;
 
   if (!changed && nextPreviewItem === state.previewItem) {
-    return state;
+    // Still bump itemsRevision when an older item outside the in-memory page was copied & touched
+    // so backend-backed views (CollectionBoard / search results) refresh ordering.
+    return {
+      ...state,
+      itemsRevision: state.itemsRevision + 1,
+    };
   }
 
   return {
@@ -401,18 +406,13 @@ export const createItemActions = (set, get) => ({
   updateItemContent: async (itemId, newContent) => {
     if (!itemId) return;
     const updatedAt = Math.floor(Date.now() / 1000);
-    let existing = get().itemsById?.get(itemId);
-    if (!existing || existing.content_truncated) {
-      try {
-        const fetched = await invoke('get_item_by_id', { id: itemId });
-        if (fetched?.id) existing = fetched;
-      } catch (err) {
-        console.warn('[itemActions] updateItemContent hydrate failed:', err);
-      }
-    }
+    const fallbackInStore = get().itemsById?.get(itemId) || null;
+    const fetched = await fetchItemByIdSafe(itemId);
+    const existing = fetched?.id === itemId ? fetched : fallbackInStore;
     if (!existing) {
+      const err = new Error(`Item not found: ${itemId}`);
       console.error('[itemActions] updateItemContent aborted: item not found', itemId);
-      return;
+      throw err;
     }
     const updatedItem = {
       ...existing,
@@ -454,6 +454,7 @@ export const createItemActions = (set, get) => ({
       });
     } catch (error) {
       console.error('[itemActions] updateItemContent failed:', error);
+      throw error;
     }
   },
 

@@ -72,11 +72,22 @@ impl EmailRelayConfig {
         if !self.enabled {
             return Ok(());
         }
+        self.validate_connection_fields()
+    }
+
+    pub fn validate_connection_fields(&self) -> Result<(), String> {
         if self.smtp_host.trim().is_empty() {
             return Err("SMTP 服务器地址不能为空".into());
         }
         if self.from_address.trim().is_empty() {
             return Err("发件人企业邮箱不能为空".into());
+        }
+        let enc = self.encryption.trim().to_ascii_lowercase();
+        if !matches!(enc.as_str(), "tls" | "starttls" | "none" | "") {
+            return Err(format!(
+                "不支持的 SMTP 加密模式 '{}'（仅允许 tls / starttls / none）",
+                self.encryption
+            ));
         }
         Ok(())
     }

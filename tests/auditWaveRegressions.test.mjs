@@ -170,7 +170,7 @@ test('setHistoryStreamEnabled respects Mini mode guard and persist:false transie
   let state = {
     isMiniMode: true,
     historyStreamEnabled: true,
-    workbenchPanelEnabled: true,
+    rightPanelEnabled: true,
   };
   const actions = createPanelVisibilityActions(
     (u) => {

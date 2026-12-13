@@ -87,7 +87,7 @@
 .error-boundary-btn.primary {
   background: var(--accent-color);
   border-color: var(--accent-color);
-  color: var(--text-on-accent, #ffffff);
+  color: var(--text-on-accent);
 }
 
 .error-boundary-btn.secondary {

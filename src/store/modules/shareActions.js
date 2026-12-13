@@ -10,8 +10,9 @@ let shareRequestSeq = 0;
 export const createShareActions = (set, get) => ({
   openShareModal: async (item) => {
     const requestSeq = ++shareRequestSeq;
+    const latestItem = (item?.id && get().itemsById?.get(item.id)) || item;
     set({
-      shareModalItem: item,
+      shareModalItem: latestItem,
       shareResult: null,
       shareLoading: true,
       shareError: null,
@@ -21,13 +22,13 @@ export const createShareActions = (set, get) => ({
     });
     try {
       const config = await invoke('get_share_config');
-      if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item?.id) return;
+      if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== latestItem?.id) return;
 
       // Check cache first (must match relay_url + content_hash/updated_at)
-      const cached = getShareCache(item, 'Relay', config?.relay_url);
+      const cached = getShareCache(latestItem, 'Relay', config?.relay_url);
       if (cached) {
         const qrCode = await invoke('generate_qr', { text: cached.url });
-        if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item?.id) return;
+        if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== latestItem?.id) return;
         set({
           shareResult: { method: 'CloudUpload', qr_code: qrCode, url: cached.url },
           shareLoading: false,
@@ -37,8 +38,8 @@ export const createShareActions = (set, get) => ({
       }
 
       // Step 1: get item share data (returns LocalQr directly for short text)
-      const itemData = await invoke('get_item_share_data', { itemId: item.id });
-      if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item?.id) return;
+      const itemData = await invoke('get_item_share_data', { itemId: latestItem.id });
+      if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== latestItem?.id) return;
       if (itemData.method === 'LocalQr') {
         set({ shareResult: itemData, shareLoading: false, shareConfig: config });
         return;
@@ -110,6 +111,7 @@ export const createShareActions = (set, get) => ({
             previewItem: state.previewItem?.id === fullItem.id
               ? { ...state.previewItem, metadata: updatedMetadata }
               : state.previewItem,
+            itemsRevision: state.itemsRevision + 1,
           };
         });
       }
@@ -129,8 +131,6 @@ export const createShareActions = (set, get) => ({
     }
   },
 
-  switchShareProvider: () => {},
-
   closeShareModal: () => {
     shareRequestSeq += 1;
     set({
@@ -140,7 +140,6 @@ export const createShareActions = (set, get) => ({
       shareError: null,
       sharePendingConfirm: false,
       sharePendingData: null,
-      sharePendingProvider: null,
       shareConfig: null,
     });
   },

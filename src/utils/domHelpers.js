@@ -1,9 +1,10 @@
 export function isEditableElement(target) {
-  if (!(target instanceof HTMLElement)) return false;
+  if (!target || typeof target !== 'object') return false;
+  if (typeof HTMLElement !== 'undefined' && !(target instanceof HTMLElement)) return false;
   const tagName = target.tagName;
   if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return true;
   if (target.isContentEditable) return true;
-  return Boolean(target.closest('[contenteditable="true"]'));
+  return typeof target.closest === 'function' && Boolean(target.closest('[contenteditable="true"]'));
 }
 
 const MODAL_OVERLAY_SELECTOR = [
@@ -17,6 +18,8 @@ const MODAL_OVERLAY_SELECTOR = [
   '.quick-note-popover-portal',
   '.quick-tag-popover-portal',
   '.quick-note-overlay',
+  '.history-context-menu',
+  '.image-lightbox-overlay',
   '.tour-overlay',
   '.release-notes-overlay',
   '.lock-screen',

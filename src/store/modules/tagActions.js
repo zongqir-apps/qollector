@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { getTags } from '../../utils/tagHelpers';
-import { fetchItemByIdSafe } from './itemHydration';
-import { buildItemDerivations } from './itemsIndex';
+import { getTags } from '../../utils/tagHelpers.js';
+import { fetchItemByIdSafe } from './itemHydration.js';
+import { buildItemDerivations } from './itemsIndex.js';
 
 const syncItemTagsInState = (set, itemId, serializedTags, updatedAt) => {
   set((state) => {
@@ -70,6 +70,7 @@ export const createTagActions = (set, get) => ({
       get().cancelAddTag();
     } catch (error) {
       console.error('添加标签失败:', error);
+      throw error;
     }
   },
 
@@ -95,6 +96,7 @@ export const createTagActions = (set, get) => ({
       await get().loadItems();
     } catch (error) {
       console.error('移除标签失败:', error);
+      throw error;
     }
   },
 
@@ -118,6 +120,7 @@ export const createTagActions = (set, get) => ({
       await get().loadItems();
     } catch (error) {
       console.error('更新标签失败:', error);
+      throw error;
     }
   },
 });

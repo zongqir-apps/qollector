@@ -9,7 +9,7 @@ import './DiagnosticsDoctorCard.css';
 
 function DiagnosticsDoctorCard({ t }) {
   const [report, setReport] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState(null);
   const [activeLogTab, setActiveLogTab] = useState(null); // null | 'crash' | 'runtime'
@@ -49,8 +49,6 @@ function DiagnosticsDoctorCard({ t }) {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError('');
     invoke('get_health_report', { runQuickCheck: true })
       .then((result) => {
         if (active) setReport(result);

@@ -51,10 +51,12 @@ const FilterListbox = forwardRef(
     }, [normalizedOptions, isSelectedOption]);
 
     const [activeIndex, setActiveIndex] = useState(defaultActiveIndex);
+    const [prevSync, setPrevSync] = useState({ defaultActiveIndex, id });
 
-    useEffect(() => {
+    if (prevSync.defaultActiveIndex !== defaultActiveIndex || prevSync.id !== id) {
+      setPrevSync({ defaultActiveIndex, id });
       setActiveIndex(defaultActiveIndex);
-    }, [defaultActiveIndex, id]);
+    }
 
     useEffect(() => {
       if (!autoFocus) return;

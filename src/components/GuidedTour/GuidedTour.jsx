@@ -28,7 +28,9 @@ function getTargetRect(selector) {
   if (!selector) return null;
   const el = document.querySelector(selector);
   if (!el) return null;
-  return el.getBoundingClientRect();
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return null;
+  return rect;
 }
 
 function calcTooltipPos(rect, placement, tooltipEl) {
@@ -82,7 +84,7 @@ function GuidedTour() {
   const completeTour = useAppStore((s) => s.completeTour);
   const setShowSettings = useAppStore((s) => s.setShowSettings);
   const setIsMiniMode = useAppStore((s) => s.setIsMiniMode);
-  const setWorkbenchPanelEnabled = useAppStore((s) => s.setWorkbenchPanelEnabled);
+  const setRightPanelEnabled = useAppStore((s) => s.setRightPanelEnabled);
 
   const isMiniMode = useAppStore((s) => s.isMiniMode);
 
@@ -93,14 +95,14 @@ function GuidedTour() {
         await appWindow.setSize(new LogicalSize(NORMAL_SIZE.width, NORMAL_SIZE.height));
         localStorage.setItem(WINDOW_MODE_STORAGE_KEY, 'normal');
         setIsMiniMode(false);
-        setWorkbenchPanelEnabled(true);
+        setRightPanelEnabled(true);
       } catch (error) {
         console.error('failed to exit mini mode during tour:', error);
       }
     } else if (stepDef?.action === 'showPanel') {
-      setWorkbenchPanelEnabled(true);
+      setRightPanelEnabled(true);
     }
-  }, [setIsMiniMode, setWorkbenchPanelEnabled]);
+  }, [setIsMiniMode, setRightPanelEnabled]);
 
   const handleNext = useCallback(() => {
     const currentStep = TOUR_STEPS[useAppStore.getState().tourStep];
@@ -166,7 +168,7 @@ function GuidedTour() {
         return;
       }
       // Skip showPanel step if panel is already open
-      if (step?.action === 'showPanel' && useAppStore.getState().workbenchPanelEnabled) {
+      if (step?.action === 'showPanel' && useAppStore.getState().rightPanelEnabled) {
         nextTourStep();
         return;
       }

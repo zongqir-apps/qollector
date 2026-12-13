@@ -1,12 +1,12 @@
-import { getRecentItemsLight, getRecentItems, getMoreItems } from '../../services/clipboardService';
-import { detectAndUpdateCodeLanguage } from '../../services/codeDetectionService';
+import { getRecentItemsLight, getRecentItems, getMoreItems } from '../../services/clipboardService.js';
+import { detectAndUpdateCodeLanguage } from '../../services/codeDetectionService.js';
 import {
   getItemsMemoryCap,
   getItemsPageSize,
   logItemsMemoryProbe,
   mergeUniqueById,
-} from './historyListRuntime';
-import { buildItemDerivations } from './itemsIndex';
+} from './historyListRuntime.js';
+import { buildItemDerivations } from './itemsIndex.js';
 
 let loadItemsRequestSeq = 0;
 let lastLoadItemsCompletedAt = 0;
@@ -101,11 +101,14 @@ export const createDataLoadingActions = (set, get) => ({
 
       devLog('[Perf:Store] Setting items state at', performance.now().toFixed(1), 'ms');
       lastLoadItemsCompletedAt = Date.now();
+      const reachedMemoryCap = result.length >= fetchLimit && mergedItems.length >= memoryCap;
       set((state) => ({
         items: mergedItems,
         ...buildItemDerivations(mergedItems),
         hasMore: result.length >= fetchLimit && mergedItems.length < memoryCap,
-        historyLoadStopReason: null,
+        historyLoadStopReason: reachedMemoryCap
+          ? 'memory-cap'
+          : (result.length >= fetchLimit ? null : 'exhausted'),
         itemsRevision: state.itemsRevision + 1,
       }));
 
@@ -164,6 +167,7 @@ export const createDataLoadingActions = (set, get) => ({
           historyLoadStopReason: reachedMemoryCap
             ? 'memory-cap'
             : (more.length >= pageSize ? null : 'exhausted'),
+          itemsRevision: state.itemsRevision + 1,
         };
       });
       if (mergedItemsSnapshot) {

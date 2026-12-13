@@ -2,43 +2,29 @@ import { useRef, useEffect, useMemo, useCallback, useState, forwardRef, lazy, Su
 import { useTranslation } from 'react-i18next';
 import { ArrowUp } from 'lucide-react';
 import { Virtuoso } from 'react-virtuoso';
-import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../store/useAppStore';
 import SearchBar from '../SearchBar';
 import HistoryVirtualRow from './HistoryVirtualRow';
+import HistoryEmptyState from './HistoryEmptyState';
+import HistoryCleanupFooter from './HistoryCleanupFooter';
 import QuickTagPopover from '../shared/QuickTagPopover';
 import QuickNotePopover from '../shared/QuickNotePopover';
 import MultiSelectBar from './MultiSelectBar';
 import useHistoryEmptyDiagnostic from './hooks/useHistoryEmptyDiagnostic';
 import useHistoryBatchActions from './hooks/useHistoryBatchActions';
 import useHistoryContextMenu from './hooks/useHistoryContextMenu';
+import useHistoryContextMenuActions from './hooks/useHistoryContextMenuActions';
+import useHistoryBackendSearch from './hooks/useHistoryBackendSearch';
+import useHistoryQuickAdd from './hooks/useHistoryQuickAdd';
+import useHistoryCompareActions from './hooks/useHistoryCompareActions';
 import useHistoryKeyboardNavigation from './hooks/useHistoryKeyboardNavigation';
 import useHistoryRowInteractions from './hooks/useHistoryRowInteractions';
-import { getTags, getSourceApp, buildSourceTag, buildTypeTag } from '../../utils/tagHelpers';
-import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
 import { openItemPreview } from '../../utils/previewInteractionPolicy';
-import { buildSearchRequest } from '../../utils/searchRequestBuilder';
-import { getUserTags, searchItems } from '../../services/clipboardService';
-import { hydrateItemIfNeeded } from '../../store/modules/itemHydration';
 import { detectClientPlatform } from '../../store/modules/platformSupport';
-import { sendClipboardItemViaEmail } from '../../services/emailRelayService';
-import { isEditableElement } from '../../utils/domHelpers';
-import {
-  createSearchExplainCache,
-  isPinyinEligibleTerm,
-  PINYIN_SCAN_CHAR_LIMIT,
-  tokenizeSearchQuery,
-} from '../../utils/searchExplain.js';
-import PinyinMatch from 'pinyin-match';
+import { createSearchExplainCache, tokenizeSearchQuery } from '../../utils/searchExplain.js';
 
 const CollectionBoard = lazy(() => import('../CollectionBoard'));
 const HistoryContextMenu = lazy(() => import('./HistoryContextMenu'));
-const MEMORY_PROBE_PREFIX = '[MemoryProbe]';
-const HISTORY_SEARCH_DEBOUNCE_MS = 150;
-const HISTORY_RECENT_SEARCH_COMMIT_MS = 650;
-const HISTORY_SEARCH_PAGE_SIZE = 200;
-const HISTORY_SEARCH_MAX_LIMIT = 2000;
-const toLen = (value) => (typeof value === 'string' ? value.length : 0);
 
 const VirtuosoScroller = forwardRef(
   /** @param {any} props @param {any} ref */
@@ -50,7 +36,8 @@ const VirtuosoScroller = forwardRef(
 
 const SUPPORTS_NATIVE_EXTERNAL_DRAG = ['windows', 'macos'].includes(detectClientPlatform());
 const VIRTUOSO_INCREASE_VIEWPORT = { top: 200, bottom: 400 };
-const normalizeText = (value) => (typeof value === 'string' ? value : '');
+const EMPTY_COLLECTION_ITEMS = [];
+const IDLE_COLLECTION_FILTER_STATUS = { busy: false, error: '' };
 
 const buildDayBoundaries = (nowMs) => {
   const now = new Date(typeof nowMs === 'number' ? nowMs : Date.now());
@@ -69,262 +56,106 @@ const getHistoryGroupKey = (timestampSec, boundaries) => {
   return 'older';
 };
 
-const sameStringArray = (a, b) => {
-  const arrA = Array.isArray(a) ? a : [];
-  const arrB = Array.isArray(b) ? b : [];
-  if (arrA.length !== arrB.length) return false;
-  for (let i = 0; i < arrA.length; i += 1) {
-    if (arrA[i] !== arrB[i]) return false;
-  }
-  return true;
-};
-
-const itemMatchesFilterSnapshot = (item, snapshot, t) => {
-  const queryTerms = tokenizeSearchQuery(snapshot?.searchQuery || '');
-  if (queryTerms.length > 0) {
-    const itemTags = getTags(item.tags);
-    const sourceApp = getSourceApp(item.metadata);
-    const sourceTag = buildSourceTag(sourceApp, t);
-    const typeTag = buildTypeTag(item.type_, t);
-    const typeLabel = item.code_language
-      ? t('search.typeFilter.code')
-      : t(`search.typeFilter.${item.type_ || 'text'}`);
-
-    const searchTarget = [
-      item.content,
-      item.user_note,
-      item.ocr_text,
-      itemTags.join(' '),
-      sourceApp,
-      sourceTag,
-      typeTag,
-      typeLabel,
-      item.type_,
-      item.code_language,
-    ]
-      .filter(Boolean)
-      .join('\n')
-      .toLowerCase();
-
-    if (!queryTerms.some(term => searchTarget.includes(term))) {
-      return false;
-    }
-  }
-
-  const selectedType = normalizeText(snapshot?.selectedType || 'all');
-  if (selectedType === 'code') {
-    if (!item.code_language) return false;
-  } else if (selectedType !== 'all' && item.type_ !== selectedType) {
-    return false;
-  }
-
-  if (snapshot?.showFavoritesOnly && !item.is_favorite) return false;
-
-  const selectedTags = Array.isArray(snapshot?.selectedTags) ? snapshot.selectedTags : [];
-  if (selectedTags.length > 0) {
-    const itemTags = getTags(item.tags);
-    const sourceTag = buildSourceTag(getSourceApp(item.metadata), t);
-    const typeTag = buildTypeTag(item.type_, t);
-    const allItemTags = [...itemTags, ...(sourceTag ? [sourceTag] : []), ...(typeTag ? [typeTag] : [])];
-    if (!selectedTags.some(tag => allItemTags.includes(tag))) return false;
-  }
-
-  const selectedDateRange = snapshot?.selectedDateRange;
-  if (selectedDateRange) {
-    const createdAt = Number(item.created_at || 0);
-    const start = selectedDateRange.start != null ? Number(selectedDateRange.start) : null;
-    const end = selectedDateRange.end != null ? Number(selectedDateRange.end) : null;
-    if (start != null && createdAt < start) return false;
-    if (end != null && createdAt > end) return false;
-  }
-
-  return true;
-};
-
 function HistoryStream({ style }) {
   const { t, i18n } = useTranslation();
   const selectionAnchorIndexRef = useRef(-1);
-  const filterProbeRef = useRef(null);
-  const lastFilterProbeLogAtRef = useRef(0);
   const hasTopTrackerInitRef = useRef(false);
   const prevTopItemIdRef = useRef(null);
-  const compareFeedbackTimerRef = useRef(null);
-  const quickAddFeedbackTimerRef = useRef(null);
-  const addFromSearchButtonRef = useRef(null);
-  const addToHistoryFromSearchButtonRef = useRef(null);
-  const quickAddPendingRef = useRef(false);
-  const quickAddUndoPendingRef = useRef(false);
+  const virtuosoRef = useRef(null);
+  const [searchExplainCache] = useState(() => createSearchExplainCache(240));
 
-  const items = useAppStore(s => s.items);
-  const loading = useAppStore(s => s.loading);
-  const loadingMore = useAppStore(s => s.loadingMore);
-  const historyLoadStopReason = useAppStore(s => s.historyLoadStopReason);
-  const searchQuery = useAppStore(s => s.searchQuery);
-  const collectionSearchQuery = useAppStore(s => s.collectionSearchQuery);
-  const debouncedSearchQuery = useAppStore(s => s.debouncedSearchQuery);
-  const historyRecentSearches = useAppStore(s => s.historyRecentSearches);
-  const collectionRecentSearches = useAppStore(s => s.collectionRecentSearches);
-  const selectedType = useAppStore(s => s.selectedType);
-  const selectedTags = useAppStore(s => s.selectedTags);
-  const showFavoritesOnly = useAppStore(s => s.showFavoritesOnly);
-  const isMiniMode = useAppStore(s => s.isMiniMode);
-  const previewItemId = useAppStore(s => s.previewItem?.id ?? null);
-  const panelMode = useAppStore(s => s.panelMode);
-  const selectedItemIds = useAppStore(s => s.selectedItemIds);
-  const compareCandidateIds = useAppStore(s => s.compareCandidateIds);
-  const historyTagShortcutEnabled = useAppStore(s => s.historyTagShortcutEnabled);
-  const aiEnabled = useAppStore(s => s.aiEnabled);
-  const emailRelayEnabled = useAppStore(s => s.emailRelayEnabled);
-  const autoCleanupEnabled = useAppStore(s => s.autoCleanupEnabled);
-  const cleanupMaxItems = useAppStore(s => s.cleanupMaxItems);
-  const cleanupMaxAgeDays = useAppStore(s => s.cleanupMaxAgeDays);
-  const itemsRevision = useAppStore(s => s.itemsRevision);
-  const itemsById = useAppStore(s => s.itemsById);
-  const isOrderLocked = useAppStore(s => s.isOrderLocked);
-  const toggleOrderLocked = useAppStore(s => s.toggleOrderLocked);
+  const items = useAppStore((s) => s.items);
+  const loading = useAppStore((s) => s.loading);
+  const loadingMore = useAppStore((s) => s.loadingMore);
+  const historyLoadStopReason = useAppStore((s) => s.historyLoadStopReason);
+  const searchQuery = useAppStore((s) => s.searchQuery);
+  const collectionSearchQuery = useAppStore((s) => s.collectionSearchQuery);
+  const debouncedSearchQuery = useAppStore((s) => s.debouncedSearchQuery);
+  const setDebouncedSearchQuery = useAppStore((s) => s.setDebouncedSearchQuery);
+  const historyRecentSearches = useAppStore((s) => s.historyRecentSearches);
+  const collectionRecentSearches = useAppStore((s) => s.collectionRecentSearches);
+  const selectedType = useAppStore((s) => s.selectedType);
+  const selectedTags = useAppStore((s) => s.selectedTags);
+  const showFavoritesOnly = useAppStore((s) => s.showFavoritesOnly);
+  const isMiniMode = useAppStore((s) => s.isMiniMode);
+  const previewItemId = useAppStore((s) => s.previewItem?.id ?? null);
+  const panelMode = useAppStore((s) => s.panelMode);
+  const selectedItemIds = useAppStore((s) => s.selectedItemIds);
+  const compareCandidateIds = useAppStore((s) => s.compareCandidateIds);
+  const historyTagShortcutEnabled = useAppStore((s) => s.historyTagShortcutEnabled);
+  const aiEnabled = useAppStore((s) => s.aiEnabled);
+  const emailRelayEnabled = useAppStore((s) => s.emailRelayEnabled);
+  const autoCleanupEnabled = useAppStore((s) => s.autoCleanupEnabled);
+  const cleanupMaxItems = useAppStore((s) => s.cleanupMaxItems);
+  const cleanupMaxAgeDays = useAppStore((s) => s.cleanupMaxAgeDays);
+  const itemsRevision = useAppStore((s) => s.itemsRevision);
+  const itemsById = useAppStore((s) => s.itemsById);
+  const isOrderLocked = useAppStore((s) => s.isOrderLocked);
+  const toggleOrderLocked = useAppStore((s) => s.toggleOrderLocked);
 
-  const setSearchQuery = useAppStore(s => s.setSearchQuery);
-  const setCollectionSearchQuery = useAppStore(s => s.setCollectionSearchQuery);
-  const addHistoryRecentSearch = useAppStore(s => s.addHistoryRecentSearch);
-  const removeHistoryRecentSearch = useAppStore(s => s.removeHistoryRecentSearch);
-  const clearHistoryRecentSearches = useAppStore(s => s.clearHistoryRecentSearches);
-  const addCollectionRecentSearch = useAppStore(s => s.addCollectionRecentSearch);
-  const removeCollectionRecentSearch = useAppStore(s => s.removeCollectionRecentSearch);
-  const clearCollectionRecentSearches = useAppStore(s => s.clearCollectionRecentSearches);
-  const setSelectedType = useAppStore(s => s.setSelectedType);
-  const setSelectedTags = useAppStore(s => s.setSelectedTags);
-  const setShowFavoritesOnly = useAppStore(s => s.setShowFavoritesOnly);
-  const setShowTagFilter = useAppStore(s => s.setShowTagFilter);
-  const setTagSearchQuery = useAppStore(s => s.setTagSearchQuery);
-  const showTagFilter = useAppStore(s => s.showTagFilter);
-  const tagSearchQuery = useAppStore(s => s.tagSearchQuery);
-  const setShowSettings = useAppStore(s => s.setShowSettings);
-  const toggleTagFilter = useAppStore(s => s.toggleTagFilter);
-  const setPanelMode = useAppStore(s => s.setPanelMode);
-  const handleCopyAndAutoPaste = useAppStore(s => s.handleCopyAndAutoPaste);
-  const handleCopy = useAppStore(s => s.handleCopy);
-  const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
-  const switchToWorkbench = useAppStore(s => s.switchToWorkbench);
-  const loadMore = useAppStore(s => s.loadMore);
-  const loadItems = useAppStore(s => s.loadItems);
-  const toggleFavorite = useAppStore(s => s.toggleFavorite);
-  const handleOpenItem = useAppStore(s => s.handleOpenItem);
-  const handleRevealInFolder = useAppStore(s => s.handleRevealInFolder);
-  const openShareModal = useAppStore(s => s.openShareModal);
-  const setCardBackground = useAppStore(s => s.setCardBackground);
-  const toggleSelectItem = useAppStore(s => s.toggleSelectItem);
-  const setSelectedItemIds = useAppStore(s => s.setSelectedItemIds);
-  const clearSelection = useAppStore(s => s.clearSelection);
-  const addTagToItem = useAppStore(s => s.addTagToItem);
-  const removeTagFromItem = useAppStore(s => s.removeTagFromItem);
-  const updateItemTags = useAppStore(s => s.updateItemTags);
-  const updateItemNote = useAppStore(s => s.updateItemNote);
-  const addTagToSelectedItems = useAppStore(s => s.addTagToSelectedItems);
+  const setSearchQuery = useAppStore((s) => s.setSearchQuery);
+  const setCollectionSearchQuery = useAppStore((s) => s.setCollectionSearchQuery);
+  const addHistoryRecentSearch = useAppStore((s) => s.addHistoryRecentSearch);
+  const removeHistoryRecentSearch = useAppStore((s) => s.removeHistoryRecentSearch);
+  const clearHistoryRecentSearches = useAppStore((s) => s.clearHistoryRecentSearches);
+  const addCollectionRecentSearch = useAppStore((s) => s.addCollectionRecentSearch);
+  const removeCollectionRecentSearch = useAppStore((s) => s.removeCollectionRecentSearch);
+  const clearCollectionRecentSearches = useAppStore((s) => s.clearCollectionRecentSearches);
+  const setSelectedType = useAppStore((s) => s.setSelectedType);
+  const setSelectedTags = useAppStore((s) => s.setSelectedTags);
+  const setShowFavoritesOnly = useAppStore((s) => s.setShowFavoritesOnly);
+  const setShowTagFilter = useAppStore((s) => s.setShowTagFilter);
+  const setTagSearchQuery = useAppStore((s) => s.setTagSearchQuery);
+  const showTagFilter = useAppStore((s) => s.showTagFilter);
+  const tagSearchQuery = useAppStore((s) => s.tagSearchQuery);
+  const setShowSettings = useAppStore((s) => s.setShowSettings);
+  const toggleTagFilter = useAppStore((s) => s.toggleTagFilter);
+  const setPanelMode = useAppStore((s) => s.setPanelMode);
+  const handleCopyAndAutoPaste = useAppStore((s) => s.handleCopyAndAutoPaste);
+  const handleCopy = useAppStore((s) => s.handleCopy);
+  const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
+  const closeRightPanel = useAppStore((s) => s.closeRightPanel);
+  const loadMore = useAppStore((s) => s.loadMore);
+  const loadItems = useAppStore((s) => s.loadItems);
+  const toggleFavorite = useAppStore((s) => s.toggleFavorite);
+  const handleOpenItem = useAppStore((s) => s.handleOpenItem);
+  const handleRevealInFolder = useAppStore((s) => s.handleRevealInFolder);
+  const openShareModal = useAppStore((s) => s.openShareModal);
+  const setCardBackground = useAppStore((s) => s.setCardBackground);
+  const toggleSelectItem = useAppStore((s) => s.toggleSelectItem);
+  const setSelectedItemIds = useAppStore((s) => s.setSelectedItemIds);
+  const clearSelection = useAppStore((s) => s.clearSelection);
+  const addTagToItem = useAppStore((s) => s.addTagToItem);
+  const removeTagFromItem = useAppStore((s) => s.removeTagFromItem);
+  const updateItemTags = useAppStore((s) => s.updateItemTags);
+  const updateItemNote = useAppStore((s) => s.updateItemNote);
+  const addTagToSelectedItems = useAppStore((s) => s.addTagToSelectedItems);
+  const deleteSelectedItems = useAppStore((s) => s.deleteSelectedItems);
+  const copySelectedItemsMerged = useAppStore((s) => s.copySelectedItemsMerged);
+  const mergeSelectedItemsToNote = useAppStore((s) => s.mergeSelectedItemsToNote);
+  const rightPanelEnabled = useAppStore((s) => s.rightPanelEnabled);
+  const setRightPanelEnabled = useAppStore((s) => s.setRightPanelEnabled);
+  const autoPasteOnDoubleClick = useAppStore((s) => s.autoPasteOnDoubleClick);
+  const deleteItem = useAppStore((s) => s.deleteItem);
+  const handleTagClick = useAppStore((s) => s.handleTagClick);
+  const focusedIndex = useAppStore((s) => s.focusedIndex);
+  const setFocusedIndex = useAppStore((s) => s.setFocusedIndex);
+  const openEditModal = useAppStore((s) => s.openEditModal);
+  const startTour = useAppStore((s) => s.startTour);
+
   const [quickTagPopoverState, setQuickTagPopoverState] = useState(null);
   const [quickNotePopoverState, setQuickNotePopoverState] = useState(null);
-  const deleteSelectedItems = useAppStore(s => s.deleteSelectedItems);
-  const copySelectedItemsMerged = useAppStore(s => s.copySelectedItemsMerged);
-  const mergeSelectedItemsToNote = useAppStore(s => s.mergeSelectedItemsToNote);
-  const workbenchPanelEnabled = useAppStore(s => s.workbenchPanelEnabled);
-  const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
-  const autoPasteOnDoubleClick = useAppStore(s => s.autoPasteOnDoubleClick);
-  const deleteItem = useAppStore(s => s.deleteItem);
-  const handleTagClick = useAppStore(s => s.handleTagClick);
-  const focusedIndex = useAppStore(s => s.focusedIndex);
-  const setFocusedIndex = useAppStore(s => s.setFocusedIndex);
-  const openEditModal = useAppStore(s => s.openEditModal);
-  const startTour = useAppStore(s => s.startTour);
+  const [collectionSelectedType, setCollectionSelectedType] = useState('all');
+  const [collectionFilterStatus, setCollectionFilterStatus] = useState(IDLE_COLLECTION_FILTER_STATUS);
+  const [collectionVisibleItems, setCollectionVisibleItems] = useState(EMPTY_COLLECTION_ITEMS);
+  const [timeTick, setTimeTick] = useState(() => Date.now());
+  const [isScrolledPastTop, setIsScrolledPastTop] = useState(false);
+
   const isCollectionMode = showFavoritesOnly;
   const activeTopSearchQuery = isCollectionMode ? collectionSearchQuery : searchQuery;
   const activeTopRecentSearches = isCollectionMode ? collectionRecentSearches : historyRecentSearches;
-
-  const virtuosoRef = useRef(null);
-  const searchExplainCacheRef = useRef(null);
-  if (!searchExplainCacheRef.current) {
-    searchExplainCacheRef.current = createSearchExplainCache(240);
-  }
-
-  const setDebouncedSearchQuery = useAppStore(s => s.setDebouncedSearchQuery);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearchQuery(searchQuery);
-    }, HISTORY_SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [searchQuery, setDebouncedSearchQuery]);
-
-  useEffect(() => {
-    const normalizedQuery = typeof debouncedSearchQuery === 'string' ? debouncedSearchQuery.trim() : '';
-    if (!normalizedQuery) return undefined;
-    const timer = window.setTimeout(() => {
-      addHistoryRecentSearch(normalizedQuery);
-    }, HISTORY_RECENT_SEARCH_COMMIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [addHistoryRecentSearch, debouncedSearchQuery]);
-
-  useEffect(() => {
-    const normalizedCollectionQuery = typeof collectionSearchQuery === 'string' ? collectionSearchQuery.trim() : '';
-    if (!isCollectionMode || !normalizedCollectionQuery) return undefined;
-    const timer = window.setTimeout(() => {
-      addCollectionRecentSearch(normalizedCollectionQuery);
-    }, HISTORY_RECENT_SEARCH_COMMIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [addCollectionRecentSearch, collectionSearchQuery, isCollectionMode]);
-
-  const [backendSearchResults, setBackendSearchResults] = useState(null);
-  const [backendSearchError, setBackendSearchError] = useState('');
-  const [backendSearchRefreshNonce, setBackendSearchRefreshNonce] = useState(0);
-  const [searchPagination, setSearchPagination] = useState(() => ({
-    request: null,
-    limit: HISTORY_SEARCH_PAGE_SIZE,
-  }));
-  const [isSearching, setIsSearching] = useState(false);
-  const [collectionSelectedType, setCollectionSelectedType] = useState('all');
-  const [collectionFilterStatus, setCollectionFilterStatus] = useState({ busy: false, error: '' });
-  const [backendUserTags, setBackendUserTags] = useState([]);
-  const [debouncedTagSearchQuery, setDebouncedTagSearchQuery] = useState('');
-  const [timeTick, setTimeTick] = useState(() => Date.now());
-  const [isScrolledPastTop, setIsScrolledPastTop] = useState(false);
-  const [compareFeedback, setCompareFeedback] = useState(null);
-  const [quickAddFeedback, setQuickAddFeedback] = useState(null);
-  const [quickAddPending, setQuickAddPending] = useState(false);
-  const [quickAddMode, setQuickAddMode] = useState(null);
-  const [quickAddUndoPending, setQuickAddUndoPending] = useState(false);
-  const [collectionVisibleItems, setCollectionVisibleItems] = useState([]);
-
-  useEffect(() => {
-    quickAddPendingRef.current = quickAddPending;
-  }, [quickAddPending]);
-
-  useEffect(() => {
-    quickAddUndoPendingRef.current = quickAddUndoPending;
-  }, [quickAddUndoPending]);
-
-  const showCompareFeedback = useCallback((type, text) => {
-    setCompareFeedback({ type, text });
-    if (compareFeedbackTimerRef.current) {
-      clearTimeout(compareFeedbackTimerRef.current);
-    }
-    compareFeedbackTimerRef.current = setTimeout(() => {
-      setCompareFeedback(null);
-      compareFeedbackTimerRef.current = null;
-    }, 1800);
-  }, []);
-
-  const clearQuickAddFeedbackTimer = useCallback(() => {
-    if (!quickAddFeedbackTimerRef.current) return;
-    clearTimeout(quickAddFeedbackTimerRef.current);
-    quickAddFeedbackTimerRef.current = null;
-  }, []);
-
-  const showQuickAddFeedback = useCallback((payload, duration = 2200) => {
-    clearQuickAddFeedbackTimer();
-    setQuickAddFeedback(payload);
-    if (duration <= 0) return;
-    quickAddFeedbackTimerRef.current = setTimeout(() => {
-      setQuickAddFeedback(null);
-      quickAddFeedbackTimerRef.current = null;
-    }, duration);
-  }, [clearQuickAddFeedbackTimer]);
+  const effectiveCollectionVisibleItems = isCollectionMode ? collectionVisibleItems : EMPTY_COLLECTION_ITEMS;
+  const effectiveCollectionFilterStatus = isCollectionMode ? collectionFilterStatus : IDLE_COLLECTION_FILTER_STATUS;
 
   const focusSearchInput = useCallback(() => {
     const input = document.getElementById('history-search-input');
@@ -341,269 +172,41 @@ function HistoryStream({ style }) {
     return () => clearInterval(intervalId);
   }, []);
 
-
-  useEffect(() => () => {
-    if (compareFeedbackTimerRef.current) {
-      clearTimeout(compareFeedbackTimerRef.current);
-      compareFeedbackTimerRef.current = null;
-    }
-    if (quickAddFeedbackTimerRef.current) {
-      clearTimeout(quickAddFeedbackTimerRef.current);
-      quickAddFeedbackTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (selectedItemIds.length > 0) return;
-    setCompareFeedback(null);
-    if (compareFeedbackTimerRef.current) {
-      clearTimeout(compareFeedbackTimerRef.current);
-      compareFeedbackTimerRef.current = null;
-    }
-  }, [selectedItemIds.length]);
-
-  const backendSearchRequest = useMemo(() => {
-    return buildSearchRequest({
-      queryText: debouncedSearchQuery,
-      selectedType,
-      selectedTags,
-      showFavoritesOnly,
-      selectedDateRange: null,
-      t,
-    });
-  }, [
-    debouncedSearchQuery,
-    selectedType,
-    selectedTags,
-    showFavoritesOnly,
-    t,
-  ]);
-
-  const effectiveSearchLimit = searchPagination.request === backendSearchRequest
-    ? searchPagination.limit
-    : HISTORY_SEARCH_PAGE_SIZE;
-
-  useEffect(() => {
-    // CollectionBoard owns its own decoupled backend filter query; skip duplicate query in collection mode.
-    if (showFavoritesOnly || !backendSearchRequest.shouldQueryBackend) {
-      setBackendSearchResults(null);
-      setBackendSearchError('');
-      setIsSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setIsSearching(true);
-    searchItems(backendSearchRequest.query, effectiveSearchLimit, backendSearchRequest.filters)
-      .then((results) => {
-        if (!cancelled) {
-          setBackendSearchResults(Array.isArray(results) ? results : []);
-          setBackendSearchError('');
-        }
-      })
-      .catch((err) => {
-        console.error('[History] backend filtered search failed:', err);
-        if (!cancelled) {
-          const message = typeof err === 'string' ? err : String(err?.message || err || '');
-          setBackendSearchError(message || t('search.queryFailed'));
-          setBackendSearchResults([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsSearching(false);
-      });
-    return () => { cancelled = true; };
-  }, [showFavoritesOnly, backendSearchRequest, effectiveSearchLimit, itemsRevision, backendSearchRefreshNonce, t]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedTagSearchQuery(tagSearchQuery.trim());
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [tagSearchQuery]);
-
-  useEffect(() => {
-    if (showFavoritesOnly) {
-      setBackendUserTags([]);
-      return undefined;
-    }
-    if (!showTagFilter && !quickTagPopoverState) {
-      return undefined;
-    }
-
-    let cancelled = false;
-    getUserTags(debouncedTagSearchQuery, 120)
-      .then((tags) => {
-        if (cancelled) return;
-        if (!Array.isArray(tags)) {
-          setBackendUserTags([]);
-          return;
-        }
-        setBackendUserTags(tags.filter(tag => typeof tag === 'string' && tag.trim() && !tag.startsWith('AI:')));
-      })
-      .catch((error) => {
-        console.error('[History] load user tags failed:', error);
-        if (!cancelled) setBackendUserTags([]);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [debouncedTagSearchQuery, showFavoritesOnly, showTagFilter, quickTagPopoverState, itemsRevision]);
-
-  const shouldComputeTagCatalog = !showFavoritesOnly && (showTagFilter || Boolean(quickTagPopoverState));
-
-  const pureUserTags = useMemo(() => {
-    if (!shouldComputeTagCatalog) return [];
-    const fallbackUserTags = new Set();
-    items.forEach(item => {
-      const tags = getTags(item.tags);
-      tags.forEach(tag => {
-        if (!tag.startsWith('AI:')) fallbackUserTags.add(tag);
-      });
-    });
-
-    const localFallbackList = Array.from(fallbackUserTags).sort();
-    const seenBackendTags = new Set();
-    const normalizedBackendTags = [];
-    backendUserTags.forEach((tag) => {
-      if (typeof tag !== 'string') return;
-      const normalized = tag.trim();
-      if (!normalized || seenBackendTags.has(normalized)) return;
-      seenBackendTags.add(normalized);
-      normalizedBackendTags.push(normalized);
-    });
-
-    return normalizedBackendTags.length > 0
-      ? normalizedBackendTags
-      : (!debouncedTagSearchQuery ? localFallbackList : []);
-  }, [shouldComputeTagCatalog, items, backendUserTags, debouncedTagSearchQuery]);
-
-  const allTags = useMemo(() => {
-    if (!shouldComputeTagCatalog) return [];
-    const sourceTags = new Set();
-    const typeTags = new Set();
-
-    items.forEach(item => {
-      const sourceTag = buildSourceTag(getSourceApp(item.metadata), t);
-      if (sourceTag) sourceTags.add(sourceTag);
-
-      const typeTag = buildTypeTag(item.type_, t);
-      if (typeTag) typeTags.add(typeTag);
-    });
-
-    return [
-      ...Array.from(typeTags).sort(),
-      ...pureUserTags,
-      ...Array.from(sourceTags).sort(),
-    ];
-  }, [shouldComputeTagCatalog, items, pureUserTags, t]);
-
-  const filteredTagsList = useMemo(() => {
-    if (!tagSearchQuery.trim()) return allTags;
-    const query = tagSearchQuery.toLowerCase();
-    return allTags.filter(tag => tag.toLowerCase().includes(query));
-  }, [allTags, tagSearchQuery]);
-
-  useEffect(() => {
-    if (isCollectionMode) return;
-    setCollectionVisibleItems([]);
-    setCollectionFilterStatus({ busy: false, error: '' });
-  }, [isCollectionMode]);
-
-  const filteredItems = useMemo(() => {
-    const startedAt = performance.now();
-    const normalizedQuery = backendSearchRequest.query.toLowerCase();
-    const shouldUseBackendBase = Array.isArray(backendSearchResults);
-    const baseItems = shouldUseBackendBase ? backendSearchResults : items;
-    let result = baseItems;
-
-    if (normalizedQuery.length > 0) {
-      const seenIds = new Set(baseItems.map((item) => item.id));
-      const pinyinSupplemental = [];
-      if (isPinyinEligibleTerm(normalizedQuery)) {
-        const structuredSnapshot = {
-          searchQuery: '',
-          selectedType,
-          selectedTags,
-          showFavoritesOnly,
-        };
-        for (const item of items) {
-          if (!item || seenIds.has(item.id)) continue;
-          // Gate Pinyin supplemental matches against ALL active structured filters (type/tags/favorite/date)
-          // so non-matching items can never bypass active filters.
-          if (!itemMatchesFilterSnapshot(item, structuredSnapshot, t)) continue;
-          const note = item.user_note || '';
-          const content = typeof item.content === 'string' ? item.content : '';
-          const tags = typeof item.tags === 'string' ? item.tags : '';
-          if (
-            (note && PinyinMatch.match(note.slice(0, PINYIN_SCAN_CHAR_LIMIT), normalizedQuery)) ||
-            (tags && PinyinMatch.match(tags.slice(0, PINYIN_SCAN_CHAR_LIMIT), normalizedQuery)) ||
-            (content && PinyinMatch.match(content.slice(0, PINYIN_SCAN_CHAR_LIMIT), normalizedQuery))
-          ) {
-            pinyinSupplemental.push(item);
-          }
-        }
-      }
-
-      const combined = pinyinSupplemental.length > 0 ? [...baseItems, ...pinyinSupplemental] : [...baseItems];
-      const getNoteScore = (item) => {
-        const note = (item?.user_note || '').trim().toLowerCase();
-        if (!note || !normalizedQuery) return 0;
-        if (note === normalizedQuery) return 3;
-        if (note.startsWith(normalizedQuery)) return 2;
-        if (note.includes(normalizedQuery)) return 1;
-        return 0;
-      };
-
-      // Prioritize exact/prefix note (alias) matches first, then favorites, then updated_at
-      combined.sort((a, b) => {
-        const scoreA = getNoteScore(a);
-        const scoreB = getNoteScore(b);
-        if (scoreA !== scoreB) return scoreB - scoreA;
-        const favA = a.is_favorite ? 1 : 0;
-        const favB = b.is_favorite ? 1 : 0;
-        if (favA !== favB) return favB - favA;
-        return (b.updated_at || 0) - (a.updated_at || 0);
-      });
-      result = combined;
-    }
-
-    filterProbeRef.current = {
-      elapsedMs: Number((performance.now() - startedAt).toFixed(2)),
-      totalItems: baseItems.length,
-      resultItems: result.length,
-      scannedItems: shouldUseBackendBase ? 0 : baseItems.length,
-      scannedChars: shouldUseBackendBase
-        ? 0
-        : baseItems.reduce(
-          (sum, item) => sum + toLen(item.content) + toLen(item.ocr_text) + toLen(item.user_note),
-          0,
-        ),
-      hasSearch: normalizedQuery.length > 0,
-      searchChars: normalizedQuery.length,
-      selectedTags: selectedTags.length,
-      selectedType,
-      showFavoritesOnly,
-      backendSearch: shouldUseBackendBase,
-      backendFilters: backendSearchRequest.hasStructuredFilters,
-    };
-
-    return result;
-  }, [
-    items,
+  const {
     backendSearchResults,
-    backendSearchRequest,
-    selectedTags,
-    selectedType,
-    showFavoritesOnly,
+    backendSearchError,
+    isSearching,
+    isBackendSearchPending,
+    updateBackendSearchResults,
+    pureUserTags,
+    allTags,
+    filteredTagsList,
+    filteredItems,
+    handleEndReached,
+    handleRetryHistorySearch,
+  } = useHistoryBackendSearch({
     t,
-  ]);
-
-
+    items,
+    itemsRevision,
+    searchQuery,
+    collectionSearchQuery,
+    debouncedSearchQuery,
+    setDebouncedSearchQuery,
+    addHistoryRecentSearch,
+    addCollectionRecentSearch,
+    selectedType,
+    selectedTags,
+    showFavoritesOnly,
+    isCollectionMode,
+    showTagFilter,
+    tagSearchQuery,
+    hasQuickTagPopover: Boolean(quickTagPopoverState),
+    loadMore,
+  });
 
   const contextMenuItems = useMemo(
-    () => (isCollectionMode ? collectionVisibleItems : filteredItems),
-    [isCollectionMode, collectionVisibleItems, filteredItems],
+    () => (isCollectionMode ? effectiveCollectionVisibleItems : filteredItems),
+    [isCollectionMode, effectiveCollectionVisibleItems, filteredItems],
   );
 
   const {
@@ -682,231 +285,10 @@ function HistoryStream({ style }) {
     openContextMenu(item, index, event, scope);
   }, [openContextMenu]);
 
-  const handleMergeCopySelected = useCallback(async () => {
-    const result = await copySelectedItemsMerged(contextMenuItems);
-    if (result?.ok && result.count > 0) {
-      showQuickAddFeedback({
-        type: 'success',
-        message: t('multiSelect.mergeCopyFeedback', { count: result.count }),
-      }, 2000);
-    }
-  }, [copySelectedItemsMerged, contextMenuItems, showQuickAddFeedback, t]);
-
-  const handleMergeToNote = useCallback(async () => {
-    const result = await mergeSelectedItemsToNote(contextMenuItems);
-    if (result?.ok && result.count > 0) {
-      showQuickAddFeedback({
-        type: 'success',
-        message: t('multiSelect.mergeToNoteFeedback', { count: result.count }),
-      }, 2200);
-    }
-  }, [mergeSelectedItemsToNote, contextMenuItems, showQuickAddFeedback, t]);
-
-  const handleContextMenuAction = useCallback(async (actionKey) => {
-    const currentItem = contextMenuState?.item;
-    if (!currentItem) return;
-    const contextCopySource = contextMenuState?.scope === 'collection' ? 'collection' : 'history';
-
-    const toPlainText = (item) => {
-      if (!item) return '';
-      if (item.type_ === 'image') {
-        return normalizeText(item.ocr_text || item.content);
-      }
-      return normalizeText(item.content);
-    };
-
-    try {
-      if (contextMenuState?.isMulti) {
-        switch (actionKey) {
-          case 'copyMerged':
-            await handleMergeCopySelected();
-            closeContextMenu();
-            return;
-          case 'mergeToNote':
-            await handleMergeToNote();
-            closeContextMenu();
-            return;
-          case 'clearSelection':
-            clearSelection();
-            closeContextMenu();
-            return;
-          case 'deleteSelected':
-            if (!armDeleteConfirm('deleteSelected')) {
-              showQuickAddFeedback({
-                type: 'warning',
-                message: t('item.confirmDelete'),
-              }, 1700);
-              return;
-            }
-            await deleteSelectedItems();
-            closeContextMenu();
-            return;
-          default:
-            closeContextMenu();
-            return;
-        }
-      }
-
-      if (typeof actionKey === 'string' && actionKey.startsWith('transform:')) {
-        const transformId = actionKey.slice('transform:'.length);
-        const { getTransformRule } = await import('../../utils/transforms/index.js');
-        const rule = getTransformRule(transformId);
-        if (rule && currentItem?.content) {
-          const fullItem = await hydrateItemIfNeeded(currentItem);
-          const transformed = rule.apply(fullItem.content || currentItem.content, {
-            language: i18n?.language,
-            code_language: fullItem.code_language || currentItem.code_language,
-          });
-          if (typeof transformed === 'string' && transformed.length > 0) {
-            await handleCopyPlainText(transformed, contextCopySource);
-            showQuickAddFeedback({
-              type: 'success',
-              message: t(rule.labelKey),
-            }, 1500);
-          }
-        }
-        closeContextMenu();
-        return;
-      }
-
-      switch (actionKey) {
-        case 'copy':
-          await handleCopy(currentItem, contextCopySource);
-          closeContextMenu();
-          return;
-        case 'copyPlainText': {
-          const fullItem = await hydrateItemIfNeeded(currentItem);
-          const plainText = toPlainText(fullItem);
-          if (plainText) {
-            await handleCopyPlainText(plainText, contextCopySource);
-          } else {
-            await handleCopy(fullItem, contextCopySource);
-          }
-          closeContextMenu();
-          return;
-        }
-        case 'quickPaste':
-          await handleCopyAndAutoPaste(currentItem, contextCopySource);
-          closeContextMenu();
-          return;
-        case 'multiSelect': {
-          const nextSelected = selectedItemIds.includes(currentItem.id)
-            ? selectedItemIds
-            : [...selectedItemIds, currentItem.id];
-          setSelectedItemIds(nextSelected);
-          const contextIndex = contextMenuItems.findIndex(candidate => candidate.id === currentItem.id);
-          if (contextIndex >= 0) {
-            setFocusedIndex(contextIndex);
-            selectionAnchorIndexRef.current = contextIndex;
-          }
-          closeContextMenu();
-          return;
-        }
-        case 'favorite':
-          await toggleFavorite(currentItem);
-          closeContextMenu();
-          return;
-        case 'tag':
-          handleOpenQuickTag(currentItem, { x: contextMenuState.x, y: contextMenuState.y });
-          closeContextMenu();
-          return;
-        case 'editNote':
-          handleOpenQuickNote(currentItem, { x: contextMenuState.x, y: contextMenuState.y });
-          closeContextMenu();
-          return;
-        case 'editContent':
-          openEditModal(currentItem, { initialFocus: 'content' });
-          closeContextMenu();
-          return;
-        case 'preview':
-          openItemPreview(setPanelMode, currentItem);
-          closeContextMenu();
-          return;
-        case 'open':
-          await handleOpenItem(currentItem);
-          closeContextMenu();
-          return;
-        case 'reveal':
-          await handleRevealInFolder(currentItem);
-          closeContextMenu();
-          return;
-        case 'share':
-          openShareModal(currentItem);
-          closeContextMenu();
-          return;
-        case 'sendToEmail': {
-          closeContextMenu();
-          try {
-            const recipients = await sendClipboardItemViaEmail({
-              itemId: currentItem.id,
-              recipients: [],
-            });
-            showQuickAddFeedback({
-              type: 'success',
-              message: t('item.sentToEmailToast', { email: recipients || '' }),
-            }, 2500);
-          } catch (err) {
-            console.error('[HistoryContextMenu] sendToEmail failed:', err);
-            showQuickAddFeedback({
-              type: 'error',
-              message: t('item.sendEmailFailed', { error: String(err) }),
-            }, 3000);
-          }
-          return;
-        }
-        case 'delete':
-          if (!armDeleteConfirm('delete')) {
-            showQuickAddFeedback({
-              type: 'warning',
-              message: t('item.confirmDelete'),
-            }, 1700);
-            return;
-          }
-          await deleteItem(currentItem);
-          closeContextMenu();
-          return;
-        default:
-          closeContextMenu();
-      }
-    } catch (error) {
-      console.error('[HistoryContextMenu] action failed:', actionKey, error);
-      closeContextMenu();
-    }
-  }, [
-    contextMenuState,
-    contextMenuItems,
-    selectedItemIds,
-    handleMergeCopySelected,
-    handleMergeToNote,
-    handleOpenQuickTag,
-    handleOpenQuickNote,
-    openShareModal,
-    setPanelMode,
-    clearSelection,
-    setSelectedItemIds,
-    setFocusedIndex,
-    armDeleteConfirm,
-    deleteSelectedItems,
-    handleCopy,
-    handleCopyPlainText,
-    handleCopyAndAutoPaste,
-    toggleFavorite,
-    showQuickAddFeedback,
-    openEditModal,
-    t,
-    i18n?.language,
-    handleOpenItem,
-    handleRevealInFolder,
-    deleteItem,
-    closeContextMenu,
-  ]);
-
   const searchTerms = useMemo(() => tokenizeSearchQuery(debouncedSearchQuery), [debouncedSearchQuery]);
-
   const dayBoundaries = useMemo(() => buildDayBoundaries(timeTick), [timeTick]);
   const historyGrouping = useMemo(() => {
     const firstIndexByGroup = {};
-
     filteredItems.forEach((item, index) => {
       const timestamp = Number(item.updated_at || item.created_at || 0);
       const groupKey = getHistoryGroupKey(timestamp, dayBoundaries);
@@ -914,10 +296,7 @@ function HistoryStream({ style }) {
         firstIndexByGroup[groupKey] = index;
       }
     });
-
-    return {
-      firstIndexByGroup,
-    };
+    return { firstIndexByGroup };
   }, [filteredItems, dayBoundaries]);
 
   const { emptyDiagnostic, handleResetAllFilters } = useHistoryEmptyDiagnostic({
@@ -936,234 +315,66 @@ function HistoryStream({ style }) {
     setTagSearchQuery,
   });
 
-  const addFromSearchQuery = useMemo(
-    () => debouncedSearchQuery.trim(),
-    [debouncedSearchQuery],
-  );
-
-  const canAddFromSearch = emptyDiagnostic.mode === 'search-empty'
-    && addFromSearchQuery.length > 0
-    && searchQuery.trim() === addFromSearchQuery;
-
-  const focusAddFromSearchButton = useCallback(() => {
-    if (!canAddFromSearch) return false;
-    addFromSearchButtonRef.current?.focus();
-    return Boolean(addFromSearchButtonRef.current);
-  }, [canAddFromSearch]);
-
-  const addSearchQueryToFavorites = useCallback(async () => {
-    const content = addFromSearchQuery.trim();
-    if (!content || quickAddPendingRef.current) return;
-
-    quickAddPendingRef.current = true;
-    setQuickAddPending(true);
-    setQuickAddMode('favorite');
-    clearQuickAddFeedbackTimer();
-    try {
-      const itemId = await invoke('add_clipboard_item_manual', {
-        content,
-        contentType: 'text',
-        source: QUICK_INPUT_SOURCE,
-        autoFavorite: true,
-      });
-
-      if (!itemId) {
-        throw new Error('new item missing id');
-      }
-
-      await loadItems();
-
-      setSearchQuery('');
-      setFocusedIndex(-1);
-
-      showQuickAddFeedback({
-        type: 'success',
-        message: t('search.empty.addedToFavorites', { defaultValue: t('search.empty.addedToWorkbench') }),
-        detail: '',
-        itemId,
-        undoable: true,
-      }, 5000);
-
-      requestAnimationFrame(() => {
-        focusSearchInput();
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error || '');
-      showQuickAddFeedback({
-        type: 'error',
-        message: t('quickInput.failed', { error: message || t('item.unknown') }),
-        detail: '',
-        itemId: null,
-        undoable: false,
-      }, 2600);
-    } finally {
-      quickAddPendingRef.current = false;
-      setQuickAddPending(false);
-      setQuickAddMode(null);
-    }
-  }, [
+  const {
+    addFromSearchButtonRef,
+    addToHistoryFromSearchButtonRef,
     addFromSearchQuery,
-    clearQuickAddFeedbackTimer,
-    focusSearchInput,
+    canAddFromSearch,
+    quickAddFeedback,
+    quickAddPending,
+    quickAddMode,
+    quickAddUndoPending,
+    showQuickAddFeedback,
+    focusAddFromSearchButton,
+    addSearchQueryToFavorites,
+    addSearchQueryToHistory,
+    handleUndoAddFromSearch,
+    handleAddFromSearchActionKeyDown,
+  } = useHistoryQuickAdd({
+    t,
+    searchQuery,
+    debouncedSearchQuery,
+    isBackendSearchPending,
+    emptyDiagnosticMode: emptyDiagnostic.mode,
     loadItems,
-    setFocusedIndex,
-    setQuickAddMode,
     setSearchQuery,
-    showQuickAddFeedback,
-    t,
-  ]);
-
-  const addSearchQueryToHistory = useCallback(async () => {
-    const content = addFromSearchQuery.trim();
-    if (!content || quickAddPendingRef.current) return;
-
-    quickAddPendingRef.current = true;
-    setQuickAddPending(true);
-    setQuickAddMode('history');
-    clearQuickAddFeedbackTimer();
-    try {
-      const itemId = await invoke('add_clipboard_item_manual', {
-        content,
-        contentType: 'text',
-        source: QUICK_INPUT_SOURCE,
-        autoFavorite: false,
-      });
-
-      if (!itemId) {
-        throw new Error('new item missing id');
-      }
-
-      await loadItems();
-
-      setSearchQuery('');
-      setFocusedIndex(-1);
-
-      showQuickAddFeedback({
-        type: 'success',
-        message: t('search.empty.addedToHistory'),
-        detail: '',
-        itemId,
-        undoable: true,
-      }, 5000);
-
-      requestAnimationFrame(() => {
-        focusSearchInput();
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error || '');
-      showQuickAddFeedback({
-        type: 'error',
-        message: t('quickInput.failed', { error: message || t('item.unknown') }),
-        detail: '',
-        itemId: null,
-        undoable: false,
-      }, 2600);
-    } finally {
-      quickAddPendingRef.current = false;
-      setQuickAddPending(false);
-      setQuickAddMode(null);
-    }
-  }, [
-    addFromSearchQuery,
-    clearQuickAddFeedbackTimer,
-    focusSearchInput,
-    loadItems,
     setFocusedIndex,
-    setQuickAddMode,
-    setSearchQuery,
-    showQuickAddFeedback,
-    t,
-  ]);
-
-  const quickAddUndoItemId = quickAddFeedback?.itemId || null;
-
-  const handleUndoAddFromSearch = useCallback(async () => {
-    const itemId = quickAddUndoItemId;
-    if (!itemId || quickAddUndoPendingRef.current) return;
-
-    quickAddUndoPendingRef.current = true;
-    setQuickAddUndoPending(true);
-    clearQuickAddFeedbackTimer();
-    try {
-      await invoke('delete_item', { id: itemId });
-      await loadItems();
-      showQuickAddFeedback({
-        type: 'info',
-        message: t('search.empty.undoAddSuccess'),
-        detail: '',
-        itemId: null,
-        undoable: false,
-      }, 1800);
-      requestAnimationFrame(() => {
-        focusSearchInput();
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error || '');
-      showQuickAddFeedback({
-        type: 'error',
-        message: t('search.empty.undoAddFailed', { error: message || t('item.unknown') }),
-        detail: '',
-        itemId: null,
-        undoable: false,
-      }, 2600);
-    } finally {
-      quickAddUndoPendingRef.current = false;
-      setQuickAddUndoPending(false);
-    }
-  }, [
-    clearQuickAddFeedbackTimer,
     focusSearchInput,
-    loadItems,
-    quickAddUndoItemId,
-    showQuickAddFeedback,
+  });
+
+  const {
+    handleMergeCopySelected,
+    handleMergeToNote,
+    handleContextMenuAction,
+  } = useHistoryContextMenuActions({
     t,
-  ]);
-
-  const handleAddFromSearchActionKeyDown = useCallback((event) => {
-    const actionButtons = [
-      addFromSearchButtonRef.current,
-      addToHistoryFromSearchButtonRef.current,
-    ].filter(button => button && !button.disabled);
-    const currentIndex = actionButtons.findIndex(button => button === event.currentTarget);
-
-    if (event.key === 'ArrowUp') {
-      if (currentIndex > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        actionButtons[currentIndex - 1]?.focus();
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      focusSearchInput();
-      return;
-    }
-
-    if (event.key === 'ArrowDown') {
-      if (currentIndex > -1 && currentIndex < actionButtons.length - 1) {
-        event.preventDefault();
-        event.stopPropagation();
-        actionButtons[currentIndex + 1]?.focus();
-      }
-      return;
-    }
-
-    if (
-      (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-      && actionButtons.length > 1
-    ) {
-      if (currentIndex === -1) return;
-
-      const nextIndex = event.key === 'ArrowRight'
-        ? (currentIndex + 1) % actionButtons.length
-        : (currentIndex - 1 + actionButtons.length) % actionButtons.length;
-
-      event.preventDefault();
-      event.stopPropagation();
-      actionButtons[nextIndex]?.focus();
-    }
-  }, [focusSearchInput]);
+    language: i18n?.language,
+    contextMenuState,
+    contextMenuItems,
+    selectedItemIds,
+    selectionAnchorIndexRef,
+    closeContextMenu,
+    armDeleteConfirm,
+    clearSelection,
+    setSelectedItemIds,
+    setFocusedIndex,
+    setPanelMode,
+    deleteSelectedItems,
+    copySelectedItemsMerged,
+    mergeSelectedItemsToNote,
+    handleCopy,
+    handleCopyPlainText,
+    handleCopyAndAutoPaste,
+    toggleFavorite,
+    handleOpenQuickTag,
+    handleOpenQuickNote,
+    openEditModal,
+    handleOpenItem,
+    handleRevealInFolder,
+    openShareModal,
+    deleteItem,
+    showQuickAddFeedback,
+  });
 
   const {
     showBatchTagEditor,
@@ -1197,34 +408,12 @@ function HistoryStream({ style }) {
     aiEnabled,
     loadItems,
     addTagToSelectedItems,
-    setBackendSearchResults,
+    setBackendSearchResults: updateBackendSearchResults,
     setFocusedIndex,
     selectionAnchorIndexRef,
     t,
     i18nLanguage: i18n.language,
   });
-
-  useEffect(() => {
-    if (!import.meta.env.DEV) return;
-    const probe = filterProbeRef.current;
-    if (!probe) return;
-
-    const now = Date.now();
-    if (now - lastFilterProbeLogAtRef.current < 800) return;
-
-    const shouldLog =
-      probe.hasSearch ||
-      probe.selectedTags > 0 ||
-      probe.selectedType !== 'all' ||
-      probe.showFavoritesOnly ||
-      probe.totalItems >= 100 ||
-      probe.elapsedMs >= 8;
-
-    if (!shouldLog) return;
-
-    lastFilterProbeLogAtRef.current = now;
-    console.log(`${MEMORY_PROBE_PREFIX} filter`, probe);
-  }, [filteredItems, debouncedSearchQuery, selectedTags, selectedType, showFavoritesOnly, items.length]);
 
   const topFilteredItem = filteredItems[0] || null;
   const topFilteredItemSignature = topFilteredItem
@@ -1241,22 +430,15 @@ function HistoryStream({ style }) {
     const previousTopItemSignature = prevTopItemIdRef.current;
     prevTopItemIdRef.current = topFilteredItemSignature;
 
-    if (!topFilteredItemSignature || topFilteredItemSignature === previousTopItemSignature) {
-      return;
-    }
-
-    if (selectedItemIds.length > 0) {
-      return;
-    }
+    if (!topFilteredItemSignature || topFilteredItemSignature === previousTopItemSignature) return;
+    if (selectedItemIds.length > 0) return;
 
     const hasSearchOrFilters =
-      !!debouncedSearchQuery.trim() ||
-      selectedTags.length > 0 ||
-      selectedType !== 'all' ||
-      showFavoritesOnly;
-    if (hasSearchOrFilters) {
-      return;
-    }
+      !!debouncedSearchQuery.trim()
+      || selectedTags.length > 0
+      || selectedType !== 'all'
+      || showFavoritesOnly;
+    if (hasSearchOrFilters) return;
 
     virtuosoRef.current?.scrollToIndex?.({
       index: 0,
@@ -1291,16 +473,11 @@ function HistoryStream({ style }) {
     toggleSelectItem,
     clearSelection,
     handleCopyAndAutoPaste,
-    switchToWorkbench,
+    closeRightPanel,
   });
 
-  const activeNavigationItems = useMemo(
-    () => (isCollectionMode ? collectionVisibleItems : filteredItems),
-    [isCollectionMode, collectionVisibleItems, filteredItems],
-  );
-
   const { handleSearchInputKeyDown } = useHistoryKeyboardNavigation({
-    filteredItems: activeNavigationItems,
+    filteredItems: contextMenuItems,
     bulkSelectableItems: contextMenuItems,
     focusedIndex,
     setFocusedIndex,
@@ -1321,6 +498,7 @@ function HistoryStream({ style }) {
     selectionAnchorIndexRef,
     historyGrouping,
     virtuosoRef,
+    containerRef: historyRootRef,
     onSearchArrowDownNoResults: focusAddFromSearchButton,
     onQuickTag: handleOpenQuickTag,
     onQuickNote: handleOpenQuickNote,
@@ -1328,24 +506,6 @@ function HistoryStream({ style }) {
   });
 
   const rowGap = isMiniMode ? 2 : 4;
-
-  const handleEndReached = useCallback(() => {
-    if (backendSearchRequest.shouldQueryBackend || Array.isArray(backendSearchResults)) {
-      if (
-        !isSearching
-        && Array.isArray(backendSearchResults)
-        && backendSearchResults.length >= effectiveSearchLimit
-        && effectiveSearchLimit < HISTORY_SEARCH_MAX_LIMIT
-      ) {
-        setSearchPagination({
-          request: backendSearchRequest,
-          limit: Math.min(HISTORY_SEARCH_MAX_LIMIT, effectiveSearchLimit + HISTORY_SEARCH_PAGE_SIZE),
-        });
-      }
-      return;
-    }
-    loadMore();
-  }, [backendSearchRequest, backendSearchResults, isSearching, effectiveSearchLimit, loadMore]);
 
   const handleRangeChanged = useCallback((range) => {
     const nextStart = Number(range?.startIndex);
@@ -1407,19 +567,12 @@ function HistoryStream({ style }) {
       item,
       index,
       searchExplain: searchTermsKey
-        ? searchExplainCacheRef.current.getOrCompute(item, searchTerms, searchTermsKey, t)
+        ? searchExplainCache.getOrCompute(item, searchTerms, searchTermsKey, t)
         : null,
       isSelectionMode: selectedCount > 0,
       isMultiSelected: selectedItemIdSet.has(item.id),
     };
-  }, [
-    filteredItems,
-    searchTerms,
-    searchTermsKey,
-    t,
-    selectedCount,
-    selectedItemIdSet,
-  ]);
+  }, [filteredItems, searchTerms, searchTermsKey, searchExplainCache, t, selectedCount, selectedItemIdSet]);
 
   const handleToggleMultiSelect = useCallback((item, index) => {
     if (!item?.id) return;
@@ -1468,39 +621,21 @@ function HistoryStream({ style }) {
         onCardDoubleClick={handleCardDoubleClick}
       />
     );
-  }, [
-    buildRowViewModel,
-    rowCommonProps,
-    handleCardClick,
-    handleCardDoubleClick,
-  ]);
+  }, [buildRowViewModel, rowCommonProps, handleCardClick, handleCardDoubleClick]);
 
-  const handleClearSelectedTags = useCallback(() => {
-    setSelectedTags([]);
-  }, [setSelectedTags]);
-
-  const handleToggleTagFilterVisible = useCallback(() => {
-    setShowTagFilter(!showTagFilter);
-  }, [setShowTagFilter, showTagFilter]);
-
-  const handleCloseTagFilter = useCallback(() => {
-    setShowTagFilter(false);
-  }, [setShowTagFilter]);
-
-  const handleOpenSettingsPanel = useCallback(() => {
-    setShowSettings(true);
-  }, [setShowSettings]);
-
+  const handleClearSelectedTags = useCallback(() => setSelectedTags([]), [setSelectedTags]);
+  const handleToggleTagFilterVisible = useCallback(() => setShowTagFilter(!showTagFilter), [setShowTagFilter, showTagFilter]);
+  const handleCloseTagFilter = useCallback(() => setShowTagFilter(false), [setShowTagFilter]);
+  const handleOpenSettingsPanel = useCallback(() => setShowSettings(true), [setShowSettings]);
   const handleOpenCleanupSettings = useCallback((event) => {
     event.stopPropagation();
     setShowSettings(true, 'dataSecurity');
   }, [setShowSettings]);
-
   const handleOpenCollectionPreview = useCallback((item) => {
     if (!item) return;
-    const returnViewMode = workbenchPanelEnabled ? 'all' : 'left';
+    const returnViewMode = rightPanelEnabled ? 'all' : 'left';
     openItemPreview(setPanelMode, item, { returnViewMode });
-  }, [setPanelMode, workbenchPanelEnabled]);
+  }, [setPanelMode, rightPanelEnabled]);
 
   const searchBarProps = useMemo(() => ({
     searchQuery: activeTopSearchQuery,
@@ -1536,8 +671,8 @@ function HistoryStream({ style }) {
     onOpenSettings: handleOpenSettingsPanel,
     onSearchKeyDown: handleSearchInputKeyDown,
     resultCount: contextMenuItems.length,
-    filterBusy: isCollectionMode ? collectionFilterStatus.busy : isSearching,
-    filterError: isCollectionMode ? collectionFilterStatus.error : backendSearchError,
+    filterBusy: isCollectionMode ? effectiveCollectionFilterStatus.busy : isSearching,
+    filterError: isCollectionMode ? effectiveCollectionFilterStatus.error : backendSearchError,
   }), [
     activeTopSearchQuery,
     setSearchQuery,
@@ -1570,28 +705,11 @@ function HistoryStream({ style }) {
     handleOpenSettingsPanel,
     handleSearchInputKeyDown,
     contextMenuItems.length,
-    collectionFilterStatus.busy,
-    collectionFilterStatus.error,
+    effectiveCollectionFilterStatus.busy,
+    effectiveCollectionFilterStatus.error,
     isSearching,
     backendSearchError,
   ]);
-
-  const shouldShowAutoCleanupStatus = !showFavoritesOnly || Boolean(autoCleanupEnabled);
-  const shouldShowBottomHelper = showFavoritesOnly || shouldShowAutoCleanupStatus;
-  const autoCleanupItemsLabel = useMemo(() => {
-    const value = Number(cleanupMaxItems || 0);
-    if (!Number.isFinite(value)) return `${cleanupMaxItems || 0}`;
-    return value.toLocaleString(i18n.language || undefined);
-  }, [cleanupMaxItems, i18n.language]);
-  const autoCleanupSummary = useMemo(() => (
-    autoCleanupEnabled
-      ? t('history.autoCleanupNoticeEnabled', {
-        days: cleanupMaxAgeDays,
-        items: autoCleanupItemsLabel,
-      })
-      : t('history.autoCleanupNoticeDisabled')
-  ), [autoCleanupEnabled, cleanupMaxAgeDays, autoCleanupItemsLabel, t]);
-  const shouldRenderCollectionBoard = isCollectionMode;
 
   const handleToggleBatchTagEditor = useCallback(() => {
     if (showBatchTagEditor) {
@@ -1606,85 +724,21 @@ function HistoryStream({ style }) {
     setCollectionSelectedType('all');
   }, [setCollectionSearchQuery]);
 
-  const selectedItemsForCompare = useMemo(() => {
-    if (selectedItemIds.length < 2) return [];
-    const selectedIdSet = new Set(selectedItemIds);
-    const visiblePool = isCollectionMode ? collectionVisibleItems : filteredItems;
-    const orderedByVisible = visiblePool.filter(item => selectedIdSet.has(item.id));
-    if (orderedByVisible.length >= 2) return orderedByVisible;
-
-    const fallbackById = itemsById instanceof Map ? itemsById : null;
-    return selectedItemIds
-      .map(id => fallbackById?.get(id))
-      .filter(Boolean);
-  }, [selectedItemIds, isCollectionMode, collectionVisibleItems, filteredItems, itemsById]);
-
-  const selectedCompareCandidateIds = useMemo(
-    () => selectedItemsForCompare.map(item => item.id),
-    [selectedItemsForCompare],
-  );
-
-  const handleCompareSelected = useCallback(() => {
-    if (selectedItemsForCompare.length < 2) return;
-    const targetItems = selectedItemsForCompare;
-    if (!workbenchPanelEnabled) {
-      setWorkbenchPanelEnabled(true);
-      showCompareFeedback('success', t('panel.comparePanelAutoOpened'));
-    }
-    setPanelMode('compare', targetItems);
-  }, [
-    selectedItemsForCompare,
-    workbenchPanelEnabled,
-    setWorkbenchPanelEnabled,
-    showCompareFeedback,
+  const {
+    effectiveCompareFeedback,
+    canCompareSelected,
+    handleCompareSelected,
+  } = useHistoryCompareActions({
     t,
-    setPanelMode,
-  ]);
-
-  useEffect(() => {
-    if (panelMode !== 'compare') return;
-    if (selectedItemsForCompare.length < 2) return;
-    if (sameStringArray(selectedCompareCandidateIds, compareCandidateIds)) return;
-    setPanelMode('compare', selectedItemsForCompare);
-  }, [
+    selectedItemIds,
+    contextMenuItems,
+    itemsById,
     panelMode,
-    selectedItemsForCompare,
-    selectedCompareCandidateIds,
     compareCandidateIds,
+    rightPanelEnabled,
+    setRightPanelEnabled,
     setPanelMode,
-  ]);
-
-  const handleQuickCompareTopVisible = useCallback((targetItems) => {
-    if (!Array.isArray(targetItems) || targetItems.length < 2) return;
-    if (!workbenchPanelEnabled) {
-      setWorkbenchPanelEnabled(true);
-      showCompareFeedback('success', t('panel.comparePanelAutoOpened'));
-    }
-    setPanelMode('compare', targetItems.slice(0, 2));
-  }, [
-    workbenchPanelEnabled,
-    setWorkbenchPanelEnabled,
-    showCompareFeedback,
-    t,
-    setPanelMode,
-  ]);
-
-  useEffect(() => {
-    const handleQuickCompareShortcut = (event) => {
-      if (event.defaultPrevented) return;
-      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
-      if (isEditableElement(event.target)) return;
-      if (event.key !== '2') return;
-      if (selectedItemIds.length > 0) return;
-      const pool = isCollectionMode ? collectionVisibleItems : filteredItems;
-      if (pool.length < 2) return;
-      event.preventDefault();
-      handleQuickCompareTopVisible(pool.slice(0, 2));
-    };
-
-    window.addEventListener('keydown', handleQuickCompareShortcut);
-    return () => window.removeEventListener('keydown', handleQuickCompareShortcut);
-  }, [selectedItemIds.length, isCollectionMode, collectionVisibleItems, filteredItems, handleQuickCompareTopVisible]);
+  });
 
   const multiSelectBarProps = useMemo(() => ({
     selectedCount,
@@ -1694,7 +748,7 @@ function HistoryStream({ style }) {
     allSelectedAreFavorite,
     onMergeCopy: handleMergeCopySelected,
     onMergeToNote: handleMergeToNote,
-    canCompareSelected: selectedItemsForCompare.length >= 2,
+    canCompareSelected,
     onCompareSelected: handleCompareSelected,
     canRunBatchAi,
     onBatchAiAction: handleBatchAiAction,
@@ -1715,7 +769,7 @@ function HistoryStream({ style }) {
     batchTagSuggestionsRef,
     batchTagActiveSuggestionIndex,
     setBatchTagActiveSuggestionIndex,
-    compareFeedback,
+    compareFeedback: effectiveCompareFeedback,
     batchTagFeedback,
     batchAiFeedback,
   }), [
@@ -1726,7 +780,7 @@ function HistoryStream({ style }) {
     allSelectedAreFavorite,
     handleMergeCopySelected,
     handleMergeToNote,
-    selectedItemsForCompare.length,
+    canCompareSelected,
     handleCompareSelected,
     canRunBatchAi,
     handleBatchAiAction,
@@ -1747,7 +801,7 @@ function HistoryStream({ style }) {
     batchTagSuggestionsRef,
     batchTagActiveSuggestionIndex,
     setBatchTagActiveSuggestionIndex,
-    compareFeedback,
+    effectiveCompareFeedback,
     batchTagFeedback,
     batchAiFeedback,
   ]);
@@ -1759,11 +813,6 @@ function HistoryStream({ style }) {
     }
     handleStreamClick();
   }, [contextMenuState, closeContextMenu, handleStreamClick]);
-
-  const handleRetryHistorySearch = useCallback(() => {
-    setBackendSearchError('');
-    setBackendSearchRefreshNonce((current) => current + 1);
-  }, []);
 
   return (
     <div
@@ -1801,12 +850,12 @@ function HistoryStream({ style }) {
             <div className="loading-spinner"></div>
             <div className="loading-text state-panel__text panel-state-text">{t('app.loading')}</div>
           </div>
-        ) : isSearching && !shouldRenderCollectionBoard && filteredItems.length === 0 && !Array.isArray(backendSearchResults) ? (
+        ) : isBackendSearchPending && !isCollectionMode && !backendSearchError ? (
           <div className="loading-state state-panel state-panel--loading panel-state-stack">
             <div className="loading-spinner"></div>
             <div className="loading-text state-panel__text panel-state-text">{t('search.searching')}</div>
           </div>
-        ) : shouldRenderCollectionBoard ? (
+        ) : isCollectionMode ? (
           <Suspense fallback={null}>
             <CollectionBoard
               searchQuery={collectionSearchQuery}
@@ -1834,84 +883,25 @@ function HistoryStream({ style }) {
               onFilterStatusChange={setCollectionFilterStatus}
             />
           </Suspense>
-        ) : backendSearchError && filteredItems.length === 0 ? (
-          <div className="empty empty-diagnostic error" role="status" aria-live="polite">
-            <div className="empty-content state-panel state-panel--error panel-state-stack panel-state-stack--narrow">
-              <div className="empty-title state-panel__title panel-state-title">{t('search.queryFailed')}</div>
-              <div className="empty-detail state-panel__hint panel-state-text">{backendSearchError}</div>
-              <button
-                type="button"
-                className="history-retry-btn state-retry-btn panel-state-action-btn"
-                onClick={handleRetryHistorySearch}
-              >
-                {t('search.retryLoad')}
-              </button>
-            </div>
-          </div>
         ) : filteredItems.length === 0 ? (
-          <div className="empty empty-diagnostic" role="status" aria-live="polite">
-            <div className="empty-content state-panel panel-state-stack panel-state-stack--narrow">
-              <div className="empty-title state-panel__title panel-state-title">{emptyDiagnostic.title}</div>
-              {emptyDiagnostic.description && (
-                <div className="empty-detail state-panel__hint panel-state-text">{emptyDiagnostic.description}</div>
-              )}
-              {canAddFromSearch && (
-                <div className="empty-actions-row panel-state-actions">
-                  <button
-                    ref={addFromSearchButtonRef}
-                    type="button"
-                    className="empty-action-btn panel-state-action-btn"
-                    onClick={addSearchQueryToFavorites}
-                    onKeyDown={handleAddFromSearchActionKeyDown}
-                    disabled={quickAddPending}
-                    aria-label={t('search.empty.addFromSearch', { query: addFromSearchQuery })}
-                  >
-                    {quickAddPending && quickAddMode === 'favorite'
-                      ? t('search.empty.addFromSearchPending')
-                      : t('search.empty.addFromSearch', { query: addFromSearchQuery })}
-                  </button>
-                  <button
-                    ref={addToHistoryFromSearchButtonRef}
-                    type="button"
-                    className="empty-action-btn ghost panel-state-action-btn panel-state-action-btn--ghost"
-                    onClick={addSearchQueryToHistory}
-                    onKeyDown={handleAddFromSearchActionKeyDown}
-                    disabled={quickAddPending}
-                    aria-label={t('search.empty.addToHistoryFromSearch')}
-                  >
-                    {quickAddPending && quickAddMode === 'history'
-                      ? t('search.empty.addToHistoryFromSearchPending')
-                      : t('search.empty.addToHistoryFromSearch')}
-                  </button>
-                </div>
-              )}
-              {emptyDiagnostic.mode === 'first-use' && (
-                <div className="empty-actions-row panel-state-actions">
-                  <button
-                    type="button"
-                    className="empty-action-btn panel-state-action-btn"
-                    onClick={() => openEditModal()}
-                    aria-label={t('search.empty.startQuickCapture')}
-                  >
-                    {t('search.empty.startQuickCapture')}
-                  </button>
-                  <button
-                    type="button"
-                    className="empty-action-btn ghost panel-state-action-btn panel-state-action-btn--ghost"
-                    onClick={() => startTour()}
-                    aria-label={t('search.empty.replayGuide')}
-                  >
-                    {t('search.empty.replayGuide')}
-                  </button>
-                </div>
-              )}
-              {emptyDiagnostic.canReset && emptyDiagnostic.mode !== 'first-use' && (
-                <button type="button" className="empty-action-btn panel-state-action-btn" onClick={handleResetAllFilters}>
-                  {t('search.empty.clearAllFilters')}
-                </button>
-              )}
-            </div>
-          </div>
+          <HistoryEmptyState
+            t={t}
+            backendSearchError={backendSearchError}
+            onRetryHistorySearch={handleRetryHistorySearch}
+            emptyDiagnostic={emptyDiagnostic}
+            canAddFromSearch={canAddFromSearch}
+            addFromSearchButtonRef={addFromSearchButtonRef}
+            addToHistoryFromSearchButtonRef={addToHistoryFromSearchButtonRef}
+            addFromSearchQuery={addFromSearchQuery}
+            quickAddPending={quickAddPending}
+            quickAddMode={quickAddMode}
+            onAddToFavorites={addSearchQueryToFavorites}
+            onAddToHistory={addSearchQueryToHistory}
+            onAddActionKeyDown={handleAddFromSearchActionKeyDown}
+            onStartQuickCapture={() => openEditModal()}
+            onReplayGuide={() => startTour()}
+            onResetAllFilters={handleResetAllFilters}
+          />
         ) : (
           <Virtuoso
             ref={virtuosoRef}
@@ -1926,7 +916,7 @@ function HistoryStream({ style }) {
             increaseViewportBy={VIRTUOSO_INCREASE_VIEWPORT}
           />
         )}
-        {!shouldRenderCollectionBoard && showJumpToLatest && (
+        {!isCollectionMode && showJumpToLatest && (
           <button
             type="button"
             className="history-jump-top-btn"
@@ -1997,29 +987,15 @@ function HistoryStream({ style }) {
         />
       )}
 
-      {shouldShowBottomHelper && (
-        <div className={`history-stream-helper-text ${shouldShowAutoCleanupStatus ? 'history-stream-helper-text-action' : ''} ${showFavoritesOnly && !shouldShowAutoCleanupStatus ? 'history-stream-helper-text--collection-only' : ''}`.trim()}>
-          <div className="history-stream-helper-main">
-            {showFavoritesOnly && (
-              <div className="history-stream-helper-line history-stream-helper-line--collection">
-                {t('collection.longTermStorageHint')}
-              </div>
-            )}
-            {shouldShowAutoCleanupStatus && (
-              <div className="history-stream-helper-line">{autoCleanupSummary}</div>
-            )}
-          </div>
-          {shouldShowAutoCleanupStatus && (
-            <button
-              type="button"
-              className="history-stream-helper-link"
-              onClick={handleOpenCleanupSettings}
-            >
-              {t('history.autoCleanupAdjust')}
-            </button>
-          )}
-        </div>
-      )}
+      <HistoryCleanupFooter
+        t={t}
+        language={i18n.language}
+        showFavoritesOnly={showFavoritesOnly}
+        autoCleanupEnabled={autoCleanupEnabled}
+        cleanupMaxItems={cleanupMaxItems}
+        cleanupMaxAgeDays={cleanupMaxAgeDays}
+        onOpenCleanupSettings={handleOpenCleanupSettings}
+      />
 
       {selectedCount > 0 && panelMode !== 'compare' && (
         <MultiSelectBar {...multiSelectBarProps} />

@@ -70,7 +70,8 @@ struct Choice {
 
 #[derive(Debug, Deserialize)]
 struct ResponseMessage {
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
 }
 
 impl OpenAiCompatVisionOcr {
@@ -203,7 +204,13 @@ impl OpenAiCompatVisionOcr {
             .map_err(|e| OcrError::ApiError(format!("Failed to parse response: {}", e)))?;
 
         if let Some(choice) = ocr_response.choices.first() {
-            let text = choice.message.content.trim().to_string();
+            let text = choice
+                .message
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             Ok(OcrResult::new(text, self.result_provider.to_string()))
         } else {
             Err(OcrError::ApiError(format!(

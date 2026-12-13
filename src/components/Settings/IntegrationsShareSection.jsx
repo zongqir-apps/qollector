@@ -15,12 +15,31 @@ function IntegrationsShareSection({
 }) {
 
   const handleRelayUrlChange = (value) => {
+    setShareConfig({
+      ...shareConfig,
+      relay_url: value,
+    });
+  };
+
+  const handleRelayUrlBlur = () => {
+    const trimmed = String(shareConfig.relay_url || '').trim();
     const updated = {
       ...shareConfig,
-      relay_url: value.trim(),
+      relay_url: trimmed,
     };
     setShareConfig(updated);
-    invoke('update_share_config', { config: updated }).catch(console.error);
+    invoke('update_share_config', { config: updated })
+      .then(() => {
+        setShareTestResult((prev) => (prev?.isValidationError ? null : prev));
+      })
+      .catch((error) => {
+        console.error('Failed to update share config:', error);
+        setShareTestResult({
+          success: false,
+          isValidationError: true,
+          message: `${t('settings.share.testFailed')}: ${String(error)}`,
+        });
+      });
   };
 
   const handleTestRelay = async () => {
@@ -107,6 +126,7 @@ function IntegrationsShareSection({
               type="text"
               value={shareConfig.relay_url || ''}
               onChange={(e) => handleRelayUrlChange(e.target.value)}
+              onBlur={handleRelayUrlBlur}
               placeholder={DEFAULT_RELAY_URL}
               className="setting-input"
               style={{ flex: 1 }}

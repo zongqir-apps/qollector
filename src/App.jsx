@@ -1,32 +1,15 @@
-import { useEffect, useState, useRef, useCallback, useLayoutEffect, lazy, Suspense } from 'react';
-import { listen } from '@tauri-apps/api/event';
-import { getVersion } from '@tauri-apps/api/app';
-import { getCurrentWindow } from '@tauri-apps/api/window';
-import { LogicalSize } from '@tauri-apps/api/dpi';
-import { invoke } from '@tauri-apps/api/core';
+import { useEffect, useState, useRef, useCallback, lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import useAppStore from './store/useAppStore';
 import { useTheme } from './hooks/useTheme';
-import { prewarmCodeLanguageDetection } from './services/codeDetectionService';
-import { isEditableElement } from './utils/domHelpers';
-
-import {
-  QUICK_NOTE_SAVED_EVENT,
-} from './services/quickNoteService';
+import useWindowLayoutController from './hooks/useWindowLayoutController';
+import useAppRuntimeEvents from './hooks/useAppRuntimeEvents';
 import DragDrop from './DragDrop';
 import TitleBar from './components/TitleBar';
 import HistoryStream from './components/HistoryStream';
 import PolymorphicPanel from './components/Panel';
-import {
-  TOUR_COMPLETED_STORAGE_KEY,
-  LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY,
-  WINDOW_MODE_STORAGE_KEY,
-  WINDOW_NORMAL_SIZE_STORAGE_KEY,
-} from './constants/storageKeys';
-
-if (import.meta.env.DEV) {
-  console.log('[Perf:App] Component definition loaded at', performance.now().toFixed(1), 'ms');
-}
+import ReleaseNotesModal from './components/ReleaseNotesModal';
+import AppUpdateBanner from './components/AppUpdateBanner';
 
 const Settings = lazy(() => import('./Settings'));
 const LockScreen = lazy(() => import('./LockScreen'));
@@ -35,180 +18,6 @@ const ShareModal = lazy(() => import('./components/ShareModal/ShareModal'));
 const QuickNoteOverlay = lazy(() => import('./components/QuickNoteOverlay'));
 const GuidedTour = lazy(() => import('./components/GuidedTour/GuidedTour'));
 const ShortcutHelpOverlay = lazy(() => import('./components/ShortcutHelpOverlay'));
-
-const NORMAL_SIZE = { width: 800, height: 600 };
-const MINI_SIZE = { width: 320, height: 450 };
-const MINI_THRESHOLD = 450;
-const PANEL_CLOSE_THRESHOLD = 350;
-const WINDOW_MODE_MINI = 'mini';
-const WINDOW_MODE_NORMAL = 'normal';
-const LAYOUT_PRESET_STORAGE_KEY = 'qollect-layout-preset';
-const LAYOUT_PRESET_WIDTHS_STORAGE_KEY = 'qollect-layout-preset-widths';
-const LAYOUT_PRESET_FLOW = 'focus';
-const LAYOUT_PRESET_DETAIL = 'review';
-const LAYOUT_PRESET_DEFAULT = LAYOUT_PRESET_FLOW;
-const VIEW_MODE_MINI = 'mini';
-const VIEW_MODE_LEFT = 'left';
-const VIEW_MODE_RIGHT = 'right';
-const VIEW_MODE_ALL = 'all';
-const MINI_PRIMARY_CONTENT_HISTORY = 'history';
-const MINI_PRIMARY_CONTENT_PANEL = 'panel';
-const LAYOUT_PRESET_DEFAULT_WIDTHS = {
-  [LAYOUT_PRESET_FLOW]: 300,
-  [LAYOUT_PRESET_DETAIL]: 280,
-};
-const LAYOUT_PRESET_LEGACY_DEFAULT_WIDTHS = {
-  [LAYOUT_PRESET_FLOW]: 360,
-  [LAYOUT_PRESET_DETAIL]: 340,
-};
-const RELEASE_NOTES_SEEN_VERSION_KEY = 'qollect-release-notes-seen-version';
-const RELEASE_NOTES_FALLBACK_URL = 'https://qollect.zongqir.com/changelog';
-
-const normalizeVersion = (version) => String(version || '').trim().replace(/^v/i, '');
-
-const getReleaseNotesLocale = (language) => (
-  String(language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
-);
-
-const getReleaseNotesForVersion = (releaseNotesData, version) => {
-  const normalizedVersion = normalizeVersion(version);
-  if (!normalizedVersion) return null;
-  const releaseList = Array.isArray(releaseNotesData?.releases) ? releaseNotesData.releases : [];
-  return releaseList.find((entry) => normalizeVersion(entry?.version) === normalizedVersion) || null;
-};
-
-const isValidLayoutPreset = (preset) => (
-  preset === LAYOUT_PRESET_FLOW
-  || preset === LAYOUT_PRESET_DETAIL
-);
-
-const clampHistoryWidth = (value) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return LAYOUT_PRESET_DEFAULT_WIDTHS[LAYOUT_PRESET_DEFAULT];
-  return Math.min(Math.max(Math.round(parsed), 220), 600);
-};
-
-const normalizeLayoutPresetWidth = (preset, value) => {
-  const width = clampHistoryWidth(value);
-  const legacyDefault = LAYOUT_PRESET_LEGACY_DEFAULT_WIDTHS[preset];
-  if (legacyDefault != null && width === legacyDefault) {
-    return LAYOUT_PRESET_DEFAULT_WIDTHS[preset] ?? width;
-  }
-  return width;
-};
-
-const readLayoutPreset = () => {
-  if (typeof window === 'undefined') return LAYOUT_PRESET_DEFAULT;
-  try {
-    const raw = localStorage.getItem(LAYOUT_PRESET_STORAGE_KEY);
-    if (!isValidLayoutPreset(raw)) return LAYOUT_PRESET_DEFAULT;
-    return raw;
-  } catch (error) {
-    console.warn('[LayoutPreset] read preset failed:', error);
-    return LAYOUT_PRESET_DEFAULT;
-  }
-};
-
-const readLayoutPresetWidths = () => {
-  const defaults = { ...LAYOUT_PRESET_DEFAULT_WIDTHS };
-  if (typeof window === 'undefined') return defaults;
-  try {
-    const raw = localStorage.getItem(LAYOUT_PRESET_WIDTHS_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return defaults;
-    const next = { ...defaults };
-    if (parsed[LAYOUT_PRESET_FLOW] != null) {
-      next[LAYOUT_PRESET_FLOW] = normalizeLayoutPresetWidth(LAYOUT_PRESET_FLOW, parsed[LAYOUT_PRESET_FLOW]);
-    }
-    if (parsed[LAYOUT_PRESET_DETAIL] != null) {
-      next[LAYOUT_PRESET_DETAIL] = normalizeLayoutPresetWidth(LAYOUT_PRESET_DETAIL, parsed[LAYOUT_PRESET_DETAIL]);
-    }
-    return next;
-  } catch (error) {
-    console.warn('[LayoutPreset] read widths failed:', error);
-    return defaults;
-  }
-};
-
-const persistLayoutPreset = (preset) => {
-  if (typeof window === 'undefined' || !isValidLayoutPreset(preset)) return;
-  try {
-    localStorage.setItem(LAYOUT_PRESET_STORAGE_KEY, preset);
-  } catch (error) {
-    console.warn('[LayoutPreset] persist preset failed:', error);
-  }
-};
-
-const persistLayoutPresetWidths = (widths) => {
-  if (typeof window === 'undefined' || !widths) return;
-  try {
-    localStorage.setItem(LAYOUT_PRESET_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
-  } catch (error) {
-    console.warn('[LayoutPreset] persist widths failed:', error);
-  }
-};
-
-const clampNormalWindowWidth = (value) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return NORMAL_SIZE.width;
-  return Math.min(Math.max(Math.round(parsed), 520), 2400);
-};
-
-const clampNormalWindowHeight = (value) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return NORMAL_SIZE.height;
-  return Math.min(Math.max(Math.round(parsed), 420), 1800);
-};
-
-const normalizeNormalWindowSize = (size) => ({
-  width: clampNormalWindowWidth(size?.width),
-  height: clampNormalWindowHeight(size?.height),
-});
-
-const readNormalWindowSize = () => {
-  if (typeof window === 'undefined') return { ...NORMAL_SIZE };
-  try {
-    const raw = localStorage.getItem(WINDOW_NORMAL_SIZE_STORAGE_KEY);
-    if (!raw) return { ...NORMAL_SIZE };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return { ...NORMAL_SIZE };
-    return normalizeNormalWindowSize(parsed);
-  } catch (error) {
-    console.warn('[WindowMode] read normal size failed:', error);
-    return { ...NORMAL_SIZE };
-  }
-};
-
-const persistNormalWindowSize = (size) => {
-  if (typeof window === 'undefined' || !size) return;
-  try {
-    localStorage.setItem(WINDOW_NORMAL_SIZE_STORAGE_KEY, JSON.stringify(normalizeNormalWindowSize(size)));
-  } catch (error) {
-    console.warn('[WindowMode] persist normal size failed:', error);
-  }
-};
-
-const readLastAllSplitWidth = () => {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY);
-    if (raw == null) return null;
-    return normalizeLayoutPresetWidth(LAYOUT_PRESET_DETAIL, raw);
-  } catch (error) {
-    console.warn('[LayoutPreset] read last split failed:', error);
-    return null;
-  }
-};
-
-const persistLastAllSplitWidth = (width) => {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(LAYOUT_LAST_ALL_SPLIT_WIDTH_STORAGE_KEY, String(clampHistoryWidth(width)));
-  } catch (error) {
-    console.warn('[LayoutPreset] persist last split failed:', error);
-  }
-};
 
 function AppLockGate({ children }) {
   const lockStatusLoaded = useAppStore((s) => s.lockStatusLoaded);
@@ -249,8 +58,6 @@ function AppThemeEffectHost() {
 
   return null;
 }
-
-
 
 function AppCopyFeedbackHost({ showAppFeedback }) {
   const { t } = useTranslation();
@@ -366,26 +173,25 @@ function AppUiOverlayHost({
 }
 
 function App() {
-  if (import.meta.env.DEV) {
-    console.log('[Perf:App] App() function called at', performance.now().toFixed(1), 'ms');
-  }
-
   const { t, i18n } = useTranslation();
   const appFeedbackTimerRef = useRef(null);
 
   const [appFeedback, setAppFeedback] = useState(null);
-  const [releaseNotesModal, setReleaseNotesModal] = useState(null);
   const [showShortcutHelp, setShowShortcutHelp] = useState(false);
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
 
-  // Unified updater state from store
-  const updateInfo = useAppStore((s) => s.updateInfo);
-  const updateStatus = useAppStore((s) => s.updateStatus);
-  const updateProgress = useAppStore((s) => s.updateProgress);
-  const updateError = useAppStore((s) => s.updateError);
-  const checkForUpdate = useAppStore((s) => s.checkForUpdate);
-  const downloadAndInstallUpdate = useAppStore((s) => s.downloadAndInstallUpdate);
-  const relaunchAfterUpdate = useAppStore((s) => s.relaunchAfterUpdate);
+  const isLocked = useAppStore((s) => s.isLocked);
+  const [prevLocked, setPrevLocked] = useState(isLocked);
+  if (isLocked !== prevLocked) {
+    setPrevLocked(isLocked);
+    if (isLocked) {
+      setShowShortcutHelp(false);
+      setIsQuickInputOpen(false);
+    }
+  }
+
+  const loadItems = useAppStore((s) => s.loadItems);
+  const backFromPreview = useAppStore((s) => s.backFromPreview);
 
   const showAppFeedback = useCallback((text, type = 'info', duration = 1200) => {
     if (!text) return;
@@ -399,292 +205,6 @@ function App() {
     }, duration);
   }, []);
 
-  // Store state
-  const isAlwaysOnTop = useAppStore(s => s.isAlwaysOnTop);
-  const isMiniMode = useAppStore(s => s.isMiniMode);
-  const workbenchPanelEnabled = useAppStore(s => s.workbenchPanelEnabled);
-  const historyStreamEnabled = useAppStore(s => s.historyStreamEnabled);
-  const panelMode = useAppStore(s => s.panelMode);
-  const hasPreviewItem = useAppStore(s => Boolean(s.previewItem));
-
-  // Store actions
-  const loadItems = useAppStore(s => s.loadItems);
-  const syncItemsIfStale = useAppStore(s => s.syncItemsIfStale);
-  const loadConfigs = useAppStore(s => s.loadConfigs);
-  const setShowSettings = useAppStore(s => s.setShowSettings);
-  const lockAppState = useAppStore(s => s.lockAppState);
-  const setIsAlwaysOnTop = useAppStore(s => s.setIsAlwaysOnTop);
-  const setIsMiniMode = useAppStore(s => s.setIsMiniMode);
-  const setWorkbenchPanelBeforeMini = useAppStore(s => s.setWorkbenchPanelBeforeMini);
-  const workbenchPanelBeforeMini = useAppStore(s => s.workbenchPanelBeforeMini);
-  const setWorkbenchPanelEnabled = useAppStore(s => s.setWorkbenchPanelEnabled);
-  const setHistoryStreamEnabled = useAppStore(s => s.setHistoryStreamEnabled);
-  const backFromPreview = useAppStore(s => s.backFromPreview);
-
-  // Tour state
-  const startTour = useAppStore(s => s.startTour);
-  const [initialWindowModeReady, setInitialWindowModeReady] = useState(false);
-  const [miniPrimaryContent, setMiniPrimaryContent] = useState(MINI_PRIMARY_CONTENT_HISTORY);
-  const autoMiniSwitchPendingRef = useRef(false);
-
-  // 初始化
-  useEffect(() => {
-    if (import.meta.env.DEV) {
-      console.log('[Perf:App] Init useEffect START at', performance.now().toFixed(1), 'ms');
-      console.log('[Perf:App] Calling loadConfigs() at', performance.now().toFixed(1), 'ms');
-    }
-    loadConfigs({ applyStartupView: true }).then((result) => {
-      if (!result?.locked) {
-        if (import.meta.env.DEV) {
-          console.log('[Perf:App] Calling loadItems() at', performance.now().toFixed(1), 'ms');
-        }
-        loadItems();
-      }
-    });
-    let prewarmTimer = null;
-    let idleHandle = null;
-    const warmup = () => {
-      prewarmCodeLanguageDetection();
-    };
-    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-      idleHandle = window.requestIdleCallback(warmup, { timeout: 1200 });
-    } else {
-      prewarmTimer = window.setTimeout(warmup, 250);
-    }
-
-    const isAppLocked = () => {
-      const state = useAppStore.getState();
-      return !state.lockStatusLoaded || (state.isLocked && state.hasPassword);
-    };
-
-    if (import.meta.env.DEV) {
-      console.log('[Perf:App] Setting up event listeners at', performance.now().toFixed(1), 'ms');
-    }
-    const unlistenClipboardPromise = listen('clipboard-changed', async () => {
-      if (isAppLocked()) return;
-      loadItems();
-    });
-    const unlistenChunkProgressPromise = listen('clipboard-chunk-progress', (event) => {
-      if (isAppLocked()) return;
-      const { index, total } = event.payload || {};
-      showAppFeedback(i18n.t('item.chunkReceivedProgress', { index, total }), 'info', 1600);
-    });
-    const unlistenChunkCompletePromise = listen('clipboard-chunk-complete', (event) => {
-      if (isAppLocked()) return;
-      const { total, char_count } = event.payload || {};
-      showAppFeedback(i18n.t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
-      loadItems();
-    });
-    const unlistenChunkTimeoutPromise = listen('clipboard-chunk-timeout', (event) => {
-      if (isAppLocked()) return;
-      const { received, total } = event.payload || {};
-      showAppFeedback(i18n.t('item.chunkTimeoutWarning', { received, total }), 'error', 3600);
-    });
-    const unlistenQuickInputPromise = listen(QUICK_NOTE_SAVED_EVENT, () => {
-      if (isAppLocked()) return;
-      loadItems();
-    });
-    const unlistenOpenSettingsPromise = listen('open-settings', () => {
-      if (isAppLocked()) return;
-      setShowSettings(true);
-    });
-    const unlistenAppLockedPromise = listen('app-locked', () => {
-      lockAppState();
-    });
-
-    let lastWindowRefreshAt = 0;
-    const refreshOnWindowActivate = () => {
-      if (isAppLocked()) return;
-      const now = Date.now();
-      if (now - lastWindowRefreshAt < 1500) return;
-      lastWindowRefreshAt = now;
-      void syncItemsIfStale();
-    };
-    window.addEventListener('focus', refreshOnWindowActivate);
-
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        refreshOnWindowActivate();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    const handleDevToolsShortcut = (event) => {
-      if (!import.meta.env.DEV) return;
-      if (
-        event.key === 'F12' ||
-        ((event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === 'I' || event.key === 'i'))
-      ) {
-        event.preventDefault();
-        invoke('toggle_devtools').catch((err) => {
-          console.warn('[DevTools] failed to toggle devtools:', err);
-        });
-      }
-    };
-    if (import.meta.env.DEV) {
-      window.addEventListener('keydown', handleDevToolsShortcut);
-    }
-
-    if (import.meta.env.DEV) {
-      console.log('[Perf:App] Init useEffect COMPLETE at', performance.now().toFixed(1), 'ms');
-    }
-
-    // Auto-start guided tour for first-time users (never while locked)
-    let tourTimer = null;
-    if (!localStorage.getItem(TOUR_COMPLETED_STORAGE_KEY)) {
-      tourTimer = setTimeout(() => {
-        if (!isAppLocked()) {
-          startTour();
-        }
-      }, 1500);
-    }
-
-    return () => {
-      if (idleHandle != null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
-        window.cancelIdleCallback(idleHandle);
-      }
-      if (prewarmTimer != null) clearTimeout(prewarmTimer);
-      if (tourTimer) clearTimeout(tourTimer);
-      window.removeEventListener('focus', refreshOnWindowActivate);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('keydown', handleDevToolsShortcut);
-      unlistenClipboardPromise.then(unlisten => unlisten()).catch(() => {});
-      unlistenChunkProgressPromise.then(unlisten => unlisten()).catch(() => {});
-      unlistenChunkCompletePromise.then(unlisten => unlisten()).catch(() => {});
-      unlistenChunkTimeoutPromise.then(unlisten => unlisten()).catch(() => {});
-      unlistenQuickInputPromise.then(unlisten => unlisten()).catch(() => {});
-      unlistenOpenSettingsPromise.then(unlisten => unlisten()).catch(() => {});
-      unlistenAppLockedPromise.then(unlisten => unlisten()).catch(() => {});
-    };
-  }, [i18n, loadConfigs, loadItems, lockAppState, setShowSettings, showAppFeedback, startTour, syncItemsIfStale]);
-
-  const dismissReleaseNotesModal = useCallback((version) => {
-    const normalizedVersion = normalizeVersion(version);
-    if (normalizedVersion) {
-      try {
-        localStorage.setItem(RELEASE_NOTES_SEEN_VERSION_KEY, normalizedVersion);
-      } catch (error) {
-        console.warn('[ReleaseNotes] failed to persist seen version:', error);
-      }
-    }
-    setReleaseNotesModal(null);
-  }, []);
-
-  const openReleaseNotesChangelog = useCallback(async (url) => {
-    if (!url) return;
-    try {
-      await invoke('open_url', { url });
-    } catch (error) {
-      console.warn('[ReleaseNotes] failed to open changelog url:', error);
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const resolveCurrentVersionNotes = async () => {
-      try {
-        const currentVersion = normalizeVersion(await getVersion());
-        if (!currentVersion) return;
-
-        let seenVersion = '';
-        try {
-          seenVersion = normalizeVersion(localStorage.getItem(RELEASE_NOTES_SEEN_VERSION_KEY) || '');
-        } catch (error) {
-          console.warn('[ReleaseNotes] failed to read seen version:', error);
-        }
-        if (seenVersion === currentVersion) return;
-
-        const { default: releaseNotesData } = await import('./data/release-notes.json');
-        if (cancelled) return;
-
-        const locale = getReleaseNotesLocale(i18n.language);
-        const releaseEntry = getReleaseNotesForVersion(releaseNotesData, currentVersion);
-        const fallbackSummary = i18n.t('update.releaseNotes.fallbackSummary', { version: currentVersion });
-
-        if (!releaseEntry) {
-          if (!cancelled) {
-            setReleaseNotesModal({
-              version: currentVersion,
-              summary: fallbackSummary,
-              highlights: [],
-              changelogUrl: releaseNotesData?.changelogUrl || RELEASE_NOTES_FALLBACK_URL,
-            });
-          }
-          return;
-        }
-
-        const localizedSummary = releaseEntry.summary?.[locale]
-          || releaseEntry.summary?.['en-US']
-          || releaseEntry.summary?.['zh-CN']
-          || fallbackSummary;
-        const localizedHighlights = releaseEntry.highlights?.[locale]
-          || releaseEntry.highlights?.['en-US']
-          || releaseEntry.highlights?.['zh-CN']
-          || [];
-
-        if (!cancelled) {
-          setReleaseNotesModal({
-            version: currentVersion,
-            summary: localizedSummary,
-            highlights: Array.isArray(localizedHighlights)
-              ? localizedHighlights.filter((item) => typeof item === 'string' && item.trim().length > 0)
-              : [],
-            changelogUrl: releaseEntry.changelogUrl || releaseNotesData?.changelogUrl || RELEASE_NOTES_FALLBACK_URL,
-          });
-        }
-      } catch (error) {
-        console.warn('[ReleaseNotes] failed to resolve notes:', error);
-      }
-    };
-
-    resolveCurrentVersionNotes();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [i18n, i18n.language]);
-
-  // Auto-check for updates 3s after startup (silent)
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void checkForUpdate({ silent: true });
-    }, 3000);
-    return () => clearTimeout(timer);
-  }, [checkForUpdate]);
-
-  useEffect(() => {
-    if (!import.meta.env.DEV) return undefined;
-    let raf1 = 0;
-    let raf2 = 0;
-
-    raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(async () => {
-        const frontendReadyAt = performance.now();
-        console.log(`[Startup:frontend] first_interactive at ${frontendReadyAt.toFixed(1)} ms`);
-
-        try {
-          const metrics = await invoke('get_startup_metrics');
-          const frontendReadyUnixMs = Math.round(performance.timeOrigin + frontendReadyAt);
-          const processToFrontendReadyMs =
-            frontendReadyUnixMs - Number(metrics.processStartedAtUnixMs || 0);
-
-          console.log('[Startup:e2e] backend_metrics', metrics);
-          console.log(
-            `[Startup:e2e] process_to_frontend_ready ${processToFrontendReadyMs} ms`
-          );
-        } catch (error) {
-          console.warn('[Startup:e2e] failed to fetch backend metrics:', error);
-        }
-      });
-    });
-
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
-  }, []);
-
   useEffect(() => () => {
     if (appFeedbackTimerRef.current) {
       clearTimeout(appFeedbackTimerRef.current);
@@ -692,322 +212,28 @@ function App() {
     }
   }, []);
 
-  useEffect(() => {
-    const handleShortcutHelpHotkey = (event) => {
-      if (event.defaultPrevented) return;
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-      if (isEditableElement(event.target)) return;
-      const isQuestionMark = event.key === '?' || (event.key === '/' && event.shiftKey);
-      if (!isQuestionMark) return;
-      event.preventDefault();
-      setShowShortcutHelp(current => !current);
-    };
-
-    window.addEventListener('keydown', handleShortcutHelpHotkey);
-    return () => window.removeEventListener('keydown', handleShortcutHelpHotkey);
-  }, []);
-
-  // Mini 模式
-  const initialLayoutPresetRef = useRef(readLayoutPreset());
-  const layoutPresetWidthsRef = useRef(readLayoutPresetWidths());
-  const normalWindowSizeRef = useRef(readNormalWindowSize());
-  const lastAllSplitWidthRef = useRef(readLastAllSplitWidth());
-  const [layoutPreset, setLayoutPreset] = useState(initialLayoutPresetRef.current);
-  const [leftWidth, setLeftWidth] = useState(() => {
-    const preset = initialLayoutPresetRef.current;
-    const widths = layoutPresetWidthsRef.current;
-    const fallback = LAYOUT_PRESET_DEFAULT_WIDTHS[preset] || LAYOUT_PRESET_DEFAULT_WIDTHS[LAYOUT_PRESET_DEFAULT];
-    const preferredAllWidth = preset === LAYOUT_PRESET_DETAIL ? lastAllSplitWidthRef.current : null;
-    return clampHistoryWidth(widths[preset] ?? preferredAllWidth ?? fallback);
-  });
-  const leftWidthRef = useRef(leftWidth);
-  const isPreviewingItem = panelMode === 'preview' && hasPreviewItem;
-  const hasActivePanelContent = isPreviewingItem || panelMode === 'compare' || panelMode === 'timeline';
-  const showMiniPanel = isMiniMode && hasActivePanelContent && miniPrimaryContent === MINI_PRIMARY_CONTENT_PANEL;
-  const showStandalonePanel = !isMiniMode
-    && !workbenchPanelEnabled
-    && hasActivePanelContent;
-  const showHistoryStream = isMiniMode
-    ? !showMiniPanel
-    : (!hasActivePanelContent || (
-      !((panelMode === 'compare' || panelMode === 'timeline') && !workbenchPanelEnabled)
-      && (historyStreamEnabled || !workbenchPanelEnabled)
-    ));
-  const showPanelPane = isMiniMode
-    ? showMiniPanel
-    : (hasActivePanelContent && (workbenchPanelEnabled || showStandalonePanel));
-  const shouldRenderHistoryPane = true;
-  const shouldRenderPanelPane = !isMiniMode || showPanelPane;
-  const previewOverlayActive = !isMiniMode
-    && showHistoryStream
-    && isPreviewingItem;
-  const workspaceRef = useRef(null);
-  const prevPanelRectRef = useRef(null);
-  const prevOverlayActiveRef = useRef(previewOverlayActive);
-
-  useEffect(() => {
-    leftWidthRef.current = leftWidth;
-  }, [leftWidth]);
-
-  useLayoutEffect(() => {
-    const workspaceEl = workspaceRef.current;
-    if (!(workspaceEl instanceof HTMLElement)) return;
-    const panelEl = workspaceEl.querySelector('.polymorphic-panel');
-    if (!(panelEl instanceof HTMLElement)) {
-      prevPanelRectRef.current = null;
-      prevOverlayActiveRef.current = previewOverlayActive;
-      return;
-    }
-
-    const nextRect = panelEl.getBoundingClientRect();
-    const prevRect = prevPanelRectRef.current;
-    const overlayStateChanged = prevOverlayActiveRef.current !== previewOverlayActive;
-
-    prevPanelRectRef.current = nextRect;
-    prevOverlayActiveRef.current = previewOverlayActive;
-
-    if (
-      !overlayStateChanged
-      || !prevRect
-      || prevRect.width <= 0
-      || prevRect.height <= 0
-      || nextRect.width <= 0
-      || nextRect.height <= 0
-    ) {
-      return;
-    }
-
-    const deltaX = prevRect.left - nextRect.left;
-    const deltaY = prevRect.top - nextRect.top;
-    const scaleX = prevRect.width / nextRect.width;
-    const scaleY = prevRect.height / nextRect.height;
-    const easing = 'var(--ease-emphasized)';
-    const duration = 'var(--motion-slow)';
-    let rafId = null;
-
-    panelEl.style.willChange = 'transform, opacity';
-    panelEl.style.transition = 'none';
-    panelEl.style.transformOrigin = 'top left';
-    panelEl.style.transform = `translate(${deltaX}px, ${deltaY}px) scale(${scaleX}, ${scaleY})`;
-    panelEl.style.opacity = '0.9';
-
-    rafId = requestAnimationFrame(() => {
-      panelEl.style.transition = `transform ${duration} ${easing}, opacity ${duration} ${easing}`;
-      panelEl.style.transform = 'translate(0, 0) scale(1, 1)';
-      panelEl.style.opacity = '1';
-    });
-
-    const clearInlineMotionStyles = () => {
-      panelEl.style.willChange = '';
-      panelEl.style.transition = '';
-      panelEl.style.transformOrigin = '';
-      panelEl.style.transform = '';
-      panelEl.style.opacity = '';
-    };
-
-    let clearTimer = 0;
-    const handleTransitionEnd = (event) => {
-      if (event.propertyName !== 'transform' && event.propertyName !== 'opacity') return;
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearTimeout(clearTimer);
-      clearInlineMotionStyles();
-    };
-
-    clearTimer = window.setTimeout(() => {
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearInlineMotionStyles();
-    }, 520);
-
-    panelEl.addEventListener('transitionend', handleTransitionEnd);
-    return () => {
-      if (rafId != null) {
-        cancelAnimationFrame(rafId);
-      }
-      clearTimeout(clearTimer);
-      panelEl.removeEventListener('transitionend', handleTransitionEnd);
-      clearInlineMotionStyles();
-    };
-  }, [previewOverlayActive]);
-
-  const rememberPresetWidth = useCallback((preset, width) => {
-    if (!isValidLayoutPreset(preset)) return;
-    const normalized = clampHistoryWidth(width);
-    const current = layoutPresetWidthsRef.current[preset];
-    if (current !== normalized) {
-      const next = { ...layoutPresetWidthsRef.current, [preset]: normalized };
-      layoutPresetWidthsRef.current = next;
-      persistLayoutPresetWidths(next);
-    }
-    if (preset === LAYOUT_PRESET_DETAIL && lastAllSplitWidthRef.current !== normalized) {
-      lastAllSplitWidthRef.current = normalized;
-      persistLastAllSplitWidth(normalized);
-    }
-  }, []);
-
-  const applyLayoutPreset = useCallback((preset, options = {}) => {
-    if (!isValidLayoutPreset(preset)) return;
-    const preferredWidth = options?.preferredWidth;
-
-    if (workbenchPanelEnabled && showHistoryStream) {
-      rememberPresetWidth(layoutPreset, leftWidthRef.current);
-    }
-
-    const nextShowPanel = preset !== LAYOUT_PRESET_FLOW;
-    const targetWidth = clampHistoryWidth(
-      preferredWidth
-        ?? layoutPresetWidthsRef.current[preset]
-        ?? LAYOUT_PRESET_DEFAULT_WIDTHS[preset]
-    );
-
-    setLayoutPreset(preset);
-    persistLayoutPreset(preset);
-    setWorkbenchPanelBeforeMini(null);
-    setHistoryStreamEnabled(true);
-    setWorkbenchPanelEnabled(nextShowPanel);
-    setLeftWidth(targetWidth);
-    if (preset === LAYOUT_PRESET_DETAIL) {
-      rememberPresetWidth(preset, targetWidth);
-    }
-  }, [
-    workbenchPanelEnabled,
-    layoutPreset,
-    rememberPresetWidth,
-    setWorkbenchPanelBeforeMini,
-    setWorkbenchPanelEnabled,
-    setHistoryStreamEnabled,
-    showHistoryStream,
-  ]);
-
-  const activeDesktopViewMode = !workbenchPanelEnabled
-    ? VIEW_MODE_LEFT
-    : (!historyStreamEnabled ? VIEW_MODE_RIGHT : VIEW_MODE_ALL);
-
-  const activeViewMode = isMiniMode ? VIEW_MODE_MINI : activeDesktopViewMode;
-  const activeDesktopViewModeRef = useRef(activeDesktopViewMode);
-  const miniTransitionTargetRef = useRef(null);
-  const viewModeSwitchQueueRef = useRef(Promise.resolve());
-
-  useEffect(() => {
-    activeDesktopViewModeRef.current = activeDesktopViewMode;
-  }, [activeDesktopViewMode]);
-
-  useEffect(() => {
-    if (miniTransitionTargetRef.current == null) return;
-    if (miniTransitionTargetRef.current === isMiniMode) {
-      miniTransitionTargetRef.current = null;
-    }
-  }, [isMiniMode]);
-
-  const resolveMiniPrimaryContent = useCallback(() => {
-    const state = useAppStore.getState();
-    if (state.showFavoritesOnly) return MINI_PRIMARY_CONTENT_HISTORY;
-    if (activeDesktopViewModeRef.current === VIEW_MODE_LEFT) return MINI_PRIMARY_CONTENT_HISTORY;
-
-    // Mini 模式默认回到历史流，只有处于对比、时间线，或当前存在有效预览条目时才保留面板。
-    if (state.panelMode === 'compare' || state.panelMode === 'timeline') {
-      return MINI_PRIMARY_CONTENT_PANEL;
-    }
-    if (state.panelMode === 'preview' && state.previewItem) {
-      return MINI_PRIMARY_CONTENT_PANEL;
-    }
-
-    if (activeDesktopViewModeRef.current === VIEW_MODE_RIGHT) return MINI_PRIMARY_CONTENT_PANEL;
-
-    return MINI_PRIMARY_CONTENT_HISTORY;
-  }, []);
-
-  const setMiniMode = useCallback(async (enterMini, options = {}) => {
-    const keepCurrentSizeOnExit = options?.keepCurrentSizeOnExit === true;
-    const currentMiniMode = useAppStore.getState().isMiniMode;
-    if (enterMini === currentMiniMode) return;
-    miniTransitionTargetRef.current = enterMini;
-
-    if (enterMini) {
-      setMiniPrimaryContent(resolveMiniPrimaryContent());
-
-      const currentWidth = window.innerWidth;
-      const currentHeight = window.innerHeight;
-      if (currentWidth > MINI_THRESHOLD) {
-        const nextNormalSize = normalizeNormalWindowSize({ width: currentWidth, height: currentHeight });
-        normalWindowSizeRef.current = nextNormalSize;
-        persistNormalWindowSize(nextNormalSize);
-      }
-      if (activeDesktopViewModeRef.current === VIEW_MODE_ALL) {
-        const currentSplit = clampHistoryWidth(leftWidthRef.current);
-        lastAllSplitWidthRef.current = currentSplit;
-        persistLastAllSplitWidth(currentSplit);
-        rememberPresetWidth(LAYOUT_PRESET_DETAIL, currentSplit);
-      }
-    }
-
-    const shouldApplySize = enterMini || !keepCurrentSizeOnExit;
-    if (shouldApplySize) {
-      const targetSize = enterMini ? MINI_SIZE : normalWindowSizeRef.current;
-      try {
-        const appWindow = getCurrentWindow();
-        await appWindow.setSize(new LogicalSize(targetSize.width, targetSize.height));
-      } catch (error) {
-        console.warn('[WindowMode] setSize failed, fallback to state sync:', error);
-      }
-    }
-
-    localStorage.setItem(
-      WINDOW_MODE_STORAGE_KEY,
-      enterMini ? WINDOW_MODE_MINI : WINDOW_MODE_NORMAL
-    );
-    if (!enterMini) {
-      setMiniPrimaryContent(MINI_PRIMARY_CONTENT_HISTORY);
-    }
-    setIsMiniMode(enterMini);
-  }, [rememberPresetWidth, resolveMiniPrimaryContent, setIsMiniMode]);
-
-  useEffect(() => {
-    if (!isMiniMode) {
-      if (miniPrimaryContent !== MINI_PRIMARY_CONTENT_HISTORY) {
-        setMiniPrimaryContent(MINI_PRIMARY_CONTENT_HISTORY);
-      }
-      return;
-    }
-
-    if (hasActivePanelContent) {
-      if (miniPrimaryContent !== MINI_PRIMARY_CONTENT_PANEL) {
-        setMiniPrimaryContent(MINI_PRIMARY_CONTENT_PANEL);
-      }
-      return;
-    }
-
-    if (miniPrimaryContent !== MINI_PRIMARY_CONTENT_HISTORY) {
-      setMiniPrimaryContent(MINI_PRIMARY_CONTENT_HISTORY);
-    }
-  }, [isMiniMode, miniPrimaryContent, hasActivePanelContent]);
-
-  const performViewModeSwitch = useCallback(async (mode) => {
-    const currentMiniMode = useAppStore.getState().isMiniMode;
-
-    if (mode === VIEW_MODE_MINI) {
-      if (currentMiniMode) return;
-      await setMiniMode(true);
-      showAppFeedback(t('feedback.mode.mini'), 'info');
-      return;
-    }
-
-    if (currentMiniMode) {
-      await setMiniMode(false);
-    }
-    applyLayoutPreset(LAYOUT_PRESET_FLOW);
-    showAppFeedback(t('feedback.mode.normal', '已恢复多功能模式'), 'info');
-  }, [
-    applyLayoutPreset,
-    setMiniMode,
-    showAppFeedback,
+  useAppRuntimeEvents({
     t,
-  ]);
+    i18n,
+    showAppFeedback,
+    setShowShortcutHelp,
+  });
 
-  const handleSelectViewMode = useCallback((mode) => {
-    viewModeSwitchQueueRef.current = viewModeSwitchQueueRef.current
-      .catch(() => undefined)
-      .then(() => performViewModeSwitch(mode));
-  }, [performViewModeSwitch]);
+  const {
+    workspaceRef,
+    isAlwaysOnTop,
+    isMiniMode,
+    rightPanelEnabled,
+    activeViewMode,
+    showHistoryStream,
+    showPanelPane,
+    shouldRenderHistoryPane,
+    shouldRenderPanelPane,
+    previewOverlayActive,
+    toggleWindowAlwaysOnTop,
+    handleSelectViewMode,
+    handleResizeStart,
+  } = useWindowLayoutController({ t, showAppFeedback });
 
   const handleOpenQuickInput = useCallback(() => {
     setIsQuickInputOpen((prev) => !prev);
@@ -1022,425 +248,91 @@ function App() {
     showAppFeedback(t('editModal.savedToast'), 'success', 1200);
   }, [showAppFeedback, t]);
 
-  const isOrderLocked = useAppStore(s => s.isOrderLocked);
-  const prevOrderLockedRef = useRef(isOrderLocked);
-  useEffect(() => {
-    if (prevOrderLockedRef.current !== isOrderLocked) {
-      prevOrderLockedRef.current = isOrderLocked;
-      showAppFeedback(
-        isOrderLocked
-          ? t('history.orderLockedToast')
-          : t('history.orderUnlockedToast'),
-        'info',
-        1400
-      );
-    }
-  }, [isOrderLocked, showAppFeedback, t]);
-
-  useEffect(() => {
-    if (!initialWindowModeReady || isMiniMode) return undefined;
-
-    const persistCurrentNormalSize = () => {
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-      if (width <= MINI_THRESHOLD) return;
-      const normalized = normalizeNormalWindowSize({ width, height });
-      const current = normalWindowSizeRef.current;
-      if (current.width === normalized.width && current.height === normalized.height) return;
-      normalWindowSizeRef.current = normalized;
-      persistNormalWindowSize(normalized);
-    };
-
-    persistCurrentNormalSize();
-    window.addEventListener('resize', persistCurrentNormalSize);
-    return () => window.removeEventListener('resize', persistCurrentNormalSize);
-  }, [initialWindowModeReady, isMiniMode]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const applyInitialWindowMode = async () => {
-      const storedWindowMode = localStorage.getItem(WINDOW_MODE_STORAGE_KEY);
-      const mode = storedWindowMode === WINDOW_MODE_NORMAL ? WINDOW_MODE_NORMAL : WINDOW_MODE_MINI;
-      const enterMini = mode === WINDOW_MODE_MINI;
-      const targetSize = enterMini ? MINI_SIZE : normalWindowSizeRef.current;
-
-      try {
-        const appWindow = getCurrentWindow();
-        await appWindow.setSize(new LogicalSize(targetSize.width, targetSize.height));
-        if (!cancelled) {
-          setIsMiniMode(enterMini);
-        }
-      } catch (error) {
-        console.error('failed to apply initial window mode:', error);
-      } finally {
-        if (!cancelled) {
-          setInitialWindowModeReady(true);
-        }
-      }
-    };
-
-    applyInitialWindowMode();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [setIsMiniMode]);
-
-  useEffect(() => {
-    if (!initialWindowModeReady) return undefined;
-
-    const handleResize = () => {
-      // Skip auto mode switching during guided tour
-      if (useAppStore.getState().tourActive) return;
-
-      const width = window.innerWidth;
-      const skipPanelAutoToggle = isMiniMode || miniTransitionTargetRef.current === true;
-
-      // Handle panel auto-close/restore
-      if (!skipPanelAutoToggle && width <= PANEL_CLOSE_THRESHOLD && workbenchPanelEnabled) {
-        // Save current state and close panel
-        setWorkbenchPanelBeforeMini(true);
-        setWorkbenchPanelEnabled(false);
-      } else if (!skipPanelAutoToggle && width > PANEL_CLOSE_THRESHOLD && workbenchPanelBeforeMini === true && !workbenchPanelEnabled) {
-        // Restore panel when window gets bigger
-        setWorkbenchPanelEnabled(true);
-        setWorkbenchPanelBeforeMini(null);
-      }
-
-      // Handle mini mode
-      if (width <= MINI_THRESHOLD && !isMiniMode && !autoMiniSwitchPendingRef.current) {
-        autoMiniSwitchPendingRef.current = true;
-        setMiniMode(true)
-          .catch((error) => {
-            console.error('[AutoLayout] enter mini mode failed:', error);
-          })
-          .finally(() => {
-            autoMiniSwitchPendingRef.current = false;
-          });
-      } else if (width > MINI_THRESHOLD && isMiniMode && !autoMiniSwitchPendingRef.current) {
-        autoMiniSwitchPendingRef.current = true;
-        setMiniMode(false, { keepCurrentSizeOnExit: true })
-          .catch((error) => {
-            console.error('[AutoLayout] exit mini mode failed:', error);
-          })
-          .finally(() => {
-            autoMiniSwitchPendingRef.current = false;
-          });
-      }
-    };
-    // Apply once on startup so initial layout does not wait for a manual resize.
-    handleResize();
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [
-    initialWindowModeReady,
-    isMiniMode,
-    setMiniMode,
-    setWorkbenchPanelBeforeMini,
-    setWorkbenchPanelEnabled,
-    workbenchPanelBeforeMini,
-    workbenchPanelEnabled,
-  ]);
-
-  // 窗口置顶
-  const toggleWindowAlwaysOnTop = async () => {
-    try {
-      const appWindow = getCurrentWindow();
-      const newState = !isAlwaysOnTop;
-      await appWindow.setAlwaysOnTop(newState);
-      setIsAlwaysOnTop(newState);
-    } catch (error) {
-      console.error(t('error.toggleWindowPinFailed', { error }));
-    }
-  };
-
-  // ========== 分割线拖拽 ==========
-  const isDraggingRef = useRef(false);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(0);
-  const pendingDragWidthRef = useRef(null);
-  const splitWidthRafRef = useRef(null);
-
-  const applyWorkspaceSplitWidth = useCallback((width) => {
-    const workspaceEl = workspaceRef.current;
-    if (!(workspaceEl instanceof HTMLElement)) return;
-    workspaceEl.style.setProperty('--workspace-history-split-width', `${clampHistoryWidth(width)}px`);
-  }, []);
-
-  const clearWorkspaceSplitWidth = useCallback(() => {
-    const workspaceEl = workspaceRef.current;
-    if (!(workspaceEl instanceof HTMLElement)) return;
-    workspaceEl.style.removeProperty('--workspace-history-split-width');
-  }, []);
-
-  const flushPendingDragWidth = useCallback(() => {
-    if (splitWidthRafRef.current != null) {
-      cancelAnimationFrame(splitWidthRafRef.current);
-      splitWidthRafRef.current = null;
-    }
-    if (pendingDragWidthRef.current == null) return null;
-    const nextWidth = clampHistoryWidth(pendingDragWidthRef.current);
-    applyWorkspaceSplitWidth(nextWidth);
-    return nextWidth;
-  }, [applyWorkspaceSplitWidth]);
-
-  const scheduleDragWidthUpdate = useCallback((width) => {
-    pendingDragWidthRef.current = clampHistoryWidth(width);
-    if (splitWidthRafRef.current != null) return;
-    splitWidthRafRef.current = requestAnimationFrame(() => {
-      splitWidthRafRef.current = null;
-      if (pendingDragWidthRef.current == null) return;
-      applyWorkspaceSplitWidth(pendingDragWidthRef.current);
-    });
-  }, [applyWorkspaceSplitWidth]);
-
-  useLayoutEffect(() => {
-    if (isMiniMode || !workbenchPanelEnabled || !showHistoryStream) {
-      clearWorkspaceSplitWidth();
-      return;
-    }
-    applyWorkspaceSplitWidth(leftWidth);
-  }, [
-    applyWorkspaceSplitWidth,
-    clearWorkspaceSplitWidth,
-    isMiniMode,
-    leftWidth,
-    showHistoryStream,
-    workbenchPanelEnabled,
-  ]);
-
-  const handleResizeStart = useCallback((e) => {
-    e.preventDefault();
-    isDraggingRef.current = true;
-    startXRef.current = e.clientX;
-    startWidthRef.current = leftWidthRef.current;
-    pendingDragWidthRef.current = leftWidthRef.current;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-  }, []);
-
-  useEffect(() => {
-    const handleMouseMove = (e) => {
-      if (!isDraggingRef.current) return;
-      const delta = e.clientX - startXRef.current;
-      const newWidth = clampHistoryWidth(startWidthRef.current + delta);
-      scheduleDragWidthUpdate(newWidth);
-    };
-    const handleMouseUp = () => {
-      if (!isDraggingRef.current) return;
-      isDraggingRef.current = false;
-      const finalWidth = flushPendingDragWidth() ?? leftWidthRef.current;
-      pendingDragWidthRef.current = null;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      leftWidthRef.current = finalWidth;
-      setLeftWidth(finalWidth);
-      if (!isMiniMode && workbenchPanelEnabled && showHistoryStream) {
-        rememberPresetWidth(layoutPreset, finalWidth);
-      }
-    };
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      if (splitWidthRafRef.current != null) {
-        cancelAnimationFrame(splitWidthRafRef.current);
-        splitWidthRafRef.current = null;
-      }
-      pendingDragWidthRef.current = null;
-      isDraggingRef.current = false;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [
-    flushPendingDragWidth,
-    workbenchPanelEnabled,
-    isMiniMode,
-    layoutPreset,
-    rememberPresetWidth,
-    scheduleDragWidthUpdate,
-    showHistoryStream,
-  ]);
-
   return (
-    <AppLockGate>
+    <>
       <AppThemeEffectHost />
-      <AppCopyFeedbackHost showAppFeedback={showAppFeedback} />
-      <div
-        className={`app view-mode-${activeViewMode} ${isMiniMode ? 'mini-mode' : ''} ${!isMiniMode && !workbenchPanelEnabled ? 'panel-hidden' : ''} ${isQuickInputOpen ? 'quick-note-open' : ''}`.trim()}
-        role="application"
-        aria-label={t('app.title')}
-      >
-        <AppUiOverlayHost
-          showShortcutHelp={showShortcutHelp}
-          onCloseShortcutHelp={() => setShowShortcutHelp(false)}
-        />
-        <DragDrop onItemAdded={loadItems} />
-
-      <TitleBar
-        isAlwaysOnTop={isAlwaysOnTop}
-        onToggleAlwaysOnTop={toggleWindowAlwaysOnTop}
-        onOpenQuickInput={handleOpenQuickInput}
-        isQuickInputOpen={isQuickInputOpen}
-        isMiniMode={isMiniMode}
-        onSelectViewMode={handleSelectViewMode}
-      />
-
-      {isQuickInputOpen && (
-        <Suspense fallback={null}>
-          <QuickNoteOverlay
-            isOpen={isQuickInputOpen}
-            isMiniMode={isMiniMode}
-            onClose={handleCloseQuickInput}
-            onSaved={handleQuickInputSaved}
-          />
-        </Suspense>
-      )}
-
-      <div
-        ref={workspaceRef}
-        className={`workspace ${previewOverlayActive ? 'preview-overlay-active' : ''}`.trim()}
-        onClick={previewOverlayActive ? (e) => {
-          const path = e.nativeEvent?.composedPath ? e.nativeEvent.composedPath() : [];
-          const isInsidePanel = path.some((el) => (
-            el instanceof Element
-            && (el.classList.contains('polymorphic-panel') || el.classList.contains('workspace-panel-host'))
-          ));
-          const targetEl = e.target instanceof Element ? e.target : null;
-          if (isInsidePanel || targetEl?.closest('.polymorphic-panel') || targetEl?.closest('.workspace-panel-host')) {
-            return;
-          }
-          backFromPreview();
-        } : undefined}
-      >
-        {shouldRenderHistoryPane && (
-          <HistoryStream
-            style={{
-              width: isMiniMode || !showPanelPane || previewOverlayActive ? '100%' : 'var(--workspace-history-split-width, 340px)',
-              display: !showHistoryStream ? 'none' : undefined,
-            }}
-          />
-        )}
-        {!isMiniMode && showHistoryStream && showPanelPane && !previewOverlayActive && (
-          <div className="resize-handle" onMouseDown={handleResizeStart} />
-        )}
-        {shouldRenderPanelPane && (
-          <div
-            className={`workspace-panel-host ${showPanelPane ? '' : 'is-hidden'}`.trim()}
-            aria-hidden={!showPanelPane}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <PolymorphicPanel />
-          </div>
-        )}
-      </div>
-
-      {appFeedback && (
-        <div className={`app-feedback-toast ${appFeedback.type}`} role="status" aria-live="polite">
-          {appFeedback.text}
-        </div>
-      )}
-
-      {releaseNotesModal && (
+      <AppLockGate>
+        <AppCopyFeedbackHost showAppFeedback={showAppFeedback} />
         <div
-          className="release-notes-overlay"
-          data-modal-overlay="true"
-          onClick={() => dismissReleaseNotesModal(releaseNotesModal.version)}
+          className={`app view-mode-${activeViewMode} ${isMiniMode ? 'mini-mode' : ''} ${!isMiniMode && !rightPanelEnabled ? 'panel-hidden' : ''} ${isQuickInputOpen ? 'quick-note-open' : ''}`.trim()}
+          role="application"
+          aria-label={t('app.title')}
         >
-          <div
-            className="release-notes-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="release-notes-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="release-notes-header">
-              <h3 id="release-notes-title">
-                {t('update.releaseNotes.title', { version: releaseNotesModal.version })}
-              </h3>
-              <button
-                type="button"
-                className="release-notes-close"
-                onClick={() => dismissReleaseNotesModal(releaseNotesModal.version)}
-                aria-label={t('common.close')}
-              >
-                ×
-              </button>
-            </div>
-            <div className="release-notes-body">
-              {releaseNotesModal.summary && (
-                <p className="release-notes-summary">{releaseNotesModal.summary}</p>
-              )}
-              {Array.isArray(releaseNotesModal.highlights) && releaseNotesModal.highlights.length > 0 ? (
-                <ul className="release-notes-list">
-                  {releaseNotesModal.highlights.map((item, index) => (
-                    <li key={`${index}-${item}`}>{item}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="release-notes-empty">{t('update.releaseNotes.empty')}</p>
-              )}
-            </div>
-            <div className="release-notes-actions">
-              <button
-                type="button"
-                className="release-notes-btn secondary"
-                onClick={() => openReleaseNotesChangelog(releaseNotesModal.changelogUrl)}
-              >
-                {t('update.releaseNotes.viewFull')}
-              </button>
-              <button
-                type="button"
-                className="release-notes-btn primary"
-                onClick={() => dismissReleaseNotesModal(releaseNotesModal.version)}
-              >
-                {t('update.releaseNotes.gotIt')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          <AppUiOverlayHost
+            showShortcutHelp={showShortcutHelp}
+            onCloseShortcutHelp={() => setShowShortcutHelp(false)}
+          />
+          <DragDrop onItemAdded={loadItems} />
 
-      {/* Update notification bar */}
-      {updateInfo && updateStatus !== 'upToDate' && (
-        <div className="app-update-bar" role="status" aria-live="polite">
-          {updateStatus === 'downloading' && typeof updateProgress === 'number' ? (
-            <span>{t('update.progress', { percent: Math.round(updateProgress) })}</span>
-          ) : updateStatus === 'downloading' ? (
-            <span>{t('update.downloading')}</span>
-          ) : updateStatus === 'installing' ? (
-            <span>{t('update.installing')}</span>
-          ) : updateStatus === 'ready' ? (
-            <button
-              type="button"
-              onClick={() => {
-                void relaunchAfterUpdate();
-              }}
-              className="app-update-bar-btn"
-            >
-              {t('update.ready')}
-            </button>
-          ) : (
-            <>
-              <span>{t('update.available', { version: updateInfo.version })}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  void downloadAndInstallUpdate();
-                }}
-                className="app-update-bar-btn"
-              >
-                {t('update.downloadNow')}
-              </button>
-            </>
+          <TitleBar
+            isAlwaysOnTop={isAlwaysOnTop}
+            onToggleAlwaysOnTop={toggleWindowAlwaysOnTop}
+            onOpenQuickInput={handleOpenQuickInput}
+            isQuickInputOpen={isQuickInputOpen}
+            isMiniMode={isMiniMode}
+            onSelectViewMode={handleSelectViewMode}
+          />
+
+          {isQuickInputOpen && (
+            <Suspense fallback={null}>
+              <QuickNoteOverlay
+                isOpen={isQuickInputOpen}
+                isMiniMode={isMiniMode}
+                onClose={handleCloseQuickInput}
+                onSaved={handleQuickInputSaved}
+              />
+            </Suspense>
           )}
-          {updateError && <span className="app-update-bar-error">{updateError}</span>}
+
+          <div
+            ref={workspaceRef}
+            className={`workspace ${previewOverlayActive ? 'preview-overlay-active' : ''}`.trim()}
+            onClick={previewOverlayActive ? (e) => {
+              const path = e.nativeEvent?.composedPath ? e.nativeEvent.composedPath() : [];
+              const isInsidePanel = path.some((el) => (
+                el instanceof Element
+                && (el.classList.contains('polymorphic-panel') || el.classList.contains('workspace-panel-host'))
+              ));
+              const targetEl = e.target instanceof Element ? e.target : null;
+              if (isInsidePanel || targetEl?.closest('.polymorphic-panel') || targetEl?.closest('.workspace-panel-host')) {
+                return;
+              }
+              backFromPreview();
+            } : undefined}
+          >
+            {shouldRenderHistoryPane && (
+              <HistoryStream
+                style={{
+                  width: isMiniMode || !showPanelPane || previewOverlayActive ? '100%' : 'var(--workspace-history-split-width, 340px)',
+                  display: !showHistoryStream ? 'none' : undefined,
+                }}
+              />
+            )}
+            {!isMiniMode && showHistoryStream && showPanelPane && !previewOverlayActive && (
+              <div className="resize-handle" onMouseDown={handleResizeStart} />
+            )}
+            {shouldRenderPanelPane && (
+              <div
+                className={`workspace-panel-host ${showPanelPane ? '' : 'is-hidden'}`.trim()}
+                aria-hidden={!showPanelPane}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <PolymorphicPanel />
+              </div>
+            )}
+          </div>
+
+          {appFeedback && (
+            <div className={`app-feedback-toast ${appFeedback.type}`} role="status" aria-live="polite">
+              {appFeedback.text}
+            </div>
+          )}
+
+          <ReleaseNotesModal />
+          <AppUpdateBanner />
         </div>
-      )}
-      </div>
-    </AppLockGate>
+      </AppLockGate>
+    </>
   );
 }
 

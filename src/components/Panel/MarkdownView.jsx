@@ -1,5 +1,6 @@
 import { memo, useMemo, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useTranslation } from 'react-i18next';
 import { renderMarkdownToHtml } from '../../utils/markdownRenderer';
 import './MarkdownView.css';
 
@@ -11,7 +12,12 @@ function MarkdownView({
   title = undefined,
   tabIndex = 0,
 }) {
-  const htmlContent = useMemo(() => renderMarkdownToHtml(content), [content]);
+  const { t } = useTranslation();
+  const truncatedNotice = t('transforms.markdownTruncated');
+  const htmlContent = useMemo(
+    () => renderMarkdownToHtml(content, undefined, { truncatedNotice }),
+    [content, truncatedNotice],
+  );
 
   const handleContainerClick = useCallback((event) => {
     const link = event.target.closest('a');

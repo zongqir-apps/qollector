@@ -29,17 +29,16 @@ pub async fn init_ocr_service(
         .map_err(|e| format!("Failed to initialize OCR service: {}", e))?;
 
     let provider_name = service.provider_name().to_string();
-    *state.service.lock() = Some(service.clone());
 
-    // 同步更新 ClipboardManager 中的配置
-    manager.update_ocr_service(Some(service));
-
-    // 持久化到数据库
+    // Persist to SQLite BEFORE updating in-memory state so DB write errors never cause divergence.
     state
         .config_repo
         .save_ocr_config(&config)
         .await
         .map_err(|e| format!("保存配置失败: {}", e))?;
+
+    *state.service.lock() = Some(service.clone());
+    manager.update_ocr_service(Some(service));
 
     Ok(format!(
         "OCR service initialized with provider: {}",

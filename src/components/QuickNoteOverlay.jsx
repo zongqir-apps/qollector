@@ -27,45 +27,55 @@ const NOTE_COLORS = [
     fg: 'var(--text-primary)',
     muted: 'var(--text-secondary)',
     placeholder: 'var(--text-tertiary)',
-    swatch: '#d7dbe3',
+    swatch: 'var(--quick-note-swatch-default)',
   },
   {
     id: 'amber',
-    bg: 'rgba(255, 244, 214, calc(var(--glass-opacity) * 0.96))',
-    fg: '#5f4300',
-    muted: '#866319',
-    placeholder: '#ab8740',
-    swatch: '#f2bf4b',
+    bg: 'var(--quick-note-amber-bg)',
+    fg: 'var(--quick-note-amber-fg)',
+    muted: 'var(--quick-note-amber-muted)',
+    placeholder: 'var(--quick-note-amber-placeholder)',
+    swatch: 'var(--quick-note-swatch-amber)',
   },
   {
     id: 'mint',
-    bg: 'rgba(228, 248, 236, calc(var(--glass-opacity) * 0.96))',
-    fg: '#1e5031',
-    muted: '#427155',
-    placeholder: '#6d927b',
-    swatch: '#59b87d',
+    bg: 'var(--quick-note-mint-bg)',
+    fg: 'var(--quick-note-mint-fg)',
+    muted: 'var(--quick-note-mint-muted)',
+    placeholder: 'var(--quick-note-mint-placeholder)',
+    swatch: 'var(--quick-note-swatch-mint)',
   },
   {
     id: 'sky',
-    bg: 'rgba(232, 242, 255, calc(var(--glass-opacity) * 0.96))',
-    fg: '#21456f',
-    muted: '#486a94',
-    placeholder: '#7694b8',
-    swatch: '#67a5ff',
+    bg: 'var(--quick-note-sky-bg)',
+    fg: 'var(--quick-note-sky-fg)',
+    muted: 'var(--quick-note-sky-muted)',
+    placeholder: 'var(--quick-note-sky-placeholder)',
+    swatch: 'var(--quick-note-swatch-sky)',
   },
   {
     id: 'rose',
-    bg: 'rgba(252, 236, 241, calc(var(--glass-opacity) * 0.96))',
-    fg: '#6a3145',
-    muted: '#91586c',
-    placeholder: '#bc8799',
-    swatch: '#e786a5',
+    bg: 'var(--quick-note-rose-bg)',
+    fg: 'var(--quick-note-rose-fg)',
+    muted: 'var(--quick-note-rose-muted)',
+    placeholder: 'var(--quick-note-rose-placeholder)',
+    swatch: 'var(--quick-note-swatch-rose)',
   },
 ];
 
 const normalizeNoteColorId = (value) => (
   NOTE_COLORS.some((color) => color.id === value) ? value : 'default'
 );
+
+const readDraftContent = (hasPassword) => {
+  if (hasPassword) return '';
+  try {
+    const rawDraft = localStorage.getItem(DRAFT_KEY);
+    return typeof rawDraft === 'string' ? rawDraft : '';
+  } catch {
+    return '';
+  }
+};
 
 function QuickNoteOverlay({
   isOpen,
@@ -77,7 +87,8 @@ function QuickNoteOverlay({
   const hasPassword = useAppStore((s) => s.hasPassword);
   const textareaRef = useRef(null);
   const colorPanelRef = useRef(null);
-  const [content, setContent] = useState('');
+  const [prevOpenSync, setPrevOpenSync] = useState({ isOpen, hasPassword });
+  const [content, setContent] = useState(() => (isOpen ? readDraftContent(hasPassword) : ''));
   const [noteColor, setNoteColor] = useState(() => {
     try {
       return normalizeNoteColorId(localStorage.getItem(NOTE_COLOR_KEY));
@@ -92,32 +103,34 @@ function QuickNoteOverlay({
   const [showGlassIndicator, setShowGlassIndicator] = useState(false);
   const hideTimerRef = useRef(null);
 
+  if (prevOpenSync.isOpen !== isOpen || prevOpenSync.hasPassword !== hasPassword) {
+    setPrevOpenSync({ isOpen, hasPassword });
+    if (isOpen) {
+      setContent(readDraftContent(hasPassword));
+    } else {
+      setShowColorPanel(false);
+      setSaveError('');
+    }
+  }
+
   useEffect(() => {
-    if (!isOpen) return;
-    let draft = '';
-    try {
-      if (hasPassword) {
+    if (!isOpen) return undefined;
+    if (hasPassword) {
+      try {
         localStorage.removeItem(DRAFT_KEY);
-      } else {
-        const rawDraft = localStorage.getItem(DRAFT_KEY);
-        draft = typeof rawDraft === 'string' ? rawDraft : '';
+      } catch {
+        // Ignore storage failures.
       }
-      setContent(draft);
-    } catch {
-      setContent('');
     }
     const timer = window.setTimeout(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(draft.length, draft.length);
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(end, end);
     }, 30);
     return () => window.clearTimeout(timer);
   }, [hasPassword, isOpen]);
-
-  useEffect(() => {
-    if (isOpen) return;
-    setShowColorPanel(false);
-    setSaveError('');
-  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -178,6 +191,7 @@ function QuickNoteOverlay({
     if (!isOpen) return undefined;
 
     const handleWindowKeyDown = (event) => {
+      if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
       if (event.key !== 'Escape' || saving) return;
       event.preventDefault();
       event.stopPropagation();
