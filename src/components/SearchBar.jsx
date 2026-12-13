@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Clock3, X, Star, Settings, Type, Image, File, Link, Braces, Layers } from 'lucide-react';
+import { Clock3, X, Star, Settings, Type, Image, File, Link, Braces, Layers, Loader2 } from 'lucide-react';
 import { parseSystemTag } from '../utils/tagHelpers';
 import useEscapeDismiss from './hooks/useEscapeDismiss';
 import useClickOutsideDismiss from './hooks/useClickOutsideDismiss';
@@ -42,6 +42,13 @@ function SearchBar({
   const [showTypeFilter, setShowTypeFilter] = useState(false);
   const [showRecentSearches, setShowRecentSearches] = useState(false);
   const [activeRecentSearchIndex, setActiveRecentSearchIndex] = useState(-1);
+  const [localInputValue, setLocalInputValue] = useState(() => (typeof searchQuery === 'string' ? searchQuery : ''));
+  const isComposingRef = useRef(false);
+
+  useEffect(() => {
+    if (isComposingRef.current) return;
+    setLocalInputValue(typeof searchQuery === 'string' ? searchQuery : '');
+  }, [searchQuery]);
 
   useClickOutsideDismiss({
     isOpen: showRecentSearches,
@@ -358,12 +365,32 @@ function SearchBar({
 
   const handleSearchInputChange = useCallback((event) => {
     const nextValue = event.target.value;
+    setLocalInputValue(nextValue);
+    if (isComposingRef.current || event.nativeEvent?.isComposing) {
+      return;
+    }
     onSearchChange?.(nextValue);
     if (nextValue.trim()) {
       closeRecentSearches();
       return;
     }
     openRecentSearches();
+  }, [closeRecentSearches, onSearchChange, openRecentSearches]);
+
+  const handleCompositionStart = useCallback(() => {
+    isComposingRef.current = true;
+  }, []);
+
+  const handleCompositionEnd = useCallback((event) => {
+    isComposingRef.current = false;
+    const nextValue = event.currentTarget.value;
+    setLocalInputValue(nextValue);
+    onSearchChange?.(nextValue);
+    if (nextValue.trim()) {
+      closeRecentSearches();
+    } else {
+      openRecentSearches();
+    }
   }, [closeRecentSearches, onSearchChange, openRecentSearches]);
 
   const handleSearchInputMouseDown = useCallback(() => {
@@ -386,7 +413,7 @@ function SearchBar({
   }, [closeRecentSearches, openRecentSearches]);
 
   const handleSearchInputKeyDown = useCallback((event) => {
-    if (event.nativeEvent?.isComposing || event.isComposing) return;
+    if (isComposingRef.current || event.nativeEvent?.isComposing || event.isComposing) return;
 
     if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (!normalizedSearchQuery) {
@@ -452,12 +479,14 @@ function SearchBar({
             ref={searchInputRef}
             type="text"
             placeholder={t('search.placeholder')}
-            value={searchQuery}
+            value={localInputValue}
             onChange={handleSearchInputChange}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
             onMouseDown={handleSearchInputMouseDown}
             onClick={handleSearchInputClick}
             onKeyDown={handleSearchInputKeyDown}
-            className="search-input"
+            className={`search-input ${filterBusy ? 'has-busy-indicator' : ''}`.trim()}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
@@ -518,10 +547,21 @@ function SearchBar({
               </div>
             </div>
           )}
-          {searchQuery && (
+          {filterBusy && (
+            <span
+              className={`search-busy-indicator ${localInputValue ? 'with-clear' : ''}`.trim()}
+              role="status"
+              aria-label={t('search.searching')}
+            >
+              <Loader2 size={isMiniMode ? 11 : 13} />
+            </span>
+          )}
+          {localInputValue && (
             <button
               type="button"
               onClick={() => {
+                isComposingRef.current = false;
+                setLocalInputValue('');
                 onSearchChange('');
                 dismissOpenDropdowns();
               }}

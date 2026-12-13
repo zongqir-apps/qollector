@@ -35,7 +35,7 @@ import {
   getCollectionFavoriteItems,
   getUserTags as getUserTagsSvc,
   reorderCollectionFavoriteItems,
-  searchItems,
+  searchItemIds,
 } from '../../services/clipboardService';
 import { getTranslationFromMetadata } from '../../utils/translationHelpers';
 import useAppStore from '../../store/useAppStore';
@@ -83,7 +83,7 @@ const normalizeTag = (value) => (typeof value === 'string' ? value.trim() : '');
 
 const getUserTags = (item) => getTags(item?.tags).filter(tag => !tag.startsWith('AI:'));
 const COLLECTION_QUERY_PAGE_SIZE = 200;
-const COLLECTION_SEARCH_DEBOUNCE_MS = 260;
+const COLLECTION_SEARCH_DEBOUNCE_MS = 150;
 const OPEN_ENDED_DATE_MAX_TS = 253402300799;
 
 // Keep same file visual language as Workbench to reduce cognitive switching cost.
@@ -376,10 +376,10 @@ function CollectionBoard({
     let cancelled = false;
     setBackendFiltering(true);
     const limit = Math.max(COLLECTION_QUERY_PAGE_SIZE, Math.min(6000, backendItems.length + 400));
-    searchItems(collectionBackendFilterRequest.query, limit, collectionBackendFilterRequest.filters)
-      .then((results) => {
+    searchItemIds(collectionBackendFilterRequest.query, limit, collectionBackendFilterRequest.filters)
+      .then((matchedIds) => {
         if (cancelled) return;
-        const ids = new Set((Array.isArray(results) ? results : []).map((item) => item.id));
+        const ids = new Set(Array.isArray(matchedIds) ? matchedIds : []);
         setBackendFilteredFavoriteIds(ids);
         setBackendFilterError('');
       })

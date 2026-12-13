@@ -203,6 +203,39 @@
   box-shadow: 0 0 0 2px var(--accent-medium);
 }
 
+.search-busy-indicator {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.search-busy-indicator.with-clear {
+  right: 28px;
+}
+
+.search-busy-indicator svg {
+  animation: search-busy-spin var(--motion-slow) var(--ease-standard) infinite;
+}
+
+@keyframes search-busy-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.app.mini-mode .search-busy-indicator.with-clear {
+  right: 20px;
+}
+
 /* 图标按钮 - macOS 风格 */
 .header-icon-btn {
   width: 30px;
@@ -628,6 +661,10 @@
   background: color-mix(in srgb, var(--control-input-bg) 84%, var(--surface-strong) 16%);
 }
 
+.search-input.has-busy-indicator {
+  padding-right: 46px;
+}
+
 .clear-search {
   width: 18px;
   height: 18px;
@@ -858,6 +895,10 @@
   padding: 0 18px 0 var(--top-rail-input-padding-x);
   font-size: 11.5px;
   line-height: 1.2;
+}
+
+.app.mini-mode .search-input.has-busy-indicator {
+  padding-right: 34px;
 }
 
 .app.mini-mode .header-icon-btn {

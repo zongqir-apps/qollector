@@ -224,7 +224,8 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
         return true;
 
       case 'search_items':
-      case 'search_items_with_filters': {
+      case 'search_items_with_filters':
+      case 'search_item_ids': {
         const q = String(args.query || '').toLowerCase().trim();
         const filters = args.filters || {};
         let filtered = items;
@@ -252,7 +253,9 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
             return (b.updated_at || 0) - (a.updated_at || 0);
           });
         }
-        return filtered;
+        return cmd === 'search_item_ids'
+          ? filtered.map((i) => i.id).filter(Boolean)
+          : filtered;
       }
 
       case 'get_user_tags':

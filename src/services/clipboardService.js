@@ -87,6 +87,19 @@ export const searchItems = async (query, limit = 200, filters = undefined) => {
   return invoke('search_items', { query, limit, filters });
 };
 
+export const searchItemIds = async (query, limit = 1000, filters = undefined) => {
+  try {
+    return await invoke('search_item_ids', { query, limit, filters });
+  } catch (err) {
+    const message = typeof err === 'string' ? err : String(err?.message || '');
+    if (message.includes('unknown command') || message.includes('not found')) {
+      const fallback = await invoke('search_items', { query, limit, filters });
+      return Array.isArray(fallback) ? fallback.map((item) => item?.id).filter(Boolean) : [];
+    }
+    throw err;
+  }
+};
+
 export const getUserTags = async (query = '', limit = 80, options = {}) => {
   const normalizedQuery = typeof query === 'string' && query.trim() ? query.trim() : null;
   const onlyFavorite = options?.onlyFavorite === true;
