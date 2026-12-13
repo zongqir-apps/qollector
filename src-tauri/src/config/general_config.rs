@@ -47,7 +47,7 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub startup_favorites_view_enabled: bool,
     /// Enable autostart on system boot.
-    #[serde(default)]
+    #[serde(default = "default_autostart_enabled")]
     pub autostart_enabled: bool,
     /// Enable automatic layout switch by window width.
     #[serde(default = "default_auto_layout_switch_enabled")]

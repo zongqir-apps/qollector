@@ -19,6 +19,27 @@ use std::time::{Duration, Instant};
 const CLIPBOARD_POLL_INTERVAL_MS: u64 = 50;
 const ERROR_LOG_INTERVAL_SECS: u64 = 5;
 const NO_SUPPRESSED_CHANGE_COUNT: i64 = -1;
+const MAX_RICH_FORMAT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RICH_FORMATS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+static MACOS_LISTENER_STOP: AtomicBool = AtomicBool::new(false);
+
+pub fn stop_macos_clipboard_listener() {
+    MACOS_LISTENER_STOP.store(true, Ordering::SeqCst);
+}
+
+enum PreparedMacosClipboardWrite {
+    Text {
+        plain: String,
+        raw_formats: Option<Vec<(String, Vec<u8>)>>,
+    },
+    Image {
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+    },
+    File(String),
+}
 
 pub struct MacosClipboard {
     listener_started: Arc<AtomicBool>,
@@ -306,16 +327,21 @@ impl MacosClipboard {
                 return results;
             }
 
+            let mut total_bytes: usize = 0;
             for (uti, label) in &format_types {
                 let ns_type = Self::autoreleased_nsstring(uti);
                 let data: id = msg_send![pasteboard, dataForType: ns_type];
                 if data != nil {
                     let length: usize = msg_send![data, length];
-                    if length > 0 {
+                    if length > 0
+                        && length <= MAX_RICH_FORMAT_BYTES
+                        && total_bytes.saturating_add(length) <= MAX_RICH_FORMATS_TOTAL_BYTES
+                    {
                         let bytes_ptr: *const u8 = msg_send![data, bytes];
                         if !bytes_ptr.is_null() {
                             let slice = std::slice::from_raw_parts(bytes_ptr, length);
                             println!("[RichFormat:macOS] Read '{}': {} bytes", label, length);
+                            total_bytes = total_bytes.saturating_add(length);
                             results.push((label.to_string(), slice.to_vec()));
                         }
                     }
@@ -363,9 +389,35 @@ impl MacosClipboard {
         Ok(cursor.into_inner())
     }
 
-    fn set_content_sync(content: ClipboardContent) -> Result<(), ClipboardError> {
+    fn prepare_content_for_write(
+        content: ClipboardContent,
+    ) -> Result<PreparedMacosClipboardWrite, ClipboardError> {
         match content {
             ClipboardContent::Text { plain, raw_formats } => {
+                Ok(PreparedMacosClipboardWrite::Text { plain, raw_formats })
+            }
+            ClipboardContent::Image(data) => {
+                // Decode PNG/JPEG off the clipboard write_lock so polling is never stalled.
+                let decoded = image::load_from_memory(&data).map_err(|e| {
+                    ClipboardError::PlatformError(format!("Failed to decode image bytes: {}", e))
+                })?;
+                let rgba = decoded.to_rgba8();
+                let (width, height) = rgba.dimensions();
+                Ok(PreparedMacosClipboardWrite::Image {
+                    width: width as usize,
+                    height: height as usize,
+                    rgba: rgba.into_raw(),
+                })
+            }
+            ClipboardContent::File(paths) => Ok(PreparedMacosClipboardWrite::File(paths)),
+        }
+    }
+
+    fn set_prepared_content_sync(
+        content: PreparedMacosClipboardWrite,
+    ) -> Result<(), ClipboardError> {
+        match content {
+            PreparedMacosClipboardWrite::Text { plain, raw_formats } => {
                 if let Some(ref formats) = raw_formats {
                     if !formats.is_empty() {
                         Self::set_multi_format_text(&plain, formats)?;
@@ -379,25 +431,24 @@ impl MacosClipboard {
                     ClipboardError::AccessError(format!("Failed to set clipboard text: {}", e))
                 })?;
             }
-            ClipboardContent::Image(data) => {
+            PreparedMacosClipboardWrite::Image {
+                width,
+                height,
+                rgba,
+            } => {
                 let mut clipboard = arboard::Clipboard::new().map_err(|e| {
                     ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
                 })?;
-                let decoded = image::load_from_memory(&data).map_err(|e| {
-                    ClipboardError::PlatformError(format!("Failed to decode image bytes: {}", e))
-                })?;
-                let rgba = decoded.to_rgba8();
-                let (width, height) = rgba.dimensions();
                 let image = arboard::ImageData {
-                    width: width as usize,
-                    height: height as usize,
-                    bytes: Cow::Owned(rgba.into_raw()),
+                    width,
+                    height,
+                    bytes: Cow::Owned(rgba),
                 };
                 clipboard.set_image(image).map_err(|e| {
                     ClipboardError::AccessError(format!("Failed to set clipboard image: {}", e))
                 })?;
             }
-            ClipboardContent::File(paths) => {
+            PreparedMacosClipboardWrite::File(paths) => {
                 if Self::set_native_file_paths(&paths).is_err() {
                     let mut clipboard = arboard::Clipboard::new().map_err(|e| {
                         ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
@@ -416,11 +467,31 @@ impl MacosClipboard {
     }
 
     fn get_active_window_info_static() -> WindowMetadata {
+        let mut source_app = "Unknown".to_string();
+        let mut is_self = false;
+        unsafe {
+            let autorelease_pool = NSAutoreleasePool::new(nil);
+            let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if workspace != nil {
+                let frontmost: id = msg_send![workspace, frontmostApplication];
+                if frontmost != nil {
+                    let localized_name: id = msg_send![frontmost, localizedName];
+                    if let Some(name) = Self::nsstring_to_string(localized_name) {
+                        if !name.trim().is_empty() {
+                            source_app = name;
+                        }
+                    }
+                    let pid: i32 = msg_send![frontmost, processIdentifier];
+                    is_self = pid == std::process::id() as i32;
+                }
+            }
+            autorelease_pool.drain();
+        }
         WindowMetadata {
-            source_app: "Unknown".to_string(),
+            source_app,
             window_title: String::new(),
             source_url: None,
-            is_self: false,
+            is_self,
         }
     }
 }
@@ -431,6 +502,7 @@ impl PlatformClipboard for MacosClipboard {
         if self.listener_started.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        MACOS_LISTENER_STOP.store(false, Ordering::SeqCst);
 
         let suppressed_change_count = self.suppressed_change_count.clone();
         let write_lock = self.write_lock.clone();
@@ -441,8 +513,11 @@ impl PlatformClipboard for MacosClipboard {
                 .checked_sub(Duration::from_secs(ERROR_LOG_INTERVAL_SECS))
                 .unwrap_or_else(Instant::now);
 
-            loop {
+            while !MACOS_LISTENER_STOP.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(CLIPBOARD_POLL_INTERVAL_MS));
+                if MACOS_LISTENER_STOP.load(Ordering::SeqCst) {
+                    break;
+                }
 
                 // Synchronize with internal clipboard writes so we observe the post-write
                 // NSPasteboard changeCount atomically and suppress self-captures without
@@ -481,6 +556,18 @@ impl PlatformClipboard for MacosClipboard {
 
                 match Self::get_content_sync() {
                     Ok(content) => {
+                        // Re-verify changeCount after reading so a concurrent internal set_content()
+                        // that happened after write_lock was released is never mis-captured as external.
+                        let post_count = Self::current_change_count();
+                        let suppressed_now = suppressed_change_count.load(Ordering::SeqCst);
+                        if let Some(pc) = post_count {
+                            if suppressed_now != NO_SUPPRESSED_CHANGE_COUNT
+                                && pc as i64 == suppressed_now
+                            {
+                                last_change_count = post_count;
+                                continue;
+                            }
+                        }
                         let metadata = Self::get_active_window_info_static();
                         let fut = callback(content, metadata);
                         tauri::async_runtime::spawn(async move {
@@ -515,8 +602,9 @@ impl PlatformClipboard for MacosClipboard {
         let write_lock = self.write_lock.clone();
 
         tokio::task::spawn_blocking(move || {
+            let prepared = Self::prepare_content_for_write(content)?;
             let _guard = write_lock.lock();
-            let res = Self::set_content_sync(content);
+            let res = Self::set_prepared_content_sync(prepared);
             if res.is_ok() {
                 if let Some(count) = Self::current_change_count() {
                     suppressed_change_count.store(count as i64, Ordering::SeqCst);

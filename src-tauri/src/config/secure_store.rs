@@ -129,9 +129,27 @@ fn write_key_file_atomically(key_path: &Path, encoded: &str) -> Result<(), std::
 
     // `hard_link` publishes the fully synced key file atomically and fails with AlreadyExists
     // without clobbering a concurrent winner, preventing 0-byte truncated key files on crash.
+    // On filesystems that reject hard links (FAT32/exFAT/some SMB/FUSE mounts), fall back to
+    // exclusive `create_new` write + `sync_all`.
     let link_res = fs::hard_link(&tmp_path, key_path);
     let _ = fs::remove_file(&tmp_path);
-    link_res
+    match link_res {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(err),
+        Err(_) => {
+            let mut fallback_opts = OpenOptions::new();
+            fallback_opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                fallback_opts.mode(0o600);
+            }
+            let mut file = fallback_opts.open(key_path)?;
+            file.write_all(encoded.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        }
+    }
 }
 
 fn load_or_create_master_key() -> Result<[u8; 32], String> {

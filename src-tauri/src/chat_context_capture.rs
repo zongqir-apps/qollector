@@ -159,6 +159,13 @@ mod platform_impl {
     }
 
     pub fn capture_window(hwnd_val: isize) -> Option<WindowCaptureResult> {
+        capture_window_if_changed(hwnd_val, None)
+    }
+
+    pub fn capture_window_if_changed(
+        hwnd_val: isize,
+        skip_jpeg_if_hash: Option<&str>,
+    ) -> Option<WindowCaptureResult> {
         if !is_hwnd_chat_process(hwnd_val) {
             return None;
         }
@@ -255,6 +262,17 @@ mod platform_impl {
                 }
             }
             let hash = blake3::hash(&sample).to_hex().to_string();
+
+            // Skip expensive BGRA->RGB8 allocation and JPEG encoding when the window frame is unchanged.
+            if skip_jpeg_if_hash == Some(hash.as_str()) {
+                return Some(WindowCaptureResult {
+                    hash,
+                    sample,
+                    width,
+                    height,
+                    jpeg_bytes: Vec::new(),
+                });
+            }
 
             // 2) Fast convert BGRA to RGB8 for JPEG compression
             let mut rgb_buffer = Vec::with_capacity((width * height * 3) as usize);
@@ -552,11 +570,21 @@ pub fn start_chat_context_monitor(
                     continue;
                 }
 
-                // Capture window in blocking task
-                let capture = tokio::task::spawn_blocking(move || platform_impl::capture_window(hwnd_val))
-                    .await
-                    .ok()
-                    .flatten();
+                // Capture window in blocking task (skip JPEG encoding when frame hash is unchanged)
+                let prev_hash_for_capture = if last_hash.is_empty() {
+                    None
+                } else {
+                    Some(last_hash.clone())
+                };
+                let capture = tokio::task::spawn_blocking(move || {
+                    platform_impl::capture_window_if_changed(
+                        hwnd_val,
+                        prev_hash_for_capture.as_deref(),
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
 
                 let Some(capture) = capture else {
                     capture_breaker.record_failure("capture_window returned None");

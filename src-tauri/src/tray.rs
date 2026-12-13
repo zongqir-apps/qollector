@@ -17,17 +17,22 @@ pub struct TrayLanguage(pub Mutex<String>);
 
 /// Detect the OS UI language and map it to our supported language codes.
 pub(crate) fn get_system_language() -> String {
-    if let Some(lang) = detect_os_language() {
-        return lang;
-    }
-    // Fallback: LANG / LANGUAGE env vars (Linux, some CI environments)
-    if let Ok(val) = std::env::var("LANG").or_else(|_| std::env::var("LANGUAGE")) {
-        let lower = val.to_lowercase();
-        if lower.starts_with("zh") {
-            return "zh-CN".to_string();
-        }
-    }
-    "en-US".to_string()
+    static CACHED_SYSTEM_LANG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED_SYSTEM_LANG
+        .get_or_init(|| {
+            if let Some(lang) = detect_os_language() {
+                return lang;
+            }
+            // Fallback: LANG / LANGUAGE env vars (Linux, some CI environments)
+            if let Ok(val) = std::env::var("LANG").or_else(|_| std::env::var("LANGUAGE")) {
+                let lower = val.to_lowercase();
+                if lower.starts_with("zh") {
+                    return "zh-CN".to_string();
+                }
+            }
+            "en-US".to_string()
+        })
+        .clone()
 }
 
 #[cfg(target_os = "windows")]
@@ -444,11 +449,20 @@ pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
     crate::window_lifecycle::stop_external_window_tracker();
     #[cfg(target_os = "windows")]
     crate::platform::windows::windows::stop_windows_clipboard_listener();
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::stop_macos_clipboard_listener();
+    #[cfg(target_os = "linux")]
+    crate::platform::linux::stop_linux_clipboard_listener();
 
     println!("[Shutdown] Cleaning up tray icon");
-    if let Some(_tray) = app.tray_by_id("main") {
-        let _ = app.remove_tray_by_id("main");
-    }
+    // Dispatch tray removal asynchronously onto the main thread so calling `perform_shutdown_async`
+    // from a Tokio worker while the main thread waits on SHUTDOWN_BARRIER can never ABBA deadlock.
+    let app_for_tray = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if app_for_tray.tray_by_id("main").is_some() {
+            let _ = app_for_tray.remove_tray_by_id("main");
+        }
+    });
 
     if let Some(mcp_state) = app.try_state::<crate::commands::mcp_commands::McpState>() {
         let _lifecycle = mcp_state.lifecycle_lock.lock().await;
@@ -470,9 +484,19 @@ pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
 
     if let Ok(app_dir) = app.path().app_data_dir() {
         let db_path = app_dir.join("qollect.db");
-        if let Err(err) = crate::core::db_obfuscate::obfuscate_db(&db_path) {
-            eprintln!("[Shutdown] DB obfuscation skipped: {}", err);
-            crate::crash_log::record_lifecycle_event("SHUTDOWN_DB_WARN", &err);
+        match tokio::task::spawn_blocking(move || crate::core::db_obfuscate::obfuscate_db(&db_path))
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                eprintln!("[Shutdown] DB obfuscation skipped: {}", err);
+                crate::crash_log::record_lifecycle_event("SHUTDOWN_DB_WARN", &err);
+            }
+            Err(join_err) => {
+                let msg = format!("DB obfuscation task join error: {}", join_err);
+                eprintln!("[Shutdown] {}", msg);
+                crate::crash_log::record_lifecycle_event("SHUTDOWN_DB_WARN", &msg);
+            }
         }
     } else {
         eprintln!("[Shutdown] Failed to resolve app data dir during shutdown");
@@ -482,16 +506,32 @@ pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
 }
 
 pub fn perform_shutdown(app: &tauri::AppHandle) {
+    // Called synchronously on the main thread during RunEvent::Exit; remove the tray icon
+    // immediately before waiting on SHUTDOWN_BARRIER or block_on so Windows never leaves a ghost icon.
+    if app.tray_by_id("main").is_some() {
+        let _ = app.remove_tray_by_id("main");
+    }
+
     let already_started = {
         let (lock, _) = &*SHUTDOWN_BARRIER;
         *lock.lock() != ShutdownPhase::Idle
     };
     if already_started {
-        // Block synchronously until the in-flight `perform_shutdown_async` finishes checkpoint + DB obfuscation.
+        // Wait with a bounded deadline so the main UI thread can never hang indefinitely on exit.
         let (lock, cvar) = &*SHUTDOWN_BARRIER;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut phase = lock.lock();
         while *phase != ShutdownPhase::Complete {
-            cvar.wait(&mut phase);
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                eprintln!("[Shutdown] Timed out waiting for in-flight shutdown after 5s");
+                break;
+            }
+            let wait_res = cvar.wait_for(&mut phase, deadline.saturating_duration_since(now));
+            if wait_res.timed_out() && *phase != ShutdownPhase::Complete {
+                eprintln!("[Shutdown] Timed out waiting for in-flight shutdown");
+                break;
+            }
         }
         return;
     }

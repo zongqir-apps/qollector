@@ -848,6 +848,7 @@ pub mod windows {
             use windows::Win32::System::Memory::*;
 
             const CF_DIB: u32 = 8;
+            const MAX_NATIVE_IMAGE_BYTES: usize = 50 * 1024 * 1024;
             unsafe {
                 let Ok(clip_guard) = ClipboardGuard::open(None) else {
                     return None;
@@ -862,14 +863,12 @@ pub mod windows {
                         if let Ok(handle) = GetClipboardData(fmt) {
                             if !handle.is_invalid() {
                                 let hglobal = HGLOBAL(handle.0);
-                                let ptr = GlobalLock(hglobal);
-                                if !ptr.is_null() {
-                                    let size = GlobalSize(hglobal);
-                                    if size > 0 {
+                                let size = GlobalSize(hglobal);
+                                if size > 0 && size <= MAX_NATIVE_IMAGE_BYTES {
+                                    let ptr = GlobalLock(hglobal);
+                                    if !ptr.is_null() {
                                         png_bytes = Some(std::slice::from_raw_parts(ptr as *const u8, size).to_vec());
-                                    }
-                                    let _ = GlobalUnlock(hglobal);
-                                    if png_bytes.is_some() {
+                                        let _ = GlobalUnlock(hglobal);
                                         break;
                                     }
                                 }
@@ -884,13 +883,13 @@ pub mod windows {
                     if let Ok(handle) = GetClipboardData(CF_DIB) {
                         if !handle.is_invalid() {
                             let hglobal = HGLOBAL(handle.0);
-                            let ptr = GlobalLock(hglobal);
-                            if !ptr.is_null() {
-                                let size = GlobalSize(hglobal);
-                                if size > 0 {
+                            let size = GlobalSize(hglobal);
+                            if size > 0 && size <= MAX_NATIVE_IMAGE_BYTES {
+                                let ptr = GlobalLock(hglobal);
+                                if !ptr.is_null() {
                                     dib_bytes = Some(std::slice::from_raw_parts(ptr as *const u8, size).to_vec());
+                                    let _ = GlobalUnlock(hglobal);
                                 }
-                                let _ = GlobalUnlock(hglobal);
                             }
                         }
                     }
@@ -932,8 +931,11 @@ pub mod windows {
             use std::os::windows::ffi::OsStrExt;
             use windows::Win32::System::Memory::*;
 
+            const MAX_RICH_FORMAT_BYTES: usize = 8 * 1024 * 1024;
+            const MAX_RICH_FORMATS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
             let format_names = ["HTML Format", "Rich Text Format"];
             let mut results = Vec::new();
+            let mut total_bytes: usize = 0;
 
             unsafe {
                 let Ok(_clip_guard) = ClipboardGuard::open(None) else {
@@ -951,15 +953,24 @@ pub mod windows {
                     if let Ok(handle) = GetClipboardData(fmt) {
                         if !handle.is_invalid() {
                             let hglobal = HGLOBAL(handle.0);
-                            let ptr = GlobalLock(hglobal);
-                            if !ptr.is_null() {
-                                let size = GlobalSize(hglobal);
-                                if size > 0 {
+                            let size = GlobalSize(hglobal);
+                            if size > 0
+                                && size <= MAX_RICH_FORMAT_BYTES
+                                && total_bytes.saturating_add(size) <= MAX_RICH_FORMATS_TOTAL_BYTES
+                            {
+                                let ptr = GlobalLock(hglobal);
+                                if !ptr.is_null() {
                                     let slice = std::slice::from_raw_parts(ptr as *const u8, size);
                                     println!("[RichFormat] Read '{}': {} bytes", name, size);
+                                    total_bytes = total_bytes.saturating_add(size);
                                     results.push((name.to_string(), slice.to_vec()));
+                                    let _ = GlobalUnlock(hglobal);
                                 }
-                                let _ = GlobalUnlock(hglobal);
+                            } else if size > MAX_RICH_FORMAT_BYTES {
+                                println!(
+                                    "[RichFormat] Skipping oversized '{}' ({} bytes > {} byte cap)",
+                                    name, size, MAX_RICH_FORMAT_BYTES
+                                );
                             }
                         }
                     }

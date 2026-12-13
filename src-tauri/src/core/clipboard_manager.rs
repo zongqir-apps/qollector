@@ -320,13 +320,19 @@ impl ClipboardManager {
             let platform = platform.clone();
 
             Box::pin(async move {
-                if paused.load(Ordering::Relaxed) || shutting_down.load(Ordering::SeqCst) {
+                if paused.load(Ordering::Relaxed)
+                    || shutting_down.load(Ordering::SeqCst)
+                    || app_lock.is_locked()
+                {
                     return Ok(());
                 }
                 // Serialize clipboard events so rapid copies cannot race find_by_hash/insert,
                 // invert transition_state, or interleave delete/insert_raw_formats.
                 let _event_guard = clipboard_event_lock.lock().await;
-                if paused.load(Ordering::Relaxed) || shutting_down.load(Ordering::SeqCst) {
+                if paused.load(Ordering::Relaxed)
+                    || shutting_down.load(Ordering::SeqCst)
+                    || app_lock.is_locked()
+                {
                     return Ok(());
                 }
                 let app_handle_cleanup = app_handle.clone();
@@ -1122,21 +1128,29 @@ impl ClipboardManager {
 
         if inserted_new_item {
             tokio::spawn(async move {
+                if app_lock_clone.is_locked() {
+                    return;
+                }
                 if item_type == "link" {
                     if let Some(url) = item_content.as_deref() {
-                        Self::try_enrich_link_preview(
-                            repo_clone.clone(),
-                            app_handle_clone.clone(),
-                            link_preview_semaphore_clone.clone(),
-                            item_id.clone(),
-                            item_metadata.as_deref(),
-                            url,
-                        )
-                        .await;
+                        if !app_lock_clone.is_locked() {
+                            Self::try_enrich_link_preview(
+                                repo_clone.clone(),
+                                app_handle_clone.clone(),
+                                link_preview_semaphore_clone.clone(),
+                                item_id.clone(),
+                                item_metadata.as_deref(),
+                                url,
+                            )
+                            .await;
+                        }
                     }
                 }
 
                 if item_type == "image" {
+                    if app_lock_clone.is_locked() {
+                        return;
+                    }
                     if let Some(image_paths_str) = item_image_paths {
                         let ocr_service_opt = ocr_config_clone.lock().clone();
                         let mut ocr_text = String::new();
@@ -1147,6 +1161,9 @@ impl ClipboardManager {
                                 let Ok(_ocr_permit) = ocr_semaphore_clone.acquire().await else {
                                     return;
                                 };
+                                if app_lock_clone.is_locked() {
+                                    return;
+                                }
                                 println!("Auto OCR started: item_id={}", item_id);
 
                                 let image_path = if let Ok(paths) =
@@ -1157,7 +1174,7 @@ impl ClipboardManager {
                                     image_paths_str.clone()
                                 };
 
-                                if !image_path.is_empty() {
+                                if !image_path.is_empty() && !app_lock_clone.is_locked() {
                                     match service.recognize(&image_path).await {
                                         Ok(result) if !result.text.trim().is_empty() => {
                                             ocr_text = result.text.clone();
@@ -1846,6 +1863,19 @@ impl ClipboardManager {
         item: &ClipboardItem,
         skip_touch: bool,
     ) -> Result<(), ClipboardError> {
+        // Guard against light/truncated payloads sent over IPC by hydrating full content from DB.
+        let hydrated_item = if item.content_truncated && item.type_ != "image" {
+            self.repository
+                .find_by_id(&item.id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| item.clone())
+        } else {
+            item.clone()
+        };
+        let item = &hydrated_item;
+
         let content = if item.type_ == "image" {
             // Load original image from file
             if let Some(image_paths_str) = &item.image_paths {
@@ -1863,14 +1893,21 @@ impl ClipboardManager {
                         image_paths_str.clone()
                     };
 
-                let canonical_img =
-                    crate::core::safe_open::canonicalize_non_unc_path(&image_path)
-                        .map_err(ClipboardError::PlatformError)?;
-                if !crate::core::safe_open::is_path_within_dir(&canonical_img, &self.image_dir) {
-                    return Err(ClipboardError::PlatformError(
-                        "Image path outside managed image directory".to_string(),
-                    ));
-                }
+                let image_dir = self.image_dir.clone();
+                let canonical_img = tokio::task::spawn_blocking(move || {
+                    let canonical =
+                        crate::core::safe_open::canonicalize_non_unc_path(&image_path)?;
+                    if !crate::core::safe_open::is_path_within_dir(&canonical, &image_dir) {
+                        return Err("Image path outside managed image directory".to_string());
+                    }
+                    Ok(canonical)
+                })
+                .await
+                .map_err(|e| {
+                    ClipboardError::PlatformError(format!("Image path check task failed: {}", e))
+                })?
+                .map_err(ClipboardError::PlatformError)?;
+
                 let meta = tokio::fs::metadata(&canonical_img).await.map_err(|e| {
                     ClipboardError::PlatformError(format!("Failed to inspect image: {}", e))
                 })?;
@@ -1921,13 +1958,16 @@ impl ClipboardManager {
             return Err(ClipboardError::UnsupportedType);
         };
 
+        // Write to OS clipboard BEFORE touching updated_at so failed writes never mutate sort order.
+        self.platform.set_content(content).await?;
+
         // Reusing an existing item counts as activity, so refresh updated_at for sorting unless skip_touch is requested.
         if !skip_touch {
             let repo = &self.repository;
             let _ = repo.touch(&item.id).await;
         }
 
-        self.platform.set_content(content).await
+        Ok(())
     }
 
     pub async fn copy_plain_text(&self, text: &str) -> Result<(), ClipboardError> {
@@ -1940,6 +1980,12 @@ impl ClipboardManager {
 
     pub async fn update_item(&self, item: &ClipboardItem) -> Result<(), sqlx::Error> {
         let repo = &self.repository;
+        // Defense-in-depth: never let a truncated light DTO overwrite full DB content/original_content.
+        if item.content_updated && item.content_truncated {
+            let mut safe_item = item.clone();
+            safe_item.content_updated = false;
+            return repo.update(&safe_item).await;
+        }
         repo.update(item).await
     }
 
@@ -1965,9 +2011,13 @@ impl ClipboardManager {
             let _ = repo.delete_raw_formats(id).await;
             info
         };
-        // Delete image files only AFTER DB deletion succeeds and repository lock is released.
+        // Delete image files off the async worker AFTER DB deletion succeeds.
         if let Some((item_type, image_paths)) = image_info {
-            Self::cleanup_image_files(&self.image_dir, &item_type, image_paths.as_deref());
+            let image_dir = self.image_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                Self::cleanup_image_files(&image_dir, &item_type, image_paths.as_deref());
+            })
+            .await;
         }
         let _ = self.app_handle.emit("clipboard-changed", ());
         Ok(())
@@ -2113,6 +2163,10 @@ impl ClipboardManager {
         } else {
             Err(sqlx::Error::RowNotFound)
         }
+    }
+
+    pub async fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), sqlx::Error> {
+        self.repository.set_favorite(id, favorite).await
     }
 
     pub async fn toggle_favorite(&self, id: &str) -> Result<bool, sqlx::Error> {
@@ -2650,7 +2704,7 @@ impl ClipboardManager {
         let pool = repo.pool().clone();
 
         let mut tx = pool
-            .begin()
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|e| format!("Failed to start clear transaction: {}", e))?;
 
@@ -2663,6 +2717,10 @@ impl ClipboardManager {
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to delete FTS index: {}", e))?;
+
+        let _ = sqlx::query("DELETE FROM clipboard_fts_map")
+            .execute(&mut *tx)
+            .await;
 
         sqlx::query("DELETE FROM user_tag_index")
             .execute(&mut *tx)
@@ -2692,6 +2750,10 @@ impl ClipboardManager {
         tx.commit()
             .await
             .map_err(|e| format!("Failed to commit clear transaction: {}", e))?;
+
+        // Purge transient in-memory chunk reassembly buffers and transition state.
+        self.chunk_buffer.lock().clear();
+        *self.transition_state.lock() = ClipboardTransitionState::default();
 
         // Run VACUUM first so rebuilt pages are written, then checkpoint/truncate the WAL
         // so cleared plaintext cannot linger in qollect.db on disk.

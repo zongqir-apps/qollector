@@ -196,9 +196,9 @@ pub fn is_local_or_private_ipv6(ip: Ipv6Addr) -> bool {
     let is_site_local = (seg0 & 0xffc0) == 0xfec0;
     // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
     let is_nat64 = seg0 == 0x0064 && segs[1] == 0xff9b;
-    // IPv4-translated (::ffff:0:0:0/96)
+    // IPv4-translated (::ffff:0:0:0/96 -> segments [0, 0, 0, 0, 0xffff, 0, hi, lo])
     let is_ipv4_translated =
-        seg0 == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0xffff && segs[4] == 0 && segs[5] == 0;
+        seg0 == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0xffff && segs[5] == 0;
     // 6to4 (2002::/16) embeds an IPv4 address in segments 1..=2
     if seg0 == 0x2002 {
         let embedded = Ipv4Addr::new(

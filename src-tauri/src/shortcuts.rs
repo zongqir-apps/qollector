@@ -20,6 +20,9 @@ struct ShortcutBindingsSnapshot {
 #[derive(Default)]
 pub struct ShortcutBindingState {
     inner: Mutex<ShortcutBindingsSnapshot>,
+    /// Serializes concurrent `apply_shortcut_config` calls without holding `inner`
+    /// across OS global-shortcut APIs (eliminates ABBA deadlock with main-thread hotkey callbacks).
+    apply_lock: Mutex<()>,
     plugin_ready: AtomicBool,
 }
 
@@ -189,10 +192,10 @@ pub fn apply_shortcut_config(
         desired_items.push((ShortcutAction::ToggleWindow, shortcut_text));
     }
 
-    // Hold the binding lock across OS registration/unregistration to prevent concurrent
-    // settings updates from racing and leaving stale OS shortcut bindings behind.
-    let mut guard = state.inner.lock();
-    let previous = guard.clone();
+    // Serialize concurrent shortcut config mutations without holding `state.inner`
+    // across OS registration/unregistration calls (prevents ABBA deadlock with hotkey callbacks).
+    let _apply_guard = state.apply_lock.lock();
+    let previous = state.inner.lock().clone();
     let global_shortcut = app.global_shortcut();
 
     let prev_shortcut = previous.toggle_window_shortcut.as_deref();
@@ -204,7 +207,7 @@ pub fn apply_shortcut_config(
     };
 
     if same_shortcut {
-        *guard = desired;
+        *state.inner.lock() = desired;
         return Ok(());
     }
 
@@ -228,7 +231,7 @@ pub fn apply_shortcut_config(
         let _ = global_shortcut.unregister(old_shortcut);
     }
 
-    *guard = desired;
+    *state.inner.lock() = desired;
     Ok(())
 }
 

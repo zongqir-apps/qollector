@@ -743,11 +743,13 @@ mod windows_impl {
                 }
             }
 
-            let _ = CloseClipboard();
+            // Mark restore sequence BEFORE CloseClipboard() so WM_CLIPBOARDUPDATE fired on close
+            // cannot race ahead of SMART_REPLACE_SKIP_SEQUENCE and recapture the restored text.
             if success {
                 let seq = GetClipboardSequenceNumber();
                 crate::platform::windows::windows::mark_smart_replace_restore_sequence(seq);
             }
+            let _ = CloseClipboard();
             success
         }
     }

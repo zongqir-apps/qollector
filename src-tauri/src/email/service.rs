@@ -147,6 +147,7 @@ impl EmailService {
                 ));
             }
         };
+        let builder = builder.timeout(Some(std::time::Duration::from_secs(30)));
 
         // Preserve internal spaces inside SMTP passwords/passphrases (trim leading/trailing whitespace only).
         let clean_password = config.password.trim().to_string();
