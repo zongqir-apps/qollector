@@ -451,7 +451,11 @@ mod windows_seh {
         ) -> Option<UnhandledExceptionFilter>;
     }
 
-    static SEH_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+    static SEH_LOG_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+    fn seh_log_path_slot() -> &'static Mutex<Option<PathBuf>> {
+        SEH_LOG_PATH.get_or_init(|| Mutex::new(None))
+    }
 
     unsafe extern "system" fn unhandled_exception_handler(
         exception_info: *const ExceptionPointers,
@@ -471,14 +475,17 @@ mod windows_seh {
             (0, 0, 0)
         };
 
-        if let Some(path) = SEH_LOG_PATH.get() {
+        let log_path = seh_log_path_slot()
+            .try_lock()
+            .and_then(|guard| guard.clone());
+        if let Some(path) = log_path {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(path)
+                .open(&path)
             {
                 let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
                 let _ = writeln!(
@@ -497,12 +504,30 @@ mod windows_seh {
         EXCEPTION_CONTINUE_SEARCH
     }
 
+    pub fn update_log_path(log_path: PathBuf) {
+        *seh_log_path_slot().lock() = Some(log_path);
+    }
+
     pub fn install(log_path: PathBuf) {
-        let _ = SEH_LOG_PATH.set(log_path);
+        update_log_path(log_path);
         unsafe {
             let _ = SetUnhandledExceptionFilter(Some(unhandled_exception_handler));
         }
     }
+}
+
+/// Re-align SEH / crash log paths once `init_secure_store(&app_dir)` has established
+/// the authoritative application data directory.
+pub fn refresh_log_paths() {
+    let resolved = crash_log_path();
+    #[cfg(target_os = "windows")]
+    {
+        windows_seh::update_log_path(resolved.clone());
+    }
+    println!(
+        "[CrashLog] Authoritative crash log path refreshed: {}",
+        resolved.display()
+    );
 }
 
 pub fn install_panic_hook() {
@@ -515,7 +540,7 @@ pub fn install_panic_hook() {
 
     #[cfg(target_os = "windows")]
     {
-        windows_seh::install(log_path.clone());
+        windows_seh::install(log_path);
     }
 
     std::panic::set_hook(Box::new(move |info| {
@@ -543,7 +568,8 @@ pub fn install_panic_hook() {
             backtrace
         );
 
-        append_panic_log_entry(&log_path, &entry);
+        let dynamic_log_path = crash_log_path();
+        append_panic_log_entry(&dynamic_log_path, &entry);
         default_hook(info);
     }));
 }

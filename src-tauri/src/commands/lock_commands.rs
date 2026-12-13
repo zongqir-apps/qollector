@@ -90,6 +90,33 @@ fn verify_password_hash(stored_hash: &str, password: &str) -> bool {
     constant_time_eq_bytes(computed.as_bytes(), stored_hash.as_bytes())
 }
 
+#[derive(serde::Serialize)]
+pub struct LockStatus {
+    pub has_password: bool,
+    pub is_locked: bool,
+}
+
+#[tauri::command]
+pub async fn get_lock_status(
+    ai_state: State<'_, AIState>,
+    lock_state: State<'_, Arc<AppLockState>>,
+) -> Result<LockStatus, String> {
+    let config = ai_state
+        .config_repo
+        .load_general_config()
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let has_password = config.lock_password_hash.is_some();
+    if !has_password {
+        lock_state.unlock();
+    }
+    Ok(LockStatus {
+        has_password,
+        is_locked: has_password && lock_state.is_locked(),
+    })
+}
+
 #[tauri::command]
 pub async fn has_lock_password(ai_state: State<'_, AIState>) -> Result<bool, String> {
     let config = ai_state
@@ -238,7 +265,7 @@ pub async fn reset_all_data(
         .map_err(|e| format!("Failed to clear sensitive configs: {}", e))?;
 
     // Shut down running MCP server and rotate/reset all in-memory credential states.
-    if let Some(server) = &mcp_state.server {
+    if let Some(server) = mcp_state.server.lock().await.take() {
         server.shutdown().await;
     }
     {

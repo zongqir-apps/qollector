@@ -31,4 +31,16 @@ pub trait OcrProvider: Send + Sync {
 
     /// 检查提供者是否可用
     async fn is_available(&self) -> bool;
+
+    /// Side-effect-free connectivity/availability test for Settings UI.
+    async fn test_connection(&self) -> Result<(), OcrError> {
+        if self.is_available().await {
+            Ok(())
+        } else {
+            Err(OcrError::ConfigError(format!(
+                "OCR provider '{}' is not available",
+                self.provider_name()
+            )))
+        }
+    }
 }

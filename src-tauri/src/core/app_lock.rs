@@ -88,11 +88,14 @@ pub fn is_command_allowed_while_locked(command: &str) -> bool {
     matches!(
         command,
         "has_lock_password"
+            | "get_lock_status"
             | "verify_lock_password"
             | "lock_app"
             | "reset_all_data"
             | "get_general_config"
             | "get_startup_metrics"
+            | "prepare_for_relaunch"
+            | "was_launched_minimized"
             | "report_frontend_error"
     )
 }

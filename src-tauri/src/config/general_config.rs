@@ -171,7 +171,7 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             max_pinned_items: 10,
-            language: "zh-CN".to_string(),
+            language: crate::tray::get_system_language(),
             theme_mode: "system".to_string(),
             lock_password_hash: None,
             toggle_window_shortcut_enabled: true,

@@ -285,8 +285,15 @@ pub async fn open_item(
             let raw = item
                 .content
                 .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Link content is empty".to_string())?;
-            crate::core::safe_open::open_http_url(raw)?;
+            let normalized = if raw.contains("://") {
+                raw.to_string()
+            } else {
+                format!("https://{}", raw)
+            };
+            crate::core::safe_open::open_http_url(&normalized)?;
         }
         "file" => {
             let target = first_file_target(
@@ -489,10 +496,10 @@ pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<bool, String>
         let settle_ms = if focus_ready { 45 } else { 60 };
         tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
 
-        tokio::task::spawn_blocking(send_ctrl_v_input)
+        let paste_result = tokio::task::spawn_blocking(send_ctrl_v_input)
             .await
-            .map_err(|e| format!("Paste simulation task failed: {}", e))?
-            .map_err(|e| format!("Failed to simulate paste: {}", e))?;
+            .map_err(|e| format!("Paste simulation task failed: {}", e))
+            .and_then(|res| res.map_err(|e| format!("Failed to simulate paste: {}", e)));
 
         if should_restore_pinned_window {
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
@@ -505,6 +512,7 @@ pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<bool, String>
                 let _ = main_window.set_always_on_top(true);
             }
         }
+        paste_result?;
         return Ok(true);
     }
 
@@ -896,7 +904,12 @@ pub async fn preview_file(
                 for entry in entries.flatten().take(500) {
                     if let Ok(meta) = entry.metadata() {
                         let name = entry.file_name().to_string_lossy().to_string();
-                        let path_str = entry.path().to_string_lossy().to_string();
+                        let raw_entry_path = entry.path().to_string_lossy().to_string();
+                        let path_str = raw_entry_path
+                            .strip_prefix(r"\\?\")
+                            .filter(|s| !s.starts_with("UNC\\"))
+                            .unwrap_or(&raw_entry_path)
+                            .to_string();
                         let is_dir = meta.is_dir();
                         let size = meta.len();
                         let extension = entry

@@ -1,5 +1,5 @@
 use crate::core::clipboard_manager::ClipboardManager;
-use crate::core::models::ClipboardItem;
+use crate::core::models::{ClipboardItem, Workbench};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read, Write};
@@ -55,6 +55,8 @@ struct ExportData {
     version: u32,
     exported_at: String,
     app_version: String,
+    #[serde(default)]
+    workbenches: Vec<Workbench>,
     items: Vec<ExportItem>,
 }
 
@@ -67,11 +69,21 @@ struct ExportItem {
     content_hash: String,
     image_paths: Option<String>,
     ocr_text: Option<String>,
+    #[serde(default)]
+    code_language: Option<String>,
     tags: Option<String>,
     user_note: Option<String>,
     metadata: Option<String>,
     is_pinned: bool,
     is_favorite: bool,
+    #[serde(default)]
+    pinned_at: Option<i64>,
+    #[serde(default)]
+    pin_order: Option<i64>,
+    #[serde(default)]
+    favorite_order: Option<i64>,
+    #[serde(default)]
+    workbench_id: Option<String>,
     created_at: i64,
     updated_at: i64,
     #[serde(default)]
@@ -100,11 +112,16 @@ impl From<&ClipboardItem> for ExportItem {
             content_hash: item.content_hash.clone(),
             image_paths: item.image_paths.clone(),
             ocr_text: item.ocr_text.clone(),
+            code_language: item.code_language.clone(),
             tags: item.tags.clone(),
             user_note: item.user_note.clone(),
             metadata: item.metadata.clone(),
             is_pinned: item.is_pinned,
             is_favorite: item.is_favorite,
+            pinned_at: item.pinned_at,
+            pin_order: item.pin_order,
+            favorite_order: item.favorite_order,
+            workbench_id: item.workbench_id.clone(),
             created_at: item.created_at,
             updated_at: item.updated_at,
             raw_formats: None,
@@ -213,6 +230,7 @@ pub async fn export_data(
         .get_all_items()
         .await
         .map_err(|e| format!("查询数据失败: {}", e))?;
+    let workbenches = manager.get_workbenches().await.unwrap_or_default();
     let mut raw_formats_map = manager
         .get_all_raw_formats_map()
         .await
@@ -232,9 +250,16 @@ pub async fn export_data(
 
             let mut export_items: Vec<ExportItem> = Vec::with_capacity(items.len());
             for item in &items {
+                if !include_images && item.type_ == "image" {
+                    // Never export broken ghost image items when images are excluded;
+                    // importing them would occupy content_hash and block future image restores.
+                    continue;
+                }
+
                 let mut ei = ExportItem::from(item);
 
                 if include_images && item.type_ == "image" {
+                    let mut packed_image = false;
                     if let Some(ref paths_str) = item.image_paths {
                         if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
                             let original = paths["original"].as_str().unwrap_or("");
@@ -255,9 +280,11 @@ pub async fn export_data(
                                     zip.write_all(&img_data)
                                         .map_err(|e| format!("写入图片到 zip 失败: {}", e))?;
 
-                                    let mut new_paths = paths.clone();
-                                    new_paths["original"] =
-                                        serde_json::Value::String(zip_path.clone());
+                                    let mut new_paths = serde_json::Map::new();
+                                    new_paths.insert(
+                                        "original".to_string(),
+                                        serde_json::Value::String(zip_path.clone()),
+                                    );
 
                                     if let Some(thumb) = paths["thumbnail"].as_str() {
                                         if !thumb.is_empty()
@@ -278,18 +305,23 @@ pub async fn export_data(
                                                 zip.write_all(&thumb_data).map_err(|e| {
                                                     format!("写入缩略图到 zip 失败: {}", e)
                                                 })?;
-                                                new_paths["thumbnail"] =
-                                                    serde_json::Value::String(thumb_zip);
+                                                new_paths.insert(
+                                                    "thumbnail".to_string(),
+                                                    serde_json::Value::String(thumb_zip),
+                                                );
                                             }
                                         }
                                     }
-                                    ei.image_paths = Some(new_paths.to_string());
+                                    ei.image_paths = Some(serde_json::Value::Object(new_paths).to_string());
+                                    packed_image = true;
                                 }
                             }
                         }
                     }
-                } else if !include_images && item.type_ == "image" {
-                    ei.image_paths = None;
+                    if !packed_image {
+                        // Missing or unreadable source image: skip instead of leaking local absolute paths.
+                        continue;
+                    }
                 }
 
                 if item.type_ == "text" || item.type_ == "link" {
@@ -315,6 +347,7 @@ pub async fn export_data(
                 version: 2,
                 exported_at: chrono::Utc::now().to_rfc3339(),
                 app_version: env!("CARGO_PKG_VERSION").to_string(),
+                workbenches,
                 items: export_items,
             };
 
@@ -441,6 +474,10 @@ pub async fn import_data(
         archive_images.insert(name, (safe_name, buf));
     }
 
+    for wb in &export_data.workbenches {
+        let _ = manager.import_workbench(wb).await;
+    }
+
     let total = export_data.items.len();
     let mut imported = 0usize;
     let mut skipped = 0usize;
@@ -493,6 +530,12 @@ pub async fn import_data(
             None
         };
 
+        if ei.type_ == "image" && image_paths.is_none() {
+            // Skip legacy ghost image records that have no image bytes in the archive.
+            skipped += 1;
+            continue;
+        }
+
         let item = ClipboardItem {
             id: uuid::Uuid::new_v4().to_string(), // 生成新 ID 避免冲突
             type_: ei.type_.clone(),
@@ -501,7 +544,7 @@ pub async fn import_data(
             content_hash: ei.content_hash.clone(),
             image_paths,
             ocr_text: ei.ocr_text.clone(),
-            code_language: None,
+            code_language: ei.code_language.clone(),
             embedding: None,
             tags: ei.tags.clone(),
             user_note: ei.user_note.clone(),
@@ -509,10 +552,10 @@ pub async fn import_data(
             is_pinned: ei.is_pinned,
             is_favorite: ei.is_favorite,
             is_deleted: false,
-            pinned_at: None,
-            pin_order: None,
-            favorite_order: None,
-            workbench_id: None,
+            pinned_at: ei.pinned_at,
+            pin_order: ei.pin_order,
+            favorite_order: ei.favorite_order,
+            workbench_id: ei.workbench_id.clone(),
             created_at: ei.created_at,
             updated_at: ei.updated_at,
             has_raw_formats: false,

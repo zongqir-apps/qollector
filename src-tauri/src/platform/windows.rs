@@ -97,6 +97,27 @@ pub mod windows {
             })?;
             Ok(Self)
         }
+
+        unsafe fn open_with_retry(
+            hwnd: Option<HWND>,
+            attempts: usize,
+        ) -> Result<Self, ClipboardError> {
+            let mut last_err = ClipboardError::AccessError("Failed to open clipboard".to_string());
+            for attempt in 0..attempts.max(1) {
+                match Self::open(hwnd) {
+                    Ok(guard) => return Ok(guard),
+                    Err(err) => {
+                        last_err = err;
+                        if attempt + 1 < attempts {
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                10 * (attempt as u64 + 1),
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(last_err)
+        }
     }
 
     impl Drop for ClipboardGuard {
@@ -1299,29 +1320,41 @@ pub mod windows {
             use windows::Win32::System::Memory::*;
 
             unsafe {
-                let _clip_guard = ClipboardGuard::open(None)?;
-                let _ = EmptyClipboard();
+                let _clip_guard = ClipboardGuard::open_with_retry(None, 5)?;
+                EmptyClipboard().map_err(|e| {
+                    ClipboardError::AccessError(format!("Failed to empty clipboard: {}", e))
+                })?;
 
-                // 1) Set CF_UNICODETEXT (13)
+                // 1) Set CF_UNICODETEXT (13) — must succeed so auto-paste never pastes stale text.
                 {
                     let wide: Vec<u16> = plain.encode_utf16().chain(Some(0)).collect();
                     let byte_len = wide.len() * 2;
-                    if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
-                        let ptr = GlobalLock(hmem);
-                        if !ptr.is_null() {
-                            std::ptr::copy_nonoverlapping(
-                                wide.as_ptr() as *const u8,
-                                ptr as *mut u8,
-                                byte_len,
-                            );
-                            let _ = GlobalUnlock(hmem);
-                            let handle = HANDLE(hmem.0 as isize as *mut _);
-                            if SetClipboardData(13, handle).is_err() {
-                                let _ = GlobalFree(hmem);
-                            }
-                        } else {
-                            let _ = GlobalFree(hmem);
-                        }
+                    let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|e| {
+                        ClipboardError::AccessError(format!(
+                            "Failed to allocate clipboard text memory: {}",
+                            e
+                        ))
+                    })?;
+                    let ptr = GlobalLock(hmem);
+                    if ptr.is_null() {
+                        let _ = GlobalFree(hmem);
+                        return Err(ClipboardError::AccessError(
+                            "Failed to lock clipboard text memory".to_string(),
+                        ));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        wide.as_ptr() as *const u8,
+                        ptr as *mut u8,
+                        byte_len,
+                    );
+                    let _ = GlobalUnlock(hmem);
+                    let handle = HANDLE(hmem.0 as isize as *mut _);
+                    if let Err(e) = SetClipboardData(13, handle) {
+                        let _ = GlobalFree(hmem);
+                        return Err(ClipboardError::AccessError(format!(
+                            "Failed to set CF_UNICODETEXT clipboard data: {}",
+                            e
+                        )));
                     }
                 }
 
@@ -1429,9 +1462,11 @@ pub mod windows {
             use windows::Win32::System::Memory::*;
 
             unsafe {
-                let _clip_guard = ClipboardGuard::open(None)?;
+                let _clip_guard = ClipboardGuard::open_with_retry(None, 5)?;
 
-                let _ = EmptyClipboard();
+                EmptyClipboard().map_err(|e| {
+                    ClipboardError::AccessError(format!("Failed to empty clipboard: {}", e))
+                })?;
 
                 // Calculate size needed for DROPFILES structure + file paths
                 let mut total_size = std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>();

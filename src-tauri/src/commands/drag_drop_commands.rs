@@ -164,7 +164,7 @@ pub async fn add_clipboard_item_manual(
                     let image_path = image_dir.join(&filename);
                     let thumb_path = image_dir.join(&thumb_filename);
 
-                    std::fs::write(&image_path, &image_data)
+                    img.save_with_format(&image_path, image::ImageFormat::Png)
                         .map_err(|e| format!("保存图片失败: {}", e))?;
 
                     let thumbnail = crate::core::thumbnail::generate_thumbnail(&img, 300);
@@ -248,6 +248,7 @@ pub async fn add_image_file(
     manager: State<'_, Arc<ClipboardManager>>,
     file_path: String,
     dedupe_by_hash: Option<bool>,
+    auto_favorite: Option<bool>,
 ) -> Result<String, String> {
     if crate::core::safe_open::is_unc_or_network_path(&file_path) {
         return Err("不允许直接导入远程 UNC 路径图片".to_string());
@@ -285,6 +286,10 @@ pub async fn add_image_file(
         let img = image::load_from_memory(&image_data)
             .map_err(|e| format!("文件不是有效的图片格式: {}", e))?;
 
+        let rgba = img.to_rgba8();
+        let image_hash =
+            ClipboardItem::calculate_rgba_hash(img.width(), img.height(), rgba.as_raw());
+
         std::fs::create_dir_all(&image_dir_for_write)
             .map_err(|e| format!("创建图片目录失败: {}", e))?;
 
@@ -299,7 +304,7 @@ pub async fn add_image_file(
         let image_path = image_dir_for_write.join(&filename);
         let thumb_path = image_dir_for_write.join(&thumb_filename);
 
-        std::fs::write(&image_path, &image_data)
+        img.save_with_format(&image_path, image::ImageFormat::Png)
             .map_err(|e| format!("保存图片失败: {}", e))?;
 
         let thumbnail = img.thumbnail(300, 300);
@@ -313,7 +318,6 @@ pub async fn add_image_file(
             "thumbnail": thumb_path.to_string_lossy().to_string(),
         })
         .to_string();
-        let image_hash = ClipboardItem::calculate_image_hash(&image_data);
         Ok((filename, image_paths_json, image_hash))
     })
     .await
@@ -323,6 +327,9 @@ pub async fn add_image_file(
     item.type_ = "image".to_string();
     item.image_paths = Some(image_paths_json);
     item.content_hash = image_hash;
+    if auto_favorite.unwrap_or(false) {
+        item.is_favorite = true;
+    }
 
     if dedupe_by_hash.unwrap_or(false) {
         match manager.insert_item_dedup_touch(&item).await {

@@ -123,4 +123,9 @@ impl OcrService {
     pub async fn is_available(&self) -> bool {
         self.config.enabled && self.provider.is_available().await
     }
+
+    /// 探活测试（不修改持久化配置与运行态）
+    pub async fn test_connection(&self) -> Result<(), OcrError> {
+        self.provider.test_connection().await
+    }
 }

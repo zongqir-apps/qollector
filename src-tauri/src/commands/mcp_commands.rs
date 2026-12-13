@@ -1,7 +1,10 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::Mutex;
 
+use crate::core::app_lock::AppLockState;
+use crate::core::clipboard_manager::ClipboardManager;
 use crate::mcp::{McpConfig, McpServer};
 use crate::repository::config_repo::ConfigRepository;
 
@@ -9,7 +12,10 @@ use crate::repository::config_repo::ConfigRepository;
 pub struct McpState {
     pub config: Arc<Mutex<McpConfig>>,
     pub config_repo: Arc<ConfigRepository>,
-    pub server: Option<Arc<McpServer>>,
+    pub server: Arc<Mutex<Option<Arc<McpServer>>>>,
+    pub clipboard_manager: Arc<ClipboardManager>,
+    pub lock_state: Arc<AppLockState>,
+    pub app_dir: PathBuf,
 }
 
 /// 获取 MCP 配置
@@ -22,26 +28,35 @@ pub async fn get_mcp_config(state: State<'_, McpState>) -> Result<McpConfig, Str
 /// 获取 MCP 实际运行端口
 #[tauri::command]
 pub async fn get_mcp_port(state: State<'_, McpState>) -> Result<u16, String> {
+    let server = state.server.lock().await.clone();
+    if let Some(srv) = server {
+        if let Some(port) = srv.get_current_port().await {
+            return Ok(port);
+        }
+    }
     let config = state.config.lock().await;
     Ok(config.port.unwrap_or(38470))
 }
 
-/// 更新 MCP 配置
+/// 更新 MCP 配置（热启停 / 端口热切换）
 #[tauri::command]
 pub async fn update_mcp_config(
     mut config: McpConfig,
     state: State<'_, McpState>,
 ) -> Result<(), String> {
-    let mut current_config = state.config.lock().await;
-    if config.auth_token.trim().len() < 32 {
-        if current_config.auth_token.trim().len() >= 32 {
-            config.auth_token = current_config.auth_token.clone();
-        } else {
-            config.ensure_auth_token();
+    let (prev_enabled, prev_port) = {
+        let mut current_config = state.config.lock().await;
+        let prev = (current_config.enabled, current_config.port);
+        if config.auth_token.trim().len() < 32 {
+            if current_config.auth_token.trim().len() >= 32 {
+                config.auth_token = current_config.auth_token.clone();
+            } else {
+                config.ensure_auth_token();
+            }
         }
-    }
-    *current_config = config.clone();
-    drop(current_config);
+        *current_config = config.clone();
+        prev
+    };
 
     // 持久化到数据库
     state
@@ -50,24 +65,67 @@ pub async fn update_mcp_config(
         .await
         .map_err(|e| format!("保存配置失败: {}", e))?;
 
+    let active_server = state.server.lock().await.clone();
+    if !config.enabled {
+        let old = state.server.lock().await.take();
+        if let Some(srv) = old {
+            srv.shutdown().await;
+        }
+        return Ok(());
+    }
+
+    let needs_restart = active_server.is_none() || !prev_enabled || prev_port != config.port;
+    if needs_restart {
+        let old = state.server.lock().await.take();
+        if let Some(srv) = old {
+            srv.shutdown().await;
+        }
+
+        let new_server = Arc::new(McpServer::new(
+            state.config.clone(),
+            state.clipboard_manager.clone(),
+            state.lock_state.clone(),
+            state.app_dir.clone(),
+        ));
+        if let Err(err) = new_server.start().await {
+            return Err(format!("MCP 服务启动失败: {}", err));
+        }
+
+        let effective_config = state.config.lock().await.clone();
+        if effective_config.port != config.port {
+            let _ = state.config_repo.save_mcp_config(&effective_config).await;
+        }
+
+        *state.server.lock().await = Some(new_server);
+    }
+
     Ok(())
 }
 
-/// 测试 MCP 连接
+/// 测试 MCP 连接（校验配置已启用且本地监听器真实在跑）
 #[tauri::command]
 pub async fn test_mcp_connection(state: State<'_, McpState>) -> Result<String, String> {
-    let config = state.config.lock().await;
-    if config.enabled {
-        Ok("MCP 服务已启用".to_string())
-    } else {
-        Err("MCP 服务未启用".to_string())
+    let enabled = state.config.lock().await.enabled;
+    if !enabled {
+        return Err("MCP 服务未启用".to_string());
     }
+    let server = state.server.lock().await.clone();
+    if let Some(srv) = server {
+        if let Some(port) = srv.get_current_port().await {
+            return Ok(format!(
+                "MCP 服务运行中 (http://127.0.0.1:{}/mcp)",
+                port
+            ));
+        }
+    }
+    Err("MCP 服务已启用但尚未监听端口，请重新保存配置或检查端口占用".to_string())
 }
 
 /// 关闭 MCP 服务器
 #[tauri::command]
 pub async fn shutdown_mcp_server(state: State<'_, McpState>) -> Result<(), String> {
-    if let Some(server) = &state.server {
+    let old = state.server.lock().await.take();
+    if let Some(server) = old {
         server.shutdown().await;
         Ok(())
     } else {
@@ -78,7 +136,8 @@ pub async fn shutdown_mcp_server(state: State<'_, McpState>) -> Result<(), Strin
 /// 获取 MCP 服务器当前端口
 #[tauri::command]
 pub async fn get_mcp_current_port(state: State<'_, McpState>) -> Result<Option<u16>, String> {
-    if let Some(server) = &state.server {
+    let server = state.server.lock().await.clone();
+    if let Some(server) = server {
         Ok(server.get_current_port().await)
     } else {
         Ok(None)

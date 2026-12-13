@@ -34,13 +34,21 @@ impl WindowsNativeOcr {
             .to_string();
 
         // Windows.Media.Ocr rejects images wider/taller than OcrEngine::MaxImageDimension (typically 2600px).
+        // Use content-based format sniffing (`with_guessed_format`) because JPEG/WebP/GIF bytes may carry a `.png` filename.
         let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).min(2400);
         let mut temp_guard = TempFileGuard(None);
-        let effective_path = if let Ok((w, h)) = image::image_dimensions(&clean_path) {
+        let guessed_dims = image::ImageReader::open(&clean_path)
+            .ok()
+            .and_then(|r| r.with_guessed_format().ok())
+            .and_then(|r| r.into_dimensions().ok());
+        let effective_path = if let Some((w, h)) = guessed_dims {
             if w > max_dim || h > max_dim {
-                let img = image::open(&clean_path).map_err(|e| {
-                    OcrError::ImageError(format!("Failed to decode oversized image for OCR: {}", e))
-                })?;
+                let img = image::ImageReader::open(&clean_path)
+                    .map_err(|e| OcrError::ImageError(format!("Failed to open oversized image for OCR: {}", e)))?
+                    .with_guessed_format()
+                    .map_err(|e| OcrError::ImageError(format!("Failed to detect image format for OCR: {}", e)))?
+                    .decode()
+                    .map_err(|e| OcrError::ImageError(format!("Failed to decode oversized image for OCR: {}", e)))?;
                 let resized = crate::core::thumbnail::generate_thumbnail(&img, max_dim);
                 let tmp = std::env::temp_dir()
                     .join(format!("qollect_win_ocr_{}.png", uuid::Uuid::new_v4()));

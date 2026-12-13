@@ -129,13 +129,30 @@ pub async fn upload_item(config: &CollectorConfig, item: Arc<ClipboardItem>) -> 
     if item.type_ != "text" && item.type_ != "link" {
         return Ok(());
     }
-    let Some(content) = item.content.as_deref() else {
+    let Some(raw_content) = item.content.as_deref() else {
         return Ok(());
     };
-    // Never upload detected API keys, JWTs, private keys, or Authorization tokens.
-    if crate::core::content_policy::is_sensitive_credential_candidate(content) {
+    let trimmed_content = raw_content.trim();
+    if trimmed_content.is_empty() {
         return Ok(());
     }
+    // Never upload detected API keys, JWTs, private keys, or Authorization tokens.
+    if crate::core::content_policy::is_sensitive_credential_candidate(trimmed_content) {
+        return Ok(());
+    }
+
+    // Pre-truncate safely well below Go Collector's 256 KB request body limit (server stores <= 2000 chars)
+    // so multi-megabyte pastes never fail with permanent HTTP 400 and trip the CircuitBreaker.
+    const MAX_COLLECTOR_UPLOAD_BYTES: usize = 32 * 1024;
+    let content: &str = if trimmed_content.len() <= MAX_COLLECTOR_UPLOAD_BYTES {
+        trimmed_content
+    } else {
+        let mut end = MAX_COLLECTOR_UPLOAD_BYTES;
+        while end > 0 && !trimmed_content.is_char_boundary(end) {
+            end -= 1;
+        }
+        &trimmed_content[..end]
+    };
 
     let source_app = item
         .get_metadata()
@@ -161,8 +178,9 @@ pub async fn upload_item(config: &CollectorConfig, item: Arc<ClipboardItem>) -> 
         .await
         .map_err(|e| format!("上传失败: {}", e))?;
 
-    if !response.status().is_success() {
-        return Err(format!("服务器返回 HTTP {}", response.status()));
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("服务器返回 HTTP {}", status));
     }
     Ok(())
 }

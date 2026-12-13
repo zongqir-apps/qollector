@@ -1,4 +1,5 @@
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{
     image::Image,
@@ -16,7 +17,7 @@ use crate::window_lifecycle::{
 pub struct TrayLanguage(pub Mutex<String>);
 
 /// Detect the OS UI language and map it to our supported language codes.
-fn get_system_language() -> String {
+pub(crate) fn get_system_language() -> String {
     if let Some(lang) = detect_os_language() {
         return lang;
     }
@@ -101,6 +102,13 @@ fn t<'a>(key: &'a str, lang: &str) -> &'a str {
                 "Resume Recording"
             }
         }
+        "lock" => {
+            if is_zh {
+                "立即锁定"
+            } else {
+                "Lock App"
+            }
+        }
         "quit" => {
             if is_zh {
                 "退出"
@@ -170,6 +178,7 @@ fn build_tray_menu(
         t("pause", lang)
     };
     let pause = MenuItemBuilder::with_id("pause", pause_text).build(app)?;
+    let lock = MenuItemBuilder::with_id("lock", t("lock", lang)).build(app)?;
     let quit = MenuItemBuilder::with_id("quit", t("quit", lang)).build(app)?;
 
     let builder = MenuBuilder::new(app)
@@ -181,6 +190,7 @@ fn build_tray_menu(
 
     builder
         .item(&pause)
+        .item(&lock)
         .separator()
         .item(&quit)
         .build()
@@ -283,6 +293,30 @@ pub fn setup_tray(
                         }
                     }
                 }
+                "lock" => {
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let has_password = match app_handle.try_state::<crate::commands::ai_commands::AIState>() {
+                            Some(ai_state) => ai_state
+                                .config_repo
+                                .load_general_config()
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|cfg| cfg.lock_password_hash.is_some())
+                                .unwrap_or(false),
+                            None => false,
+                        };
+                        if has_password {
+                            if let Some(lock_state) =
+                                app_handle.try_state::<Arc<crate::core::app_lock::AppLockState>>()
+                            {
+                                lock_state.lock();
+                            }
+                            let _ = app_handle.emit("app-locked", ());
+                        }
+                    });
+                }
                 "quit" => {
                     if let Some(exit_state) = app.try_state::<AppExitState>() {
                         exit_state.mark_user_requested_exit();
@@ -361,7 +395,12 @@ fn toggle_main_window(app: &tauri::AppHandle) {
     });
 }
 
-pub fn perform_shutdown(app: &tauri::AppHandle) {
+static SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+pub async fn perform_shutdown_async(app: &tauri::AppHandle) {
+    if SHUTDOWN_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+        return;
+    }
     crate::crash_log::record_lifecycle_event("SHUTDOWN_START", "perform_shutdown entered");
     crate::copy_on_select::stop_copy_on_select_monitor();
     crate::window_lifecycle::stop_external_window_tracker();
@@ -374,11 +413,9 @@ pub fn perform_shutdown(app: &tauri::AppHandle) {
     }
 
     if let Some(mcp_state) = app.try_state::<crate::commands::mcp_commands::McpState>() {
-        if let Some(server) = &mcp_state.server {
-            let server_clone = Arc::clone(server);
-            tauri::async_runtime::block_on(async move {
-                server_clone.shutdown().await;
-            });
+        let server_slot = Arc::clone(&mcp_state.server);
+        if let Some(server) = server_slot.lock().await.take() {
+            server.shutdown().await;
         }
     }
 
@@ -386,9 +423,7 @@ pub fn perform_shutdown(app: &tauri::AppHandle) {
     // so we never corrupt or race with open SQLite file handles during shutdown.
     if let Some(manager) = app.try_state::<Arc<ClipboardManager>>() {
         let manager_clone = Arc::clone(&manager);
-        tauri::async_runtime::block_on(async move {
-            manager_clone.prepare_shutdown().await;
-        });
+        manager_clone.prepare_shutdown().await;
     }
 
     if let Ok(app_dir) = app.path().app_data_dir() {
@@ -402,4 +437,11 @@ pub fn perform_shutdown(app: &tauri::AppHandle) {
     }
 
     crate::crash_log::record_lifecycle_event("SHUTDOWN_COMPLETE", "perform_shutdown finished cleanly");
+}
+
+pub fn perform_shutdown(app: &tauri::AppHandle) {
+    if SHUTDOWN_IN_PROGRESS.load(Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::block_on(perform_shutdown_async(app));
 }

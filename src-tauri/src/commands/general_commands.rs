@@ -52,9 +52,23 @@ pub async fn update_general_config(
         apply_shortcut_config(&app, shortcut_state.inner(), &config)?;
     }
 
+    // Update autostart BEFORE saving config so OS registration failures are surfaced to the user.
+    let autostart_changed = config.autostart_enabled != previous_config.autostart_enabled;
+    if autostart_changed {
+        if let Err(e) = update_autostart_state(&app, config.autostart_enabled) {
+            if shortcuts_changed {
+                let _ = apply_shortcut_config(&app, shortcut_state.inner(), &previous_config);
+            }
+            return Err(format!("Failed to update autostart state: {}", e));
+        }
+    }
+
     if let Err(error) = ai_state.config_repo.save_general_config(&config).await {
         if shortcuts_changed {
             let _ = apply_shortcut_config(&app, shortcut_state.inner(), &previous_config);
+        }
+        if autostart_changed {
+            let _ = update_autostart_state(&app, previous_config.autostart_enabled);
         }
         return Err(error.to_string());
     }
@@ -90,14 +104,21 @@ pub async fn update_general_config(
         crate::tray::update_tray_language(&app, &config.language);
     }
 
-    // Update autostart if it changed
-    if config.autostart_enabled != previous_config.autostart_enabled {
-        if let Err(e) = update_autostart_state(&app, config.autostart_enabled) {
-            eprintln!("[Autostart] Failed to update autostart state: {}", e);
-        }
-    }
-
     Ok(())
+}
+
+#[tauri::command]
+pub async fn prepare_for_relaunch(app: AppHandle) -> Result<(), String> {
+    if let Some(exit_state) = app.try_state::<crate::window_lifecycle::AppExitState>() {
+        exit_state.mark_user_requested_exit();
+    }
+    crate::tray::perform_shutdown_async(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn was_launched_minimized() -> bool {
+    std::env::args().any(|arg| arg == "--minimized")
 }
 
 fn update_autostart_state(app: &AppHandle, enabled: bool) -> Result<(), String> {

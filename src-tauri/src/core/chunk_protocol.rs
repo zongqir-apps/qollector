@@ -63,10 +63,10 @@ pub fn parse_qollect_chunk_frame(text: &str) -> Option<(String, usize, usize, St
         return None;
     }
 
+    // `first_line_end` already points at the header's `\n` (including `\r\n`), so
+    // `first_line_end + 1` starts directly on the first payload byte; strip only the
+    // trailing separator newline right before `---QOLLECT-CHUNK-END---`.
     let raw_payload = &trimmed[first_line_end + 1..end_marker_start];
-    let raw_payload = raw_payload
-        .strip_prefix("\r\n")
-        .unwrap_or_else(|| raw_payload.strip_prefix('\n').unwrap_or(raw_payload));
     let payload = raw_payload
         .strip_suffix("\r\n")
         .unwrap_or_else(|| raw_payload.strip_suffix('\n').unwrap_or(raw_payload));
@@ -124,5 +124,12 @@ mod tests {
             "---QOLLECT-CHUNK:v1:s1:0:3---\nbody\n---QOLLECT-CHUNK-END---"
         )
         .is_none());
+    }
+
+    #[test]
+    fn preserves_leading_blank_line_in_chunk_payload() {
+        let frame = "---QOLLECT-CHUNK:v1:sess42:1:2---\n\nsecond line\n---QOLLECT-CHUNK-END---";
+        let parsed = parse_qollect_chunk_frame(frame).expect("valid chunk frame");
+        assert_eq!(parsed.3, "\nsecond line");
     }
 }

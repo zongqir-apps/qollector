@@ -102,7 +102,7 @@ impl OpenAiCompatVisionOcr {
     ) -> Result<Self, OcrError> {
         let selected_model = model
             .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| "deepseek-chat".to_string());
+            .unwrap_or_else(|| "deepseek-ai/DeepSeek-VL2".to_string());
         let resolved_url = base_url
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_else(|| "https://api.deepseek.com/v1".to_string());
@@ -232,6 +232,35 @@ impl OcrProvider for OpenAiCompatVisionOcr {
 
     async fn is_available(&self) -> bool {
         !self.api_key.trim().is_empty()
+    }
+
+    async fn test_connection(&self) -> Result<(), OcrError> {
+        if self.api_key.trim().is_empty() {
+            return Err(OcrError::ConfigError(format!(
+                "{} API key is required",
+                self.provider_label
+            )));
+        }
+        let url = format!("{}/models", self.base_url);
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(OcrError::RequestError)?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = read_response_text_bounded(resp, 32 * 1024)
+                .await
+                .unwrap_or_default();
+            return Err(OcrError::ApiError(format!(
+                "{} API error ({}): {}",
+                self.result_provider, status, body
+            )));
+        }
+        Ok(())
     }
 }
 

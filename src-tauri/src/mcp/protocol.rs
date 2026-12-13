@@ -59,5 +59,24 @@ impl McpResponse {
 pub struct McpTool {
     pub name: String,
     pub description: String,
+    #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn serializes_mcp_tool_with_camel_case_input_schema() {
+        let tool = McpTool {
+            name: "qollect_search".to_string(),
+            description: "search".to_string(),
+            input_schema: json!({ "type": "object" }),
+        };
+        let encoded = serde_json::to_value(&tool).expect("serialize McpTool");
+        assert!(encoded.get("inputSchema").is_some());
+        assert!(encoded.get("input_schema").is_none());
+    }
 }

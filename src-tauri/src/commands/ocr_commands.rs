@@ -202,6 +202,13 @@ pub async fn recognize_and_update(
 }
 
 #[tauri::command]
+pub async fn test_ocr_config(config: OcrConfig) -> Result<bool, String> {
+    let service = OcrService::new(config).map_err(|e| e.to_string())?;
+    service.test_connection().await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn check_ocr_available(state: State<'_, OcrState>) -> Result<bool, String> {
     println!("检查 OCR 服务可用性");
 
@@ -228,8 +235,5 @@ pub async fn get_ocr_providers() -> Result<Vec<String>, String> {
         "本地 Tesseract".to_string(),
         "硅基流动 OCR".to_string(),
         "DeepSeek OCR".to_string(),
-        "阿里云 OCR".to_string(),
-        "腾讯云 OCR".to_string(),
-        "百度 OCR".to_string(),
     ])
 }

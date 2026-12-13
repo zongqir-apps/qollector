@@ -9,7 +9,7 @@ use warp::{Filter, Reply};
 use super::config::{McpConfig, McpMode};
 use super::lock_file::LockFile;
 use super::protocol::{McpRequest, McpResponse};
-use super::tools::ClipboardTools;
+use super::tools::{ClipboardTools, ToolError};
 use crate::core::app_lock::AppLockState;
 use crate::core::clipboard_manager::ClipboardManager;
 
@@ -22,7 +22,9 @@ pub(crate) fn is_allowed_host_header(host: Option<&str>, port: u16) -> bool {
         return false;
     };
     let normalized = raw.trim().to_ascii_lowercase();
-    normalized == format!("127.0.0.1:{}", port) || normalized == format!("localhost:{}", port)
+    normalized == format!("127.0.0.1:{}", port)
+        || normalized == format!("localhost:{}", port)
+        || normalized == format!("[::1]:{}", port)
 }
 
 /// Reject any non-empty `Origin` header so web pages cannot invoke or probe the local MCP server.
@@ -204,10 +206,18 @@ impl McpServer {
                             return Ok(json_status_reply(StatusCode::FORBIDDEN, &err));
                         }
 
-                        let expected_token = {
+                        let (enabled, expected_token) = {
                             let cfg = config_for_auth.lock().await;
-                            cfg.auth_token.clone()
+                            (cfg.enabled, cfg.auth_token.clone())
                         };
+                        if !enabled {
+                            let err = McpResponse::error(
+                                request.id,
+                                -32004,
+                                "MCP service is disabled".to_string(),
+                            );
+                            return Ok(json_status_reply(StatusCode::SERVICE_UNAVAILABLE, &err));
+                        }
                         if !verify_bearer_token(auth.as_deref(), &expected_token) {
                             let err = McpResponse::error(
                                 request.id,
@@ -226,10 +236,19 @@ impl McpServer {
                             return Ok(json_status_reply(StatusCode::LOCKED, &err));
                         }
 
+                        if request.method == "notifications/initialized" && request.id.is_none() {
+                            return Ok(warp::reply::with_status(
+                                warp::reply::reply(),
+                                StatusCode::ACCEPTED,
+                            )
+                            .into_response());
+                        }
+
+                        let request_id = request.id.clone();
                         match Self::handle_request_static(request, tools).await {
                             Ok(response) => Ok(json_status_reply(StatusCode::OK, &response)),
                             Err(e) => {
-                                let error_response = McpResponse::error(None, -32603, e);
+                                let error_response = McpResponse::error(request_id, -32603, e);
                                 Ok(json_status_reply(
                                     StatusCode::INTERNAL_SERVER_ERROR,
                                     &error_response,
@@ -333,6 +352,7 @@ impl McpServer {
     ) -> Result<McpResponse, String> {
         match request.method.as_str() {
             "initialize" => Self::handle_initialize_static(request.id).await,
+            "notifications/initialized" | "ping" => Ok(McpResponse::success(request.id, json!({}))),
             "tools/list" => Self::handle_tools_list_static(request.id, tools).await,
             "tools/call" => Self::handle_tools_call_static(request.id, request.params, tools).await,
             _ => Ok(McpResponse::error(
@@ -374,13 +394,35 @@ impl McpServer {
         params: Option<Value>,
         tools: ClipboardTools,
     ) -> Result<McpResponse, String> {
-        let params = params.ok_or("缺少参数")?;
-        let tool_name = params["name"].as_str().ok_or("缺少工具名称")?;
-        let arguments = params["arguments"].clone();
+        let Some(params) = params else {
+            return Ok(McpResponse::error(id, -32602, "缺少参数".to_string()));
+        };
+        let Some(tool_name) = params.get("name").and_then(|v| v.as_str()) else {
+            return Ok(McpResponse::error(id, -32602, "缺少工具名称".to_string()));
+        };
+        let arguments = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
 
         match tools.call_tool(tool_name, arguments).await {
-            Ok(result) => Ok(McpResponse::success(id, result)),
-            Err(e) => Ok(McpResponse::error(id, -32000, e.to_string())),
+            Ok(result) => {
+                let text = serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string());
+                Ok(McpResponse::success(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false
+                    }),
+                ))
+            }
+            Err(ToolError::InvalidArguments(msg)) => Ok(McpResponse::error(id, -32602, msg)),
+            Err(ToolError::NotFound(name)) => Ok(McpResponse::error(
+                id,
+                -32004,
+                format!("工具未找到: {}", name),
+            )),
+            Err(ToolError::ExecutionFailed(msg)) => Ok(McpResponse::error(id, -32000, msg)),
         }
     }
 }
@@ -400,6 +442,7 @@ mod tests {
     fn enforces_host_origin_and_bearer_token_checks() {
         assert!(is_allowed_host_header(Some("127.0.0.1:38470"), 38470));
         assert!(is_allowed_host_header(Some("LOCALHOST:38470"), 38470));
+        assert!(is_allowed_host_header(Some("[::1]:38470"), 38470));
         assert!(!is_allowed_host_header(Some("evil.example:38470"), 38470));
         assert!(!is_allowed_host_header(Some("127.0.0.1:9999"), 38470));
         assert!(!is_allowed_host_header(None, 38470));

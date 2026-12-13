@@ -5,7 +5,9 @@ use crate::share::qr_generator::generate_qr_base64;
 use crate::share::ShareError;
 
 const LOCAL_QR_TEXT_LIMIT: usize = 450;
-const MAX_SHARE_FILE_BYTES: u64 = 25 * 1024 * 1024; // 25 MB share cap
+// Relay worker enforces a 2 MB JSON payload ceiling; AES-GCM + Base64url expands ~1.34x,
+// so 1.4 MB raw binary is the largest payload guaranteed to upload cleanly without HTTP 413.
+const MAX_SHARE_FILE_BYTES: u64 = 1_450_000;
 
 fn validate_and_read_share_file(first_path: &str) -> Result<(Vec<u8>, String), ShareError> {
     let canonical_initial = crate::core::safe_open::canonicalize_non_unc_path(first_path)
@@ -34,7 +36,7 @@ fn validate_and_read_share_file(first_path: &str) -> Result<(Vec<u8>, String), S
     }
     if meta.len() > MAX_SHARE_FILE_BYTES {
         return Err(ShareError::InvalidConfig(
-            "File exceeds 25MB share limit".into(),
+            "File exceeds 1.4MB E2EE relay share limit".into(),
         ));
     }
 
@@ -115,9 +117,30 @@ pub fn prepare_share_data(
             })
         }
         "image" => {
-            let bytes =
+            let mut bytes =
                 image_bytes.ok_or_else(|| ShareError::InvalidConfig("No image data".into()))?;
-            let ext = image_ext.unwrap_or("png");
+            let mut ext = image_ext.unwrap_or("png").to_string();
+            if bytes.len() as u64 > MAX_SHARE_FILE_BYTES {
+                // Downscale / JPEG-compress oversized screenshots so they fit within the 2MB relay cap.
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let resized = if img.width() > 1920 || img.height() > 1920 {
+                        img.thumbnail(1920, 1920)
+                    } else {
+                        img
+                    };
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
+                    if resized.to_rgb8().write_with_encoder(encoder).is_ok() {
+                        bytes = out.into_inner();
+                        ext = "jpg".to_string();
+                    }
+                }
+            }
+            if bytes.len() as u64 > MAX_SHARE_FILE_BYTES {
+                return Err(ShareError::InvalidConfig(
+                    "Image exceeds 1.4MB E2EE relay share limit even after compression".into(),
+                ));
+            }
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok(ShareResult {
                 method: ShareMethod::NeedUpload,

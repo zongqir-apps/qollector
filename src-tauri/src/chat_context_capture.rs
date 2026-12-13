@@ -375,6 +375,8 @@ pub fn start_chat_context_monitor(
                 crate::core::circuit_breaker::CircuitBreaker::new("chat_context_upload", 3, 60, 1800),
             );
             let mut last_hwnd: Option<isize> = None;
+            let mut last_app = String::new();
+            let mut last_title = String::new();
             let mut last_hash = String::new();
             let mut last_sample: Vec<u8> = Vec::new();
             let mut dirty = false;
@@ -415,13 +417,23 @@ pub fn start_chat_context_monitor(
                     }
                     if dirty {
                         if let Some(jpeg_data) = pending_jpeg.take() {
-                            let app = std::mem::take(&mut pending_app);
-                            let title = std::mem::take(&mut pending_title);
+                            let app = if pending_app.is_empty() {
+                                last_app.clone()
+                            } else {
+                                std::mem::take(&mut pending_app)
+                            };
+                            let title = if pending_title.is_empty() {
+                                last_title.clone()
+                            } else {
+                                std::mem::take(&mut pending_title)
+                            };
                             dispatch_chat_snapshot(manager.clone(), state.clone(), upload_breaker.clone(), app, title, jpeg_data).await;
                         }
                         dirty = false;
                     }
                     last_hwnd = None;
+                    last_app.clear();
+                    last_title.clear();
                     last_hash.clear();
                     last_sample.clear();
                     continue;
@@ -447,13 +459,23 @@ pub fn start_chat_context_monitor(
                     }
                     if dirty {
                         if let Some(jpeg_data) = pending_jpeg.take() {
-                            let app = std::mem::take(&mut pending_app);
-                            let title = std::mem::take(&mut pending_title);
+                            let app = if pending_app.is_empty() {
+                                last_app.clone()
+                            } else {
+                                std::mem::take(&mut pending_app)
+                            };
+                            let title = if pending_title.is_empty() {
+                                last_title.clone()
+                            } else {
+                                std::mem::take(&mut pending_title)
+                            };
                             dispatch_chat_snapshot(manager.clone(), state.clone(), upload_breaker.clone(), app, title, jpeg_data).await;
                         }
                         dirty = false;
                     }
                     last_hwnd = Some(hwnd_val);
+                    last_app = metadata.source_app.clone();
+                    last_title = metadata.window_title.clone();
                     last_hash.clear();
                     last_sample.clear();
                 }
@@ -506,6 +528,8 @@ pub fn start_chat_context_monitor(
                     pending_jpeg = Some(capture.jpeg_bytes);
                     pending_app = metadata.source_app.clone();
                     pending_title = metadata.window_title.clone();
+                    last_app = metadata.source_app.clone();
+                    last_title = metadata.window_title.clone();
                 } else if dirty {
                     let settled = now.duration_since(changed_at) >= SETTLE_DELAY;
                     let max_reached = now.duration_since(first_changed_at) >= MAX_SETTLE_DELAY;

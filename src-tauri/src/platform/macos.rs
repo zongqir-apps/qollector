@@ -12,38 +12,27 @@ use std::borrow::Cow;
 use std::ffi::CStr;
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CLIPBOARD_POLL_INTERVAL_MS: u64 = 50;
 const ERROR_LOG_INTERVAL_SECS: u64 = 5;
+const NO_SUPPRESSED_CHANGE_COUNT: i64 = -1;
 
 pub struct MacosClipboard {
     listener_started: Arc<AtomicBool>,
-    suppressed_fingerprint: Arc<Mutex<Option<String>>>,
+    suppressed_change_count: Arc<AtomicI64>,
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl MacosClipboard {
     pub fn new() -> Result<Self, ClipboardError> {
         Ok(Self {
             listener_started: Arc::new(AtomicBool::new(false)),
-            suppressed_fingerprint: Arc::new(Mutex::new(None)),
+            suppressed_change_count: Arc::new(AtomicI64::new(NO_SUPPRESSED_CHANGE_COUNT)),
+            write_lock: Arc::new(Mutex::new(())),
         })
-    }
-
-    fn fingerprint(content: &ClipboardContent) -> String {
-        match content {
-            ClipboardContent::Text { plain, .. } => {
-                format!("text:{}", blake3::hash(plain.as_bytes()).to_hex())
-            }
-            ClipboardContent::Image(data) => {
-                format!("image:{}", blake3::hash(data).to_hex())
-            }
-            ClipboardContent::File(paths) => {
-                format!("file:{}", blake3::hash(paths.as_bytes()).to_hex())
-            }
-        }
     }
 
     unsafe fn autoreleased_nsstring(value: &str) -> id {
@@ -406,11 +395,11 @@ impl PlatformClipboard for MacosClipboard {
             return Ok(());
         }
 
-        let suppressed_fingerprint = self.suppressed_fingerprint.clone();
+        let suppressed_change_count = self.suppressed_change_count.clone();
+        let write_lock = self.write_lock.clone();
 
         std::thread::spawn(move || {
             let mut last_change_count: Option<isize> = Self::current_change_count();
-            let mut last_fingerprint: Option<String> = None;
             let mut last_error_log = Instant::now()
                 .checked_sub(Duration::from_secs(ERROR_LOG_INTERVAL_SECS))
                 .unwrap_or_else(Instant::now);
@@ -418,8 +407,31 @@ impl PlatformClipboard for MacosClipboard {
             loop {
                 std::thread::sleep(Duration::from_millis(CLIPBOARD_POLL_INTERVAL_MS));
 
+                // Synchronize with internal clipboard writes so we observe the post-write
+                // NSPasteboard changeCount atomically and suppress self-captures without
+                // suppressing legitimate user re-copies of identical content.
+                let (current_count, should_skip_self) = {
+                    let _guard = write_lock.lock();
+                    let count = Self::current_change_count();
+                    let suppressed = suppressed_change_count.load(Ordering::SeqCst);
+                    if let Some(c) = count {
+                        if suppressed != NO_SUPPRESSED_CHANGE_COUNT && c as i64 == suppressed {
+                            suppressed_change_count.store(NO_SUPPRESSED_CHANGE_COUNT, Ordering::SeqCst);
+                            (count, true)
+                        } else {
+                            (count, false)
+                        }
+                    } else {
+                        (count, false)
+                    }
+                };
+
+                if should_skip_self {
+                    last_change_count = current_count;
+                    continue;
+                }
+
                 // Fast O(1) pasteboard changeCount gate prevents re-encoding clipboard images 20x/sec.
-                let current_count = Self::current_change_count();
                 if current_count.is_some() && current_count == last_change_count {
                     continue;
                 }
@@ -432,26 +444,6 @@ impl PlatformClipboard for MacosClipboard {
 
                 match Self::get_content_sync() {
                     Ok(content) => {
-                        let fingerprint = Self::fingerprint(&content);
-                        if last_fingerprint.as_deref() == Some(fingerprint.as_str()) {
-                            continue;
-                        }
-                        last_fingerprint = Some(fingerprint.clone());
-
-                        let should_skip = {
-                            let mut guard = suppressed_fingerprint.lock();
-                            if guard.as_deref() == Some(fingerprint.as_str()) {
-                                *guard = None;
-                                true
-                            } else {
-                                false
-                            }
-                        };
-
-                        if should_skip {
-                            continue;
-                        }
-
                         let metadata = Self::get_active_window_info_static();
                         let fut = callback(content, metadata);
                         tauri::async_runtime::spawn(async move {
@@ -482,23 +474,21 @@ impl PlatformClipboard for MacosClipboard {
     }
 
     async fn set_content(&self, content: ClipboardContent) -> Result<(), ClipboardError> {
-        let fingerprint = Self::fingerprint(&content);
-        // Set suppressed fingerprint BEFORE writing so the 50ms polling thread never races and self-captures.
-        {
-            let mut guard = self.suppressed_fingerprint.lock();
-            *guard = Some(fingerprint);
-        }
+        let suppressed_change_count = self.suppressed_change_count.clone();
+        let write_lock = self.write_lock.clone();
 
-        let write_res = tokio::task::spawn_blocking(move || Self::set_content_sync(content))
-            .await
-            .map_err(|e| ClipboardError::PlatformError(format!("Clipboard write task failed: {}", e)))?;
-
-        if write_res.is_err() {
-            let mut guard = self.suppressed_fingerprint.lock();
-            *guard = None;
-        }
-
-        write_res
+        tokio::task::spawn_blocking(move || {
+            let _guard = write_lock.lock();
+            let res = Self::set_content_sync(content);
+            if res.is_ok() {
+                if let Some(count) = Self::current_change_count() {
+                    suppressed_change_count.store(count as i64, Ordering::SeqCst);
+                }
+            }
+            res
+        })
+        .await
+        .map_err(|e| ClipboardError::PlatformError(format!("Clipboard write task failed: {}", e)))?
     }
 
     fn get_active_window_info(&self) -> Result<WindowMetadata, ClipboardError> {
@@ -506,13 +496,21 @@ impl PlatformClipboard for MacosClipboard {
     }
 
     async fn clear(&self) -> Result<(), ClipboardError> {
-        tokio::task::spawn_blocking(|| {
+        let suppressed_change_count = self.suppressed_change_count.clone();
+        let write_lock = self.write_lock.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let _guard = write_lock.lock();
             let mut clipboard = arboard::Clipboard::new().map_err(|e| {
                 ClipboardError::AccessError(format!("Failed to open clipboard: {}", e))
             })?;
             clipboard.set_text(String::new()).map_err(|e| {
                 ClipboardError::AccessError(format!("Failed to clear clipboard: {}", e))
-            })
+            })?;
+            if let Some(count) = Self::current_change_count() {
+                suppressed_change_count.store(count as i64, Ordering::SeqCst);
+            }
+            Ok(())
         })
         .await
         .map_err(|e| ClipboardError::PlatformError(format!("Clipboard clear task failed: {}", e)))?

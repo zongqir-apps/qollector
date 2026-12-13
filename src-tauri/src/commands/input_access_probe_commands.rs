@@ -270,7 +270,9 @@ pub fn start_input_capture_monitor(
             let metadata = match manager.get_active_window_info() {
                 Ok(metadata) if !metadata.is_self => metadata,
                 _ => {
-                    pending = None;
+                    if let Some(mut previous) = pending.take() {
+                        flush_pending_capture(&manager, &mut previous, &store_breaker).await;
+                    }
                     continue;
                 }
             };

@@ -96,9 +96,8 @@ fn is_likely_link_or_email(text: &str) -> bool {
     false
 }
 
-fn is_likely_file_path(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.contains('\n') || trimmed.contains('\r') {
+fn is_single_line_file_path(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
         return false;
     }
 
@@ -139,6 +138,18 @@ fn is_likely_file_path(text: &str) -> bool {
     }
 
     false
+}
+
+fn is_likely_file_path(text: &str) -> bool {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return false;
+    }
+    lines.iter().all(|line| is_single_line_file_path(line))
 }
 
 fn is_structured_data(text: &str) -> bool {
@@ -474,6 +485,20 @@ mod tests {
         ));
         assert!(!should_auto_translate(
             "Use header Authorization: Bearer super_secret_token_value_1234567890",
+            "en",
+            "zh-CN"
+        ));
+    }
+
+    #[test]
+    fn test_skip_multiline_file_paths() {
+        assert!(!should_auto_translate(
+            "C:\\Users\\Alice\\Documents\\report.pdf\nC:\\Users\\Alice\\Desktop\\notes.txt",
+            "en",
+            "zh-CN"
+        ));
+        assert!(!should_auto_translate(
+            "/Users/alice/project/src/main.rs\n/Users/alice/project/Cargo.toml",
             "en",
             "zh-CN"
         ));

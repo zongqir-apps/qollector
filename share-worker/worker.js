@@ -490,7 +490,12 @@ function renderDecryptionHtml(id, data) {
         document.getElementById('contentView').style.display = 'block';
 
         if (payload.type === 'image') {
-          const blob = new Blob([decryptedBuffer], { type: 'image/png' });
+          const filename = payload.filename || 'clipboard.png';
+          const mime = /\.jpe?g$/i.test(filename) ? 'image/jpeg'
+            : /\.webp$/i.test(filename) ? 'image/webp'
+            : /\.gif$/i.test(filename) ? 'image/gif'
+            : 'image/png';
+          const blob = new Blob([decryptedBuffer], { type: mime });
           const url = URL.createObjectURL(blob);
           const img = document.getElementById('imageContent');
           img.src = url;
@@ -498,11 +503,33 @@ function renderDecryptionHtml(id, data) {
 
           const copyBtn = document.getElementById('copyBtn');
           copyBtn.style.display = 'flex';
-          document.getElementById('btnLabel').innerText = '长按上方图片保存';
+          document.getElementById('btnLabel').innerText = '下载图片';
           copyBtn.onclick = () => {
             const a = document.createElement('a');
             a.href = url;
-            a.download = payload.filename || 'clipboard.png';
+            a.download = filename;
+            a.click();
+          };
+        } else if (payload.type === 'file') {
+          const filename = payload.filename || 'shared-file.bin';
+          const byteSize = decryptedBuffer.byteLength;
+          const sizeLabel = byteSize >= 1024 * 1024
+            ? `${(byteSize / (1024 * 1024)).toFixed(2)} MB`
+            : byteSize >= 1024
+              ? `${(byteSize / 1024).toFixed(1)} KB`
+              : `${byteSize} B`;
+          const blob = new Blob([decryptedBuffer], { type: 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const textEl = document.getElementById('textContent');
+          textEl.innerText = `文件：${filename}\n大小：${sizeLabel}`;
+
+          const copyBtn = document.getElementById('copyBtn');
+          copyBtn.style.display = 'flex';
+          document.getElementById('btnLabel').innerText = `下载文件 (${sizeLabel})`;
+          copyBtn.onclick = () => {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
             a.click();
           };
         } else {

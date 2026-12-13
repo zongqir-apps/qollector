@@ -354,6 +354,7 @@ pub fn run() {
 
             std::fs::create_dir_all(&app_dir).expect("Failed to create app directory");
             config::secure_store::init_secure_store(&app_dir);
+            crash_log::refresh_log_paths();
             setup_meter.mark("ensure_app_dir");
 
             let db_path = app_dir.join("qollect.db");
@@ -383,6 +384,11 @@ pub fn run() {
                 let mut repo_result = None;
                 let mut last_db_err = String::new();
                 for attempt in 1..=6usize {
+                    if attempt > 1 {
+                        if let Err(err) = core::db_obfuscate::deobfuscate_db(&db_path) {
+                            eprintln!("[Startup] DB deobfuscate retry warning (attempt {}): {}", attempt, err);
+                        }
+                    }
                     match ClipboardRepository::new(db_path.clone()).await {
                         Ok(repo) => {
                             repo_result = Some(repo);
@@ -542,12 +548,12 @@ pub fn run() {
                 init_meter.mark("create_drag_out_backend");
 
                 // Start MCP server if enabled.
-                let mcp_state = if mcp_config.enabled {
+                let mcp_server_slot = if mcp_config.enabled {
                     let mcp_server = Arc::new(mcp::McpServer::new(
                         mcp_config_arc.clone(),
                         manager.clone(),
                         app_lock_state.clone(),
-                        app_dir_for_mcp,
+                        app_dir_for_mcp.clone(),
                     ));
 
                     let server_clone = mcp_server.clone();
@@ -559,17 +565,17 @@ pub fn run() {
                     });
 
                     println!("[MCP] server started");
-                    McpState {
-                        config: mcp_config_arc.clone(),
-                        config_repo: config_repo.clone(),
-                        server: Some(mcp_server),
-                    }
+                    Arc::new(TokioMutex::new(Some(mcp_server)))
                 } else {
-                    McpState {
-                        config: mcp_config_arc.clone(),
-                        config_repo: config_repo.clone(),
-                        server: None,
-                    }
+                    Arc::new(TokioMutex::new(None))
+                };
+                let mcp_state = McpState {
+                    config: mcp_config_arc.clone(),
+                    config_repo: config_repo.clone(),
+                    server: mcp_server_slot,
+                    clipboard_manager: manager.clone(),
+                    lock_state: app_lock_state.clone(),
+                    app_dir: app_dir_for_mcp,
                 };
                 init_meter.mark("prepare_mcp_state");
 
@@ -830,6 +836,7 @@ pub fn run() {
             recognize_image,
             recognize_and_update,
             check_ocr_available,
+            test_ocr_config,
             get_ocr_providers,
             add_clipboard_item_manual,
             add_image_file,
@@ -857,6 +864,8 @@ pub fn run() {
             get_mcp_current_port,
             get_general_config,
             update_general_config,
+            prepare_for_relaunch,
+            was_launched_minimized,
             probe_focused_text,
             crate::chat_context_capture::probe_and_send_chat_context,
             get_collector_config,
@@ -872,6 +881,7 @@ pub fn run() {
             open_external_url,
             send_http_request,
             has_lock_password,
+            get_lock_status,
             lock_app,
             verify_lock_password,
             set_lock_password,
@@ -901,7 +911,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             match event {
-                tauri::RunEvent::ExitRequested { api, .. } => {
+                tauri::RunEvent::ExitRequested { code, api, .. } => {
                     if cfg!(debug_assertions) {
                         println!("[Shutdown] Exit requested in debug mode, allowing app exit");
                         return;
@@ -911,7 +921,9 @@ pub fn run() {
                         .try_state::<AppExitState>()
                         .map(|state| state.is_user_requested_exit())
                         .unwrap_or(false);
-                    if !user_requested_exit {
+                    // Only suppress implicit background exit (code == None without explicit user quit).
+                    // Explicit exit codes (e.g. updater/relaunch/app.exit(0)) must proceed cleanly.
+                    if code.is_none() && !user_requested_exit {
                         api.prevent_exit();
                         println!("[Shutdown] Exit requested without explicit quit, keeping app alive");
                         crash_log::record_lifecycle_event(
@@ -921,7 +933,7 @@ pub fn run() {
                     } else {
                         crash_log::record_lifecycle_event(
                             "EXIT_REQUESTED_ALLOWED",
-                            "User explicitly requested quit",
+                            &format!("Exit allowed (code={:?}, user_requested={})", code, user_requested_exit),
                         );
                     }
                 }

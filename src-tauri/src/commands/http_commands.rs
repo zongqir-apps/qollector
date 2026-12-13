@@ -152,7 +152,8 @@ async fn send_http_request_with_policy(
         return Err("URL cannot be empty".to_string());
     }
 
-    if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+    let lower_url = raw_url.to_ascii_lowercase();
+    if !lower_url.starts_with("http://") && !lower_url.starts_with("https://") {
         return Err("URL must start with http:// or https://".to_string());
     }
 
@@ -186,12 +187,11 @@ async fn send_http_request_with_policy(
             if trimmed_k.is_empty() {
                 continue;
             }
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_str(trimmed_k),
-                HeaderValue::from_str(&v),
-            ) {
-                current_headers.insert(name, val);
-            }
+            let name = HeaderName::from_str(trimmed_k)
+                .map_err(|e| format!("Invalid HTTP header name '{}': {}", trimmed_k, e))?;
+            let val = HeaderValue::from_str(&v)
+                .map_err(|e| format!("Invalid HTTP header value for '{}': {}", trimmed_k, e))?;
+            current_headers.append(name, val);
         }
     }
     let mut current_body = request.body.filter(|b| !b.is_empty());
@@ -273,6 +273,7 @@ async fn send_http_request_with_policy(
                         current_headers.remove(reqwest::header::AUTHORIZATION);
                         current_headers.remove(reqwest::header::COOKIE);
                         current_headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+                        current_headers.remove(reqwest::header::HOST);
                     }
                     let status_u16 = resp.status().as_u16();
                     if matches!(status_u16, 301 | 302 | 303)
@@ -352,7 +353,8 @@ pub async fn send_http_request(
             blocked_ports.push(p);
         }
     }
-    if let Some(server) = &mcp_state.server {
+    let active_server = mcp_state.server.lock().await.clone();
+    if let Some(server) = active_server {
         if let Some(active_port) = server.get_current_port().await {
             if !blocked_ports.contains(&active_port) {
                 blocked_ports.push(active_port);

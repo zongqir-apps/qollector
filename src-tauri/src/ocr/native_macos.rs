@@ -106,8 +106,9 @@ impl MacNativeOcr {
                 msg_send![ns_array_cls, arrayWithObjects: &[lang_zh, lang_en][0] count: 2usize];
             let _: () = msg_send![request.0, setRecognitionLanguages: langs];
 
-            // Set accurate recognition level (1 = accurate)
-            let _: () = msg_send![request.0, setRecognitionLevel: 1i64];
+            // Set accurate recognition level (VNRequestTextRecognitionLevelAccurate = 0, Fast = 1).
+            // Fast mode does not support zh-Hans (Simplified Chinese).
+            let _: () = msg_send![request.0, setRecognitionLevel: 0i64];
 
             // Perform request
             let requests: *mut Object = msg_send![ns_array_cls, arrayWithObject: request.0];

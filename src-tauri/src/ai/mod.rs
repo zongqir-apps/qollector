@@ -122,27 +122,21 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
     let normalized_lines: Vec<&str> = raw_text
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with("```"))
         .collect();
 
-    let first_is_lang = normalized_lines
-        .first()
-        .and_then(|line| strip_prefixed_value(line, "LANG:"))
-        .is_some();
-
-    let code_language = if first_is_lang {
-        normalize_optional_text(strip_prefixed_value(normalized_lines[0], "LANG:"))
-            .map(|lang| lang.to_lowercase())
-    } else {
-        None
-    };
-
+    let mut code_language: Option<String> = None;
     let mut ai_title: Option<String> = None;
     let mut ai_queries: Vec<String> = Vec::new();
     let mut tag_lines: Vec<String> = Vec::new();
 
-    let start_idx = if first_is_lang { 1 } else { 0 };
-    for line in normalized_lines.iter().skip(start_idx) {
+    for line in normalized_lines {
+        if code_language.is_none() {
+            if let Some(lang_val) = strip_prefixed_value(line, "LANG:") {
+                code_language = normalize_optional_text(Some(lang_val)).map(|lang| lang.to_lowercase());
+                continue;
+            }
+        }
         if ai_title.is_none() {
             if let Some(title) = normalize_optional_text(strip_prefixed_value(line, "TITLE:")) {
                 ai_title = Some(title);
@@ -167,8 +161,9 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
         }
 
         if let Some(tags_part) = strip_prefixed_value(line, "TAGS:") {
-            if !tags_part.is_empty() {
-                tag_lines.push(tags_part.to_string());
+            let clean = tags_part.trim();
+            if !clean.is_empty() && !clean.eq_ignore_ascii_case("none") {
+                tag_lines.push(clean.to_string());
             }
             continue;
         }
@@ -180,7 +175,7 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
             continue;
         }
 
-        tag_lines.push((*line).to_string());
+        tag_lines.push(line.to_string());
     }
 
     let tags_text: String = tag_lines.join("\n");
@@ -194,6 +189,7 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
         })
         .filter(|s| {
             !s.is_empty()
+                && !s.eq_ignore_ascii_case("none")
                 && strip_prefixed_value(s, "LANG:").is_none()
                 && strip_prefixed_value(s, "TITLE:").is_none()
                 && strip_prefixed_value(s, "QUERIES:").is_none()
@@ -297,7 +293,7 @@ impl AIProvider {
         match self {
             AIProvider::SiliconFlow => "https://api.siliconflow.cn/v1",
             AIProvider::Volcano => "https://ark.cn-beijing.volces.com/api/v3",
-            AIProvider::Alibaba => "https://dashscope.aliyuncs.com/api/v1",
+            AIProvider::Alibaba => "https://dashscope.aliyuncs.com/compatible-mode/v1",
             AIProvider::OpenAI => "https://api.openai.com/v1",
             AIProvider::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
             AIProvider::Custom { base_url, .. } => base_url,
@@ -897,8 +893,14 @@ impl AIService {
                 .map(|dt| dt.hour())
                 .unwrap_or(0);
 
-            let content = item.content.as_deref().unwrap_or("");
-            if crate::core::content_policy::is_sensitive_credential_candidate(content) {
+            let content = if item.type_ == "image" {
+                item.ocr_text.as_deref().unwrap_or("").trim()
+            } else {
+                item.content.as_deref().unwrap_or("").trim()
+            };
+            if content.is_empty()
+                || crate::core::content_policy::is_sensitive_credential_candidate(content)
+            {
                 continue;
             }
 
@@ -970,16 +972,22 @@ impl AIService {
             response_text.len()
         );
 
+        if let Ok(err_resp) = serde_json::from_str::<ErrorResponse>(&response_text) {
+            return Err(AIError::ApiError(err_resp.error.message));
+        }
+
         let chat_response: ChatResponse = serde_json::from_str(&response_text)
             .map_err(|e| AIError::ApiError(format!("Failed to parse response: {}", e)))?;
 
         if let Some(choice) = chat_response.choices.first() {
             let summary = choice.message.content.trim().to_string();
+            if summary.is_empty() {
+                return Err(AIError::ApiError("AI returned an empty timeline summary".to_string()));
+            }
             println!("[Timeline AI] summary done");
             Ok(summary)
         } else {
-            println!("[Timeline AI] No choices in response");
-            Ok(String::new())
+            Err(AIError::ApiError("AI returned no choices for timeline summary".to_string()))
         }
     }
 
@@ -1069,5 +1077,18 @@ mod tests {
         assert_eq!(lang2.as_deref(), Some("rust"));
         assert_eq!(title2.as_deref(), Some("Safe Helper"));
         assert_eq!(tags2, vec!["safety"]);
+    }
+
+    #[test]
+    fn parse_ai_tag_output_strips_fences_handles_midbody_lang_and_filters_none_tags() {
+        let fenced = "```text\nTITLE: Release Notes\nLANG: markdown\nTAGS: none, N/A, release\nQUERIES: changelog|none\n```";
+        let (tags, lang, title, queries) = parse_ai_tag_output(fenced);
+        assert_eq!(lang.as_deref(), Some("markdown"));
+        assert_eq!(title.as_deref(), Some("Release Notes"));
+        assert_eq!(tags, vec!["release"]);
+        assert_eq!(queries, vec!["changelog"]);
+
+        let (empty_tags, _, _, _) = parse_ai_tag_output("TAGS: none\n");
+        assert!(empty_tags.is_empty());
     }
 }

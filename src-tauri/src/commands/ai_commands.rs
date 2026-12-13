@@ -53,8 +53,11 @@ pub async fn generate_ai_tags(
 ) -> Result<(Vec<String>, Option<String>, Option<String>, Vec<String>), String> {
     let config = state.config.lock().clone();
 
-    if !config.enabled || config.get_current_api_key().is_empty() {
-        return Ok((Vec::new(), None, None, Vec::new()));
+    if !config.enabled {
+        return Err("AI is not enabled".to_string());
+    }
+    if config.get_current_api_key().is_empty() {
+        return Err("AI API key is not configured".to_string());
     }
 
     let language = state
@@ -67,13 +70,13 @@ pub async fn generate_ai_tags(
         .unwrap_or_else(|| "zh-CN".to_string());
 
     let service = AIService::new(config);
-    match service.generate_tags(&content, &language).await {
-        Ok(result) => Ok(result),
-        Err(e) => {
-            eprintln!("AI tag generation failed (silent): {}", e);
-            Ok((Vec::new(), None, None, Vec::new()))
-        }
-    }
+    service
+        .generate_tags(&content, &language)
+        .await
+        .map_err(|e| {
+            eprintln!("AI tag generation failed: {}", e);
+            e.to_string()
+        })
 }
 
 #[tauri::command]
@@ -180,11 +183,14 @@ pub async fn translate_clipboard_item(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Item not found".to_string())?;
 
-    let content = item
-        .content
-        .as_deref()
-        .or(item.ocr_text.as_deref())
-        .ok_or_else(|| "Item has no translatable text".to_string())?;
+    let content = if item.type_ == "image" {
+        item.ocr_text.as_deref()
+    } else {
+        item.content.as_deref()
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .ok_or_else(|| "Item has no translatable text".to_string())?;
 
     let source = config.auto_translate_source_lang.as_str();
     let target = target_lang

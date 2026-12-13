@@ -87,11 +87,17 @@ mod platform_impl {
                 return CursorPosition { x: 0, y: 0 };
             }
             let frame: NSRect = msg_send![primary, frame];
+            let scale: f64 = msg_send![primary, backingScaleFactor];
+            let scale = if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            };
 
             let y = frame.size.height - location.y;
             CursorPosition {
-                x: location.x as i32,
-                y: y as i32,
+                x: (location.x * scale).round() as i32,
+                y: (y * scale).round() as i32,
             }
         }
     }

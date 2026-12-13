@@ -898,8 +898,8 @@ impl ClipboardRepository {
                 id, type, content, original_content, content_hash,
                 image_paths, ocr_text, code_language, embedding, tags, user_note,
                 metadata, is_pinned, is_favorite, is_deleted,
-                pinned_at, workbench_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&item.id)
@@ -918,6 +918,8 @@ impl ClipboardRepository {
         .bind(item.is_favorite)
         .bind(item.is_deleted)
         .bind(item.pinned_at)
+        .bind(item.pin_order)
+        .bind(item.favorite_order)
         .bind(&item.workbench_id)
         .bind(item.created_at)
         .bind(item.updated_at)
@@ -929,6 +931,36 @@ impl ClipboardRepository {
         self.sync_user_tag_index_for_tags(&affected_user_tags)
             .await?;
 
+        Ok(())
+    }
+
+    pub async fn backfill_image_paths_if_missing(
+        &self,
+        id: &str,
+        image_paths: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            "UPDATE clipboard_items SET image_paths = ? WHERE id = ? AND type = 'image' AND (image_paths IS NULL OR TRIM(image_paths) = '')",
+        )
+        .bind(image_paths)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn upsert_imported_workbench(&self, wb: &Workbench) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO workbenches (id, name, is_default, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&wb.id)
+        .bind(&wb.name)
+        .bind(wb.is_default)
+        .bind(wb.sort_order)
+        .bind(wb.created_at)
+        .bind(wb.updated_at)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -2519,9 +2551,9 @@ impl ClipboardRepository {
         }
 
         // Drop and recreate table with latest column definition (includes tag_tokens + prefix index)
-        let _ = sqlx::query("DROP TABLE IF EXISTS clipboard_fts")
+        sqlx::query("DROP TABLE IF EXISTS clipboard_fts")
             .execute(&self.pool)
-            .await;
+            .await?;
 
         sqlx::query(
             r#"
@@ -2615,7 +2647,12 @@ impl ClipboardRepository {
                         .collect::<Vec<_>>()
                 })
                 .await
-                .unwrap_or_default();
+                .map_err(|e| {
+                    sqlx::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("FTS tokenize batch task failed: {}", e),
+                    ))
+                })?;
 
                 let mut tx = self.pool.begin().await?;
                 for (
@@ -2703,6 +2740,16 @@ impl ClipboardRepository {
                         if !query_strings.is_empty() {
                             query_tokens = tokenizer::tokenize(&query_strings.join(" "));
                         }
+                    }
+                }
+                if let Some(translated_text) = meta_val
+                    .get("translation")
+                    .and_then(|tr| tr.get("text"))
+                    .and_then(|v| v.as_str())
+                {
+                    let trimmed = translated_text.trim();
+                    if !trimmed.is_empty() {
+                        title_parts.push(trimmed.to_string());
                     }
                 }
             }
@@ -3003,17 +3050,17 @@ impl ClipboardRepository {
             0
         };
 
-        // Select candidates: aged out OR excess (oldest first)
+        // Select candidates: aged out OR excess (oldest updated_at first so actively reused items stay safe)
         let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT id, type, image_paths, tags FROM clipboard_items
                WHERE is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0
-               AND (created_at < ? OR id IN (
+               AND (updated_at < ? OR id IN (
                    SELECT id FROM clipboard_items
                    WHERE is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0
-                   ORDER BY created_at ASC
+                   ORDER BY updated_at ASC
                    LIMIT ?
                ))
-               ORDER BY created_at ASC"#,
+               ORDER BY updated_at ASC"#,
         )
         .bind(age_cutoff)
         .bind(excess)
@@ -3023,7 +3070,7 @@ impl ClipboardRepository {
         self.hard_delete_cleanup_rows(rows).await
     }
 
-    /// Hard-delete recent unprotected items created after cutoff timestamp.
+    /// Hard-delete recent unprotected items updated after cutoff timestamp.
     pub async fn cleanup_recent_items_since(
         &self,
         cutoff_ts: i64,
@@ -3031,8 +3078,8 @@ impl ClipboardRepository {
         let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT id, type, image_paths, tags FROM clipboard_items
                WHERE is_deleted = 0 AND is_pinned = 0 AND is_favorite = 0
-               AND created_at >= ?
-               ORDER BY created_at ASC"#,
+               AND updated_at >= ?
+               ORDER BY updated_at ASC"#,
         )
         .bind(cutoff_ts)
         .fetch_all(&self.pool)
@@ -3345,6 +3392,52 @@ mod tests {
             .await
             .unwrap();
         assert!(cancelled.is_empty());
+
+        // Regression test: FTS indexes metadata.translation.text so translated text is searchable.
+        let mut translated_item = ClipboardItem::new_text(
+            "Good morning everyone".to_string(),
+            test_metadata("Slack.exe"),
+        );
+        translated_item.metadata = Some(
+            serde_json::json!({
+                "source_app": "Slack.exe",
+                "translation": {
+                    "text": "大家早上好测试词"
+                }
+            })
+            .to_string(),
+        );
+        repo.insert(&translated_item).await.unwrap();
+        let translation_hits = repo
+            .search("大家早上好测试词", &SearchFilters::default(), 10)
+            .await
+            .unwrap();
+        assert!(translation_hits.iter().any(|i| i.id == translated_item.id));
+
+        // Regression test: cleanup_expired_items uses updated_at, so an old item re-copied
+        // recently (old created_at, fresh updated_at) survives retention cleanup.
+        let now_ts = chrono::Utc::now().timestamp();
+        let mut recopied_item = ClipboardItem::new_text(
+            "recopied survivor item".to_string(),
+            test_metadata("Notes.exe"),
+        );
+        recopied_item.created_at = now_ts - 60 * 86400;
+        recopied_item.updated_at = now_ts - 60;
+        repo.insert(&recopied_item).await.unwrap();
+
+        let mut stale_item = ClipboardItem::new_text(
+            "truly stale item".to_string(),
+            test_metadata("Notes.exe"),
+        );
+        stale_item.created_at = now_ts - 60 * 86400;
+        stale_item.updated_at = now_ts - 60 * 86400;
+        repo.insert(&stale_item).await.unwrap();
+
+        let cleaned = repo.cleanup_expired_items(50000, 7).await.unwrap();
+        assert!(cleaned.iter().any(|t| t.id == stale_item.id));
+        assert!(!cleaned.iter().any(|t| t.id == recopied_item.id));
+        assert!(repo.find_by_id(&recopied_item.id).await.unwrap().is_some());
+        assert!(repo.find_by_id(&stale_item.id).await.unwrap().is_none());
 
         // Clean shutdown checkpoints WAL and closes pool
         repo.close().await;

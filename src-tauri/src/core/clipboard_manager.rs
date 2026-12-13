@@ -175,8 +175,9 @@ impl ClipboardManager {
             let config_repo = self.config_repo.clone();
             let image_dir = self.image_dir.clone();
             let last_cleanup_at = self.last_cleanup_at.clone();
+            let app_handle_cleanup = self.app_handle.clone();
             tokio::spawn(async move {
-                Self::run_cleanup(repo, config_repo, image_dir, last_cleanup_at).await;
+                Self::run_cleanup(repo, config_repo, image_dir, last_cleanup_at, app_handle_cleanup).await;
             });
         }
 
@@ -262,6 +263,7 @@ impl ClipboardManager {
                 if paused.load(Ordering::Relaxed) {
                     return Ok(());
                 }
+                let app_handle_cleanup = app_handle.clone();
                 if let Err(e) = Self::handle_clipboard_change(
                     content,
                     repo.clone(),
@@ -285,7 +287,7 @@ impl ClipboardManager {
 
                 // Debounced cleanup after each clipboard change
                 tokio::spawn(async move {
-                    Self::run_cleanup(repo, config_repo, image_dir, last_cleanup_at).await;
+                    Self::run_cleanup(repo, config_repo, image_dir, last_cleanup_at, app_handle_cleanup).await;
                 });
 
                 Ok(())
@@ -352,7 +354,7 @@ impl ClipboardManager {
         let now = chrono::Utc::now().timestamp();
         let since = now.saturating_sub(24 * 60 * 60);
         let items = match repo
-            .get_recent_unuploaded_collector_items(since, 200)
+            .get_recent_unuploaded_collector_items(since, 100)
             .await
         {
             Ok(items) => items,
@@ -378,9 +380,26 @@ impl ClipboardManager {
                     }
                 }
                 Err(error) => {
-                    eprintln!("[Collector] upload {} skipped: {}", item_id, error);
+                    // Permanent 4xx payload rejection (e.g. 400/413/415) should not retry forever
+                    // or trip the circuit breaker for healthy subsequent items.
+                    let is_permanent_client_reject = error.contains("HTTP 400")
+                        || error.contains("HTTP 413")
+                        || error.contains("HTTP 415");
+                    if is_permanent_client_reject {
+                        eprintln!(
+                            "[Collector] permanently skipping unuploadable item {}: {}",
+                            item_id, error
+                        );
+                        let _ = repo.mark_collector_uploaded(&item_id).await;
+                        continue;
+                    }
+                    eprintln!("[Collector] upload {} failed: {}", item_id, error);
                     failed += 1;
+                    let is_rate_limited = error.contains("HTTP 429");
                     *failure_counts.entry(error).or_insert(0) += 1;
+                    if is_rate_limited {
+                        break;
+                    }
                 }
             }
         }
@@ -627,23 +646,25 @@ impl ClipboardManager {
                     );
 
                     if let Some(assembled) = assembled_opt {
+                        let char_count = assembled.chars().count();
                         println!(
                             "[ChunkProtocol] Successfully reassembled session '{}' into {} chars",
-                            session_id,
-                            assembled.len()
+                            session_id, char_count
                         );
                         let _ = app_handle.emit(
                             "clipboard-chunk-complete",
                             ChunkCompletePayload {
                                 total,
-                                char_count: assembled.len(),
+                                char_count,
                             },
                         );
                         // Intentionally do NOT set system clipboard here to prevent
                         // remote desktop bidirectional clipboard sync from bouncing back to the host!
+                        // Drop final-chunk HTML/RTF raw formats so rich-text editors never paste
+                        // only the last chunk's framed wrapper markup.
                         ClipboardContent::Text {
                             plain: assembled,
-                            raw_formats: raw_formats.clone(),
+                            raw_formats: None,
                         }
                     } else {
                         // Still waiting for remaining chunks, do not record intermediate fragment
@@ -716,10 +737,22 @@ impl ClipboardManager {
                 .map_err(|e| format!("Image decode task failed: {}", e))?;
 
                 // Early check: if duplicate collapse is enabled and an item with this hash exists,
-                // touch the existing item directly without saving duplicate files to disk.
+                // run rollback-suppression analysis first, then touch without writing duplicate files.
                 if general_config.collapse_duplicate_items_enabled {
                     let repo_lock = &repo;
                     if let Ok(Some(existing)) = repo_lock.find_by_hash(&image_hash).await {
+                        let transition = Self::analyze_clipboard_transition(
+                            &transition_state,
+                            &image_hash,
+                            &source_app,
+                        );
+                        if transition.suppress_rollback_duplicate {
+                            println!(
+                                "[ImageDedupe] Suppressed short rollback duplicate for image: {}",
+                                existing.id
+                            );
+                            return Ok(());
+                        }
                         println!(
                             "[ImageDedupe] Duplicate image detected (hash={}), moving to top: {}",
                             &image_hash, existing.id
@@ -1046,9 +1079,14 @@ impl ClipboardManager {
                                         Ok(result) if !result.text.trim().is_empty() => {
                                             ocr_text = result.text.clone();
                                             let repo_lock = &repo_clone;
-                                            let _ = repo_lock
+                                            if repo_lock
                                                 .update_ocr_text(&item_id, &result.text)
-                                                .await;
+                                                .await
+                                                .is_ok()
+                                            {
+                                                let _ =
+                                                    app_handle_clone.emit("clipboard-changed", ());
+                                            }
                                             println!(
                                                 "Auto OCR text captured: {} chars",
                                                 result.text.len()
@@ -1173,7 +1211,8 @@ impl ClipboardManager {
                             .unwrap_or_else(|| "zh-CN".to_string());
 
                         let service = AIService::new(ai_config.clone());
-                        let should_translate = ai_config.auto_translate_enabled
+                        let should_translate = item_type == "text"
+                            && ai_config.auto_translate_enabled
                             && crate::core::translation_guard::should_auto_translate(
                                 content,
                                 &ai_config.auto_translate_source_lang,
@@ -1477,6 +1516,7 @@ impl ClipboardManager {
         config_repo: Arc<ConfigRepository>,
         image_dir: PathBuf,
         last_cleanup_at: Arc<AtomicI64>,
+        app_handle: AppHandle,
     ) -> usize {
         let now = chrono::Utc::now().timestamp();
         let last = last_cleanup_at.load(Ordering::Relaxed);
@@ -1520,6 +1560,7 @@ impl ClipboardManager {
         }
 
         println!("[Cleanup] deleted {} expired items", count);
+        let _ = app_handle.emit("clipboard-changed", ());
         count
     }
 
@@ -1799,6 +1840,7 @@ impl ClipboardManager {
         if let Some((item_type, image_paths)) = image_info {
             Self::cleanup_image_files(&self.image_dir, &item_type, image_paths.as_deref());
         }
+        let _ = self.app_handle.emit("clipboard-changed", ());
         Ok(())
     }
 
@@ -1832,6 +1874,9 @@ impl ClipboardManager {
             }
             if !content_cleaned {
                 let _ = repo.touch(&existing.id).await;
+            }
+            if prepared_item.is_favorite && !existing.is_favorite {
+                let _ = repo.set_favorite(&existing.id, true).await;
             }
             return Ok(existing.id);
         }
@@ -2098,7 +2143,7 @@ impl ClipboardManager {
         Ok(())
     }
 
-    /// Add a text item.
+    /// Add a text item (used by MCP; always attributed to MCP and notifies the UI).
     pub async fn add_text_item(
         &self,
         content: &str,
@@ -2106,14 +2151,12 @@ impl ClipboardManager {
     ) -> Result<ClipboardItem, Box<dyn std::error::Error>> {
         let hash = ClipboardItem::calculate_text_hash(content);
 
-        let metadata = self.platform.get_active_window_info().unwrap_or_else(|_| {
-            crate::core::models::WindowMetadata {
-                source_app: "MCP".to_string(),
-                window_title: "".to_string(),
-                source_url: None,
-                is_self: false,
-            }
-        });
+        let metadata = crate::core::models::WindowMetadata {
+            source_app: "MCP".to_string(),
+            window_title: String::new(),
+            source_url: None,
+            is_self: false,
+        };
 
         let mut item = ClipboardItem::new_text(content.to_string(), metadata);
         item.content_hash = hash;
@@ -2125,13 +2168,15 @@ impl ClipboardManager {
 
         let repo = &self.repository;
         repo.insert(&item).await?;
+        let _ = self.app_handle.emit("clipboard-changed", ());
 
         Ok(item)
     }
 
     /// Get aggregate statistics in a single table scan.
     pub async fn get_statistics(&self) -> Result<serde_json::Value, sqlx::Error> {
-        let (total, text_count, image_count, file_count, pinned_count, favorite_count): (
+        let (total, text_count, link_count, image_count, file_count, pinned_count, favorite_count): (
+            i64,
             i64,
             i64,
             i64,
@@ -2143,6 +2188,7 @@ impl ClipboardManager {
             SELECT
                 COUNT(*) AS total,
                 COALESCE(SUM(CASE WHEN type = 'text' THEN 1 ELSE 0 END), 0) AS text_count,
+                COALESCE(SUM(CASE WHEN type = 'link' THEN 1 ELSE 0 END), 0) AS link_count,
                 COALESCE(SUM(CASE WHEN type = 'image' THEN 1 ELSE 0 END), 0) AS image_count,
                 COALESCE(SUM(CASE WHEN type = 'file' THEN 1 ELSE 0 END), 0) AS file_count,
                 COALESCE(SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned_count,
@@ -2158,6 +2204,7 @@ impl ClipboardManager {
             "total": total,
             "by_type": {
                 "text": text_count,
+                "link": link_count,
                 "image": image_count,
                 "file": file_count
             },
@@ -2183,6 +2230,7 @@ impl ClipboardManager {
     }
 
     /// Insert by content hash if not exists (used by import).
+    /// If a ghost image row (`image_paths IS NULL`) already holds the hash, backfill its images.
     pub async fn insert_item_if_not_exists(
         &self,
         item: &ClipboardItem,
@@ -2190,12 +2238,25 @@ impl ClipboardManager {
         let mut prepared_item = item.clone();
         Self::populate_local_code_language(&mut prepared_item);
         let repo = &self.repository;
-        let existing = repo.find_by_hash(&prepared_item.content_hash).await?;
-        if existing.is_some() {
+        if let Some(existing) = repo.find_by_hash(&prepared_item.content_hash).await? {
+            if existing.type_ == "image" && existing.image_paths.is_none() {
+                if let Some(ref incoming_paths) = prepared_item.image_paths {
+                    if repo
+                        .backfill_image_paths_if_missing(&existing.id, incoming_paths)
+                        .await?
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
             return Ok(false);
         }
         repo.insert(&prepared_item).await?;
         Ok(true)
+    }
+
+    pub async fn import_workbench(&self, wb: &Workbench) -> Result<(), sqlx::Error> {
+        self.repository.upsert_imported_workbench(wb).await
     }
 
     fn populate_local_code_language(item: &mut ClipboardItem) {
@@ -2501,13 +2562,29 @@ impl ClipboardManager {
         let _ = sqlx::query("VACUUM").execute(&pool).await;
 
         // Delete all saved image files and pre-migration DB backups off the async worker.
+        // Use best-effort per-file deletion after DB commit so a single Windows locked thumbnail
+        // never aborts forgot-password `reset_all_data` before clearing the lock password hash.
         let image_dir = self.image_dir.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
+        tokio::task::spawn_blocking(move || {
             if image_dir.exists() {
-                std::fs::remove_dir_all(&image_dir)
-                    .map_err(|e| format!("Failed to delete images: {}", e))?;
-                std::fs::create_dir_all(&image_dir)
-                    .map_err(|e| format!("Failed to recreate image directory: {}", e))?;
+                if let Ok(entries) = std::fs::read_dir(&image_dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let res = if path.is_dir() {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_file(&path)
+                        };
+                        if let Err(e) = res {
+                            eprintln!(
+                                "[ClearAll] skipped locked image file {:?}: {}",
+                                path, e
+                            );
+                        }
+                    }
+                }
+            } else {
+                let _ = std::fs::create_dir_all(&image_dir);
             }
             if let Some(app_dir) = image_dir.parent() {
                 if let Ok(entries) = std::fs::read_dir(app_dir) {
@@ -2527,10 +2604,9 @@ impl ClipboardManager {
                     let _ = std::fs::remove_dir_all(&temp_path);
                 }
             }
-            Ok(())
         })
         .await
-        .map_err(|e| format!("Failed to run file cleanup task: {}", e))??;
+        .map_err(|e| format!("Failed to run file cleanup task: {}", e))?;
 
         Ok(())
     }

@@ -43,9 +43,15 @@ struct BreakerInner {
     open_until: Option<Instant>,
 }
 
-static BREAKER_REGISTRY: OnceLock<Mutex<HashMap<String, CircuitBreakerSnapshot>>> = OnceLock::new();
+#[derive(Clone)]
+struct RegistryEntry {
+    snapshot: CircuitBreakerSnapshot,
+    open_until: Option<Instant>,
+}
 
-fn registry() -> &'static Mutex<HashMap<String, CircuitBreakerSnapshot>> {
+static BREAKER_REGISTRY: OnceLock<Mutex<HashMap<String, RegistryEntry>>> = OnceLock::new();
+
+fn registry() -> &'static Mutex<HashMap<String, RegistryEntry>> {
     BREAKER_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -121,9 +127,12 @@ impl CircuitBreaker {
                 }
             }
         };
-        let snapshot = self.build_snapshot(&guard, now);
+        let entry = RegistryEntry {
+            snapshot: self.build_snapshot(&guard, now),
+            open_until: guard.open_until,
+        };
         drop(guard);
-        registry().lock().insert(self.name.clone(), snapshot);
+        registry().lock().insert(self.name.clone(), entry);
         allowed
     }
 
@@ -140,9 +149,12 @@ impl CircuitBreaker {
         if was_tripped {
             guard.last_error = None;
         }
-        let snapshot = self.build_snapshot(&guard, now);
+        let entry = RegistryEntry {
+            snapshot: self.build_snapshot(&guard, now),
+            open_until: guard.open_until,
+        };
         drop(guard);
-        registry().lock().insert(self.name.clone(), snapshot);
+        registry().lock().insert(self.name.clone(), entry);
         if was_tripped {
             crate::crash_log::log_runtime(
                 "INFO",
@@ -182,9 +194,12 @@ impl CircuitBreaker {
 
         let consecutive = guard.consecutive_failures;
         let trips = guard.total_trips;
-        let snapshot = self.build_snapshot(&guard, now);
+        let entry = RegistryEntry {
+            snapshot: self.build_snapshot(&guard, now),
+            open_until: guard.open_until,
+        };
         drop(guard);
-        registry().lock().insert(self.name.clone(), snapshot);
+        registry().lock().insert(self.name.clone(), entry);
 
         if newly_tripped {
             crate::crash_log::log_runtime(
@@ -207,9 +222,12 @@ impl CircuitBreaker {
         guard.consecutive_failures = 0;
         guard.open_until = None;
         guard.last_error = None;
-        let snapshot = self.build_snapshot(&guard, now);
+        let entry = RegistryEntry {
+            snapshot: self.build_snapshot(&guard, now),
+            open_until: guard.open_until,
+        };
         drop(guard);
-        registry().lock().insert(self.name.clone(), snapshot);
+        registry().lock().insert(self.name.clone(), entry);
     }
 
     pub fn snapshot(&self) -> CircuitBreakerSnapshot {
@@ -219,23 +237,28 @@ impl CircuitBreaker {
     }
 
     fn publish_snapshot(&self, now: Instant) {
-        let snapshot = {
+        let entry = {
             let guard = self.inner.lock();
-            self.build_snapshot(&guard, now)
+            RegistryEntry {
+                snapshot: self.build_snapshot(&guard, now),
+                open_until: guard.open_until,
+            }
         };
-        registry().lock().insert(self.name.clone(), snapshot);
+        registry().lock().insert(self.name.clone(), entry);
     }
 
     fn build_snapshot(&self, guard: &BreakerInner, now: Instant) -> CircuitBreakerSnapshot {
-        let cooldown_remaining_secs = match (guard.phase, guard.open_until) {
-            (BreakerPhase::Open, Some(until)) if until > now => {
-                until.saturating_duration_since(now).as_secs().max(1)
-            }
-            _ => 0,
+        let (effective_phase, cooldown_remaining_secs) = match (guard.phase, guard.open_until) {
+            (BreakerPhase::Open, Some(until)) if until > now => (
+                BreakerPhase::Open,
+                until.saturating_duration_since(now).as_secs().max(1),
+            ),
+            (BreakerPhase::Open, _) => (BreakerPhase::HalfOpen, 0),
+            (phase, _) => (phase, 0),
         };
         CircuitBreakerSnapshot {
             name: self.name.clone(),
-            state: guard.phase.as_str().to_string(),
+            state: effective_phase.as_str().to_string(),
             consecutive_failures: guard.consecutive_failures,
             total_failures: guard.total_failures,
             total_trips: guard.total_trips,
@@ -246,7 +269,30 @@ impl CircuitBreaker {
 }
 
 pub fn all_snapshots() -> Vec<CircuitBreakerSnapshot> {
-    let mut items: Vec<CircuitBreakerSnapshot> = registry().lock().values().cloned().collect();
+    all_snapshots_at(Instant::now())
+}
+
+fn all_snapshots_at(now: Instant) -> Vec<CircuitBreakerSnapshot> {
+    let mut items: Vec<CircuitBreakerSnapshot> = registry()
+        .lock()
+        .values()
+        .map(|entry| {
+            let mut snap = entry.snapshot.clone();
+            if snap.state == "open" {
+                match entry.open_until {
+                    Some(until) if until > now => {
+                        snap.cooldown_remaining_secs =
+                            until.saturating_duration_since(now).as_secs().max(1);
+                    }
+                    _ => {
+                        snap.state = "half_open".to_string();
+                        snap.cooldown_remaining_secs = 0;
+                    }
+                }
+            }
+            snap
+        })
+        .collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
     items
 }
@@ -297,5 +343,27 @@ mod tests {
         assert!(!preview.contains('\n'));
         assert!(preview.ends_with("..."));
         assert!(preview.chars().count() <= MAX_ERROR_PREVIEW_CHARS + 3);
+    }
+
+    #[test]
+    fn all_snapshots_transitions_expired_open_breaker_to_half_open() {
+        let t0 = Instant::now();
+        let name = format!("test_live_expiry_{}", std::process::id());
+        let cb = CircuitBreaker::new(name.clone(), 1, 5, 30);
+        assert!(cb.record_failure_at("network down", t0));
+
+        let during = all_snapshots_at(t0 + Duration::from_secs(2))
+            .into_iter()
+            .find(|s| s.name == name)
+            .expect("breaker snapshot present");
+        assert_eq!(during.state, "open");
+        assert!(during.cooldown_remaining_secs >= 1);
+
+        let after = all_snapshots_at(t0 + Duration::from_secs(6))
+            .into_iter()
+            .find(|s| s.name == name)
+            .expect("breaker snapshot present after expiry");
+        assert_eq!(after.state, "half_open");
+        assert_eq!(after.cooldown_remaining_secs, 0);
     }
 }

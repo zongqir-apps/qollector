@@ -68,20 +68,27 @@ pub async fn get_item_share_data(
 
     let (image_bytes, image_ext) = if item.type_ == "image" {
         if let Some(ref paths_str) = item.image_paths {
-            let paths: serde_json::Value =
-                serde_json::from_str(paths_str).map_err(|e| e.to_string())?;
-            let original = paths
-                .get("original")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "No original in image_paths".to_string())?;
+            let original = if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
+                paths
+                    .get("original")
+                    .or_else(|| paths.get("raw"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| "No original or raw path in image_paths".to_string())?
+            } else {
+                paths_str.trim().to_string()
+            };
+            if original.is_empty() {
+                return Err("Empty image path".to_string());
+            }
             if !crate::core::safe_open::is_path_within_dir(
-                std::path::Path::new(original),
+                std::path::Path::new(&original),
                 manager.image_dir(),
             ) {
                 return Err("Image path outside managed image directory".to_string());
             }
-            let bytes = tokio::fs::read(original).await.map_err(|e| e.to_string())?;
-            let ext = std::path::Path::new(original)
+            let bytes = tokio::fs::read(&original).await.map_err(|e| e.to_string())?;
+            let ext = std::path::Path::new(&original)
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("png")

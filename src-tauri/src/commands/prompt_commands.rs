@@ -82,9 +82,10 @@ pub async fn run_custom_ai_action(
     }
 
     let model = config.get_current_model();
+    let bounded_content: String = content.chars().take(12_000).collect();
     let service = AIService::new(config);
     let output = service
-        .generate_structured_text(prompt, content, 1500, 0.3)
+        .generate_structured_text(prompt, &bounded_content, 1500, 0.3)
         .await
         .map_err(|e| e.to_string())?;
 

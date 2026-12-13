@@ -94,30 +94,31 @@ impl EmailService {
             }
         };
 
+        let smtp_host = config.smtp_host.trim().to_string();
         let builder = match enc_mode.as_str() {
             "tls" => {
-                let tls_params = TlsParameters::builder(config.smtp_host.clone())
+                let tls_params = TlsParameters::builder(smtp_host.clone())
                     .dangerous_accept_invalid_certs(config.allow_insecure_certs)
                     .build()
                     .map_err(|e| format!("TLS build error: {}", e))?;
-                AsyncSmtpTransport::<Tokio1Executor>::relay(&config.smtp_host)
+                AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp_host)
                     .map_err(|e| format!("SMTP relay init error: {}", e))?
                     .port(effective_port)
                     .tls(Tls::Wrapper(tls_params))
             }
             "starttls" => {
-                let tls_params = TlsParameters::builder(config.smtp_host.clone())
+                let tls_params = TlsParameters::builder(smtp_host.clone())
                     .dangerous_accept_invalid_certs(config.allow_insecure_certs)
                     .build()
                     .map_err(|e| format!("TLS build error: {}", e))?;
-                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_host)
+                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp_host)
                     .map_err(|e| format!("SMTP starttls init error: {}", e))?
                     .port(effective_port)
                     .tls(Tls::Required(tls_params))
             }
             "none" | "" => {
                 // 明文连接 (内网默认端口 25)
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.smtp_host)
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp_host)
                     .port(effective_port)
             }
             other => {
@@ -128,7 +129,8 @@ impl EmailService {
             }
         };
 
-        let clean_password = config.password.trim().replace(' ', "");
+        // Preserve internal spaces inside SMTP passwords/passphrases (trim leading/trailing whitespace only).
+        let clean_password = config.password.trim().to_string();
         let clean_username = if !config.username.trim().is_empty() {
             config.username.trim().to_string()
         } else {
@@ -154,8 +156,9 @@ impl EmailService {
         let transport = Self::build_transport(config)?;
 
         let recipient_str = target_recipient
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| config.from_address.clone());
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| config.from_address.trim().to_string());
 
         let from_header = build_from_mailbox(config)?;
 
@@ -227,44 +230,57 @@ impl EmailService {
 
         if item.type_ == "image" {
             if let Some(ref paths_str) = item.image_paths {
-                if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
-                    let candidates = [
-                        paths.get("original").and_then(|v| v.as_str()),
-                        paths.get("thumbnail").and_then(|v| v.as_str()),
-                    ];
-                    let chosen_canonical = candidates.into_iter().flatten().find_map(|p| {
-                        let canonical = crate::core::safe_open::canonicalize_non_unc_path(p).ok()?;
-                        if crate::core::safe_open::is_path_within_dir(&canonical, image_dir) {
-                            Some(canonical)
+                let candidate_strings: Vec<String> =
+                    if let Ok(paths) = serde_json::from_str::<serde_json::Value>(paths_str) {
+                        [
+                            paths.get("original").and_then(|v| v.as_str()),
+                            paths.get("raw").and_then(|v| v.as_str()),
+                            paths.get("thumbnail").and_then(|v| v.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|s| s.to_string())
+                        .collect()
+                    } else {
+                        let trimmed = paths_str.trim();
+                        if trimmed.is_empty() {
+                            Vec::new()
                         } else {
-                            None
+                            vec![trimmed.to_string()]
                         }
-                    });
+                    };
+                let chosen_canonical = candidate_strings.iter().find_map(|p| {
+                    let canonical = crate::core::safe_open::canonicalize_non_unc_path(p).ok()?;
+                    if crate::core::safe_open::is_path_within_dir(&canonical, image_dir) {
+                        Some(canonical)
+                    } else {
+                        None
+                    }
+                });
 
-                    if let Some(img_path) = chosen_canonical {
-                        if let Ok(meta) = tokio::fs::metadata(&img_path).await {
-                            if meta.is_file() && meta.len() <= MAX_EMAIL_SINGLE_FILE_BYTES {
-                                if let Ok(raw_bytes) = tokio::fs::read(&img_path).await {
-                                    let ext = img_path
-                                        .extension()
-                                        .and_then(|e| e.to_str())
-                                        .unwrap_or("png")
-                                        .to_string();
-                                    let (bytes, safe_ext, mime) = tokio::task::spawn_blocking(move || {
-                                        convert_to_web_friendly_image(raw_bytes, &ext)
-                                    })
-                                    .await
-                                    .map_err(|e| format!("图片转码失败: {}", e))?;
-                                    if bytes.len() <= MAX_EMAIL_TOTAL_ATTACHMENT_BYTES {
-                                        let filename =
-                                            format!("qollect_img_{}.{}", timestamp_str, safe_ext);
-                                        inline_images.push(EmailInlineImage {
-                                            cid: "qollect_img_0".to_string(),
-                                            filename,
-                                            mime_type: mime,
-                                            bytes,
-                                        });
-                                    }
+                if let Some(img_path) = chosen_canonical {
+                    if let Ok(meta) = tokio::fs::metadata(&img_path).await {
+                        if meta.is_file() && meta.len() <= MAX_EMAIL_SINGLE_FILE_BYTES {
+                            if let Ok(raw_bytes) = tokio::fs::read(&img_path).await {
+                                let ext = img_path
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("png")
+                                    .to_string();
+                                let (bytes, safe_ext, mime) = tokio::task::spawn_blocking(move || {
+                                    convert_to_web_friendly_image(raw_bytes, &ext)
+                                })
+                                .await
+                                .map_err(|e| format!("图片转码失败: {}", e))?;
+                                if bytes.len() <= MAX_EMAIL_TOTAL_ATTACHMENT_BYTES {
+                                    let filename =
+                                        format!("qollect_img_{}.{}", timestamp_str, safe_ext);
+                                    inline_images.push(EmailInlineImage {
+                                        cid: "qollect_img_0".to_string(),
+                                        filename,
+                                        mime_type: mime,
+                                        bytes,
+                                    });
                                 }
                             }
                         }
@@ -348,6 +364,19 @@ impl EmailService {
                     }
                 }
             }
+        }
+
+        if item.type_ == "image" && inline_images.is_empty() {
+            return Err(
+                "图片文件不存在、超出 20MB 限制或无法读取，已取消发送以避免寄出空占位邮件"
+                    .to_string(),
+            );
+        }
+        if item.type_ == "file" && inline_images.is_empty() && file_attachments.is_empty() {
+            return Err(
+                "没有可附加的有效文件（不支持文件夹、缺失路径、远程 UNC 路径或超出 20MB 限制）"
+                    .to_string(),
+            );
         }
 
         let is_image_asset = item.type_ == "image" || (!inline_images.is_empty() && file_attachments.is_empty());

@@ -219,6 +219,12 @@ impl ClipboardTools {
             .as_str()
             .ok_or_else(|| ToolError::InvalidArguments("缺少 id 参数".to_string()))?;
 
+        match self.clipboard_manager.get_item_by_id(id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(ToolError::ExecutionFailed(format!("条目不存在: {}", id))),
+            Err(e) => return Err(ToolError::ExecutionFailed(e.to_string())),
+        }
+
         match self.clipboard_manager.delete_item(id).await {
             Ok(_) => Ok(json!({
                 "success": true,

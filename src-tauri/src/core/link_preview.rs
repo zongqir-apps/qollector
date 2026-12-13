@@ -43,7 +43,16 @@ pub fn merge_link_preview_metadata(
 }
 
 pub async fn fetch_link_title(url: &str) -> Option<String> {
-    let mut current_url = url::Url::parse(url).ok()?;
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{}", trimmed)
+    };
+    let mut current_url = url::Url::parse(&normalized).ok()?;
 
     for _hop in 0..=MAX_REDIRECT_HOPS {
         let scheme = current_url.scheme();
