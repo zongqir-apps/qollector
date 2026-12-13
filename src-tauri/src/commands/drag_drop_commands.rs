@@ -4,7 +4,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn normalize_unique_paths(raw: &str) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -197,7 +197,8 @@ pub async fn add_clipboard_item_manual(
         }
     };
 
-    if auto_favorite.unwrap_or(false) {
+    let want_favorite = auto_favorite.unwrap_or(false);
+    if want_favorite {
         item.is_favorite = true;
     }
 
@@ -208,6 +209,10 @@ pub async fn add_clipboard_item_manual(
                 if effective_id != item.id && item.type_ == "image" {
                     cleanup_written_image_json(item.image_paths.as_deref());
                 }
+                if want_favorite {
+                    let _ = manager.set_favorite(&effective_id, true).await;
+                }
+                let _ = app.emit("clipboard-changed", ());
                 return Ok(effective_id);
             }
             Err(e) => {
@@ -225,6 +230,10 @@ pub async fn add_clipboard_item_manual(
         }
         return Err(format!("保存失败: {}", e));
     }
+    if want_favorite {
+        let _ = manager.set_favorite(&item.id, true).await;
+    }
+    let _ = app.emit("clipboard-changed", ());
 
     Ok(item.id)
 }
@@ -307,7 +316,7 @@ pub async fn add_image_file(
         img.save_with_format(&image_path, image::ImageFormat::Png)
             .map_err(|e| format!("保存图片失败: {}", e))?;
 
-        let thumbnail = img.thumbnail(300, 300);
+        let thumbnail = crate::core::thumbnail::generate_thumbnail(&img, 300);
         if let Err(e) = thumbnail.save(&thumb_path) {
             let _ = std::fs::remove_file(&image_path);
             return Err(format!("保存缩略图失败: {}", e));
@@ -327,7 +336,8 @@ pub async fn add_image_file(
     item.type_ = "image".to_string();
     item.image_paths = Some(image_paths_json);
     item.content_hash = image_hash;
-    if auto_favorite.unwrap_or(false) {
+    let want_favorite = auto_favorite.unwrap_or(false);
+    if want_favorite {
         item.is_favorite = true;
     }
 
@@ -337,6 +347,10 @@ pub async fn add_image_file(
                 if effective_id != item.id {
                     cleanup_written_image_json(item.image_paths.as_deref());
                 }
+                if want_favorite {
+                    let _ = manager.set_favorite(&effective_id, true).await;
+                }
+                let _ = app.emit("clipboard-changed", ());
                 return Ok(effective_id);
             }
             Err(e) => {
@@ -350,6 +364,10 @@ pub async fn add_image_file(
         cleanup_written_image_json(item.image_paths.as_deref());
         return Err(format!("保存失败: {}", e));
     }
+    if want_favorite {
+        let _ = manager.set_favorite(&item.id, true).await;
+    }
+    let _ = app.emit("clipboard-changed", ());
 
     Ok(item.id)
 }

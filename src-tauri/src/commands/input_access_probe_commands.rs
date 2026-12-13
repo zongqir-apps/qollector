@@ -206,8 +206,12 @@ async fn flush_pending_capture(
 
     match result {
         Ok(item_id) => {
-            store_breaker.record_success();
-            pending.saved_item_id = Some(item_id);
+            if !item_id.is_empty() {
+                store_breaker.record_success();
+                pending.saved_item_id = Some(item_id);
+            } else {
+                store_breaker.cancel_probe();
+            }
             pending.dirty = false;
         }
         Err(error) => {

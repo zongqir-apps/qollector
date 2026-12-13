@@ -36,7 +36,7 @@ fn is_cloud_metadata_target(parsed: &url::Url) -> bool {
     match parsed.host() {
         Some(Host::Ipv4(v4)) => v4.is_link_local(),
         Some(Host::Ipv6(v6)) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return v4.is_link_local();
             }
             // AWS IPv6 IMDS (fd00:ec2::254) and IPv6 link-local (fe80::/10)
@@ -62,7 +62,7 @@ fn is_loopback_host(parsed: &url::Url) -> bool {
             if v6.is_loopback() || v6.is_unspecified() {
                 return true;
             }
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return v4.is_loopback() || v4.is_unspecified();
             }
             false
@@ -79,7 +79,7 @@ fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_link_local(),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return v4.is_link_local();
             }
             let segs = v6.segments();
@@ -95,7 +95,7 @@ fn is_loopback_or_unspecified_ip(ip: IpAddr) -> bool {
             if v6.is_loopback() || v6.is_unspecified() {
                 return true;
             }
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return v4.is_loopback() || v4.is_unspecified();
             }
             false
@@ -364,11 +364,15 @@ pub async fn send_http_request(
     request: HttpRequestOptions,
     mcp_state: State<'_, McpState>,
 ) -> Result<HttpResponsePayload, String> {
-    let mut blocked_ports = Vec::new();
+    // Always block the entire Qollect default MCP loopback port range (38470..=38475)
+    // in addition to any custom configured/live port so SSRF cannot reach local MCP.
+    let mut blocked_ports: Vec<u16> = (38470..=38475).collect();
     {
         let cfg = mcp_state.config.lock().await;
         if let Some(p) = cfg.port {
-            blocked_ports.push(p);
+            if !blocked_ports.contains(&p) {
+                blocked_ports.push(p);
+            }
         }
     }
     let active_server = mcp_state.server.lock().await.clone();
@@ -378,9 +382,6 @@ pub async fn send_http_request(
                 blocked_ports.push(active_port);
             }
         }
-    }
-    if blocked_ports.is_empty() {
-        blocked_ports.push(38470);
     }
 
     send_http_request_with_policy(request, blocked_ports).await

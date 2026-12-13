@@ -302,7 +302,7 @@ impl ClipboardRepository {
     }
 
     /// Current schema version. Bump this when adding new migrations.
-    const CURRENT_SCHEMA_VERSION: i64 = 12;
+    const CURRENT_SCHEMA_VERSION: i64 = 13;
 
     async fn init_database(&self) -> Result<(), sqlx::Error> {
         // Schema version table (always created first)
@@ -424,9 +424,38 @@ impl ClipboardRepository {
             self.set_schema_version(12).await?;
             println!("[Schema] migrated to version 12: added covering search rank and partial user_note indexes");
         }
+        if db_version < 13 {
+            self.migrate_v12_to_v13().await?;
+            self.set_schema_version(13).await?;
+            println!("[Schema] migrated to version 13: added cleanup/collector composite indexes and clipboard_fts_map");
+        }
 
         // Always check FTS version and build/upgrade index when needed
         self.migrate_fts_data().await?;
+
+        Ok(())
+    }
+
+    /// V12 -> V13: Add composite indexes aligned with updated_at cleanup queries and collector sync,
+    /// plus O(log N) item_id -> fts_rowid map to eliminate FTS5 UNINDEXED full-table scans on deletes.
+    async fn migrate_v12_to_v13(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_items_cleanup_v2 ON clipboard_items(is_deleted, is_pinned, is_favorite, updated_at, id)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_items_collector_sync ON clipboard_items(is_deleted, created_at)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS clipboard_fts_map (item_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL)",
+        )
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }
@@ -912,6 +941,28 @@ impl ClipboardRepository {
         Ok(exists > 0)
     }
 
+    /// Fast path for inserts where all listed tags are known to exist on the newly inserted active item,
+    /// avoiding N full-table `json_each(tags)` scans per clipboard capture.
+    async fn record_user_tags_present(
+        &self,
+        tags: &HashSet<String>,
+    ) -> Result<(), sqlx::Error> {
+        if tags.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for tag in tags {
+            sqlx::query("INSERT OR REPLACE INTO user_tag_index (tag, updated_at) VALUES (?, ?)")
+                .bind(tag)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn sync_user_tag_index_for_tags(
         &self,
         tags: &HashSet<String>,
@@ -978,8 +1029,7 @@ impl ClipboardRepository {
 
         self.insert_fts(item).await;
         let affected_user_tags = parse_user_tags(item.tags.as_deref());
-        self.sync_user_tag_index_for_tags(&affected_user_tags)
-            .await?;
+        self.record_user_tags_present(&affected_user_tags).await?;
 
         Ok(())
     }
@@ -1650,7 +1700,7 @@ impl ClipboardRepository {
         } else {
             None
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             r#"
             UPDATE clipboard_items SET
@@ -1659,7 +1709,7 @@ impl ClipboardRepository {
                 content_hash = COALESCE(?, content_hash),
                 tags = ?, user_note = ?, code_language = ?, metadata = ?,
                 is_pinned = ?, is_favorite = ?, pinned_at = ?, workbench_id = ?, updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND is_deleted = 0
             "#,
         )
         .bind(should_update_content)
@@ -1783,11 +1833,8 @@ impl ClipboardRepository {
                 .await?
                 .flatten();
 
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::delete_fts_entry_in_tx(&mut tx, id).await?;
         sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
             .bind(id)
             .execute(&mut *tx)
@@ -2019,8 +2066,10 @@ impl ClipboardRepository {
 
         let now = chrono::Utc::now().timestamp();
         let workbench_id = uuid::Uuid::new_v4().to_string();
+        // Use INSERT OR IGNORE so concurrent initializers racing on `idx_workbenches_single_default`
+        // safely resolve to the single authoritative default workbench row.
         sqlx::query(
-            "INSERT INTO workbenches (id, name, is_default, sort_order, created_at, updated_at)
+            "INSERT OR IGNORE INTO workbenches (id, name, is_default, sort_order, created_at, updated_at)
              VALUES (?, ?, 1, 1, ?, ?)",
         )
         .bind(&workbench_id)
@@ -2030,7 +2079,11 @@ impl ClipboardRepository {
         .execute(&self.pool)
         .await?;
 
-        Ok(workbench_id)
+        sqlx::query_scalar::<_, String>(
+            "SELECT id FROM workbenches WHERE is_default = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+        )
+        .fetch_one(&self.pool)
+        .await
     }
 
     pub async fn get_default_workbench(&self) -> Result<Workbench, sqlx::Error> {
@@ -2468,7 +2521,7 @@ impl ClipboardRepository {
             }
         }
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for (idx, id) in normalized.iter().enumerate() {
             sqlx::query("UPDATE clipboard_items SET pin_order = ? WHERE id = ?")
                 .bind((idx as i64) + 1)
@@ -2484,7 +2537,7 @@ impl ClipboardRepository {
     pub async fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().timestamp();
         if favorite {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             sqlx::query(
                 "UPDATE clipboard_items
                  SET favorite_order = CASE
@@ -2558,7 +2611,7 @@ impl ClipboardRepository {
             }
         }
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for (idx, id) in normalized.iter().enumerate() {
             sqlx::query("UPDATE clipboard_items SET favorite_order = ? WHERE id = ?")
                 .bind((idx as i64) + 1)
@@ -2573,29 +2626,52 @@ impl ClipboardRepository {
 
     // ========== Raw Formats CRUD ==========
 
-    /// Insert raw clipboard format data (zstd-compressed) for an item.
+    /// Insert raw clipboard format data (zstd-compressed off the async worker) atomically for an item.
     pub async fn insert_raw_formats(
         &self,
         item_id: &str,
         formats: &[(String, Vec<u8>)],
     ) -> Result<(), sqlx::Error> {
+        if formats.is_empty() {
+            return Ok(());
+        }
+        let owned_formats = formats.to_vec();
+        let compressed_formats = tokio::task::spawn_blocking(move || {
+            owned_formats
+                .into_iter()
+                .map(|(mime_type, data)| {
+                    let compressed =
+                        zstd::encode_all(data.as_slice(), 3).unwrap_or(data);
+                    (mime_type, compressed)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| {
+            sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("zstd compress task failed: {}", e),
+            ))
+        })?;
+
         let now = chrono::Utc::now().timestamp();
-        for (mime_type, data) in formats {
-            let compressed = zstd::encode_all(data.as_slice(), 3).unwrap_or_else(|_| data.clone());
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for (mime_type, compressed) in compressed_formats {
             sqlx::query(
                 "INSERT INTO clipboard_raw_formats (item_id, mime_type, data, created_at) VALUES (?, ?, ?, ?)",
             )
             .bind(item_id)
-            .bind(mime_type)
+            .bind(&mime_type)
             .bind(&compressed)
             .bind(now)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Get raw clipboard format data for an item (zstd-decompressed).
+    /// Get raw clipboard format data for an item (zstd-decompressed off the async worker).
     pub async fn get_raw_formats(
         &self,
         item_id: &str,
@@ -2606,20 +2682,33 @@ impl ClipboardRepository {
                 .fetch_all(&self.pool)
                 .await?;
 
-        let mut results = Vec::new();
-        for (mime_type, compressed) in rows {
-            match zstd::decode_all(compressed.as_slice()) {
-                Ok(decompressed) => results.push((mime_type, decompressed)),
-                Err(_) => {
-                    // Fallback: treat as uncompressed (migration safety)
-                    results.push((mime_type, compressed));
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        tokio::task::spawn_blocking(move || {
+            let mut results = Vec::with_capacity(rows.len());
+            for (mime_type, compressed) in rows {
+                match zstd::decode_all(compressed.as_slice()) {
+                    Ok(decompressed) => results.push((mime_type, decompressed)),
+                    Err(_) => {
+                        // Fallback: treat as uncompressed (migration safety)
+                        results.push((mime_type, compressed));
+                    }
                 }
             }
-        }
-        Ok(results)
+            results
+        })
+        .await
+        .map_err(|e| {
+            sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("zstd decompress task failed: {}", e),
+            ))
+        })
     }
 
-    /// Batch-fetch all raw clipboard formats in a single query (eliminates N+1 queries during export).
+    /// Batch-fetch all raw clipboard formats in a single query (decompressed off the async worker).
     pub async fn get_all_raw_formats_map(
         &self,
     ) -> Result<std::collections::HashMap<String, Vec<(String, Vec<u8>)>>, sqlx::Error> {
@@ -2629,13 +2718,22 @@ impl ClipboardRepository {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut map: std::collections::HashMap<String, Vec<(String, Vec<u8>)>> =
-            std::collections::HashMap::new();
-        for (item_id, mime_type, compressed) in rows {
-            let data = zstd::decode_all(compressed.as_slice()).unwrap_or(compressed);
-            map.entry(item_id).or_default().push((mime_type, data));
-        }
-        Ok(map)
+        tokio::task::spawn_blocking(move || {
+            let mut map: std::collections::HashMap<String, Vec<(String, Vec<u8>)>> =
+                std::collections::HashMap::new();
+            for (item_id, mime_type, compressed) in rows {
+                let data = zstd::decode_all(compressed.as_slice()).unwrap_or(compressed);
+                map.entry(item_id).or_default().push((mime_type, data));
+            }
+            map
+        })
+        .await
+        .map_err(|e| {
+            sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("zstd batch decompress task failed: {}", e),
+            ))
+        })
     }
 
     /// Delete all raw format data for an item.
@@ -2658,10 +2756,40 @@ impl ClipboardRepository {
     // ========== FTS5 Full-Text Search ==========
 
     /// FTS index version — bump this when tokenizer logic or FTS schema changes to trigger rebuild.
-    /// v5: includes `metadata.translation.text` indexing added post-v0.7.16.
-    const FTS_VERSION: i64 = 5;
+    /// v6: adds `clipboard_fts_map(item_id -> fts_rowid)` for O(log N) VACUUM-safe FTS deletes/updates.
+    const FTS_VERSION: i64 = 6;
+
+    async fn delete_fts_entry_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        item_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        let mapped_rowid: Option<i64> =
+            sqlx::query_scalar("SELECT fts_rowid FROM clipboard_fts_map WHERE item_id = ?")
+                .bind(item_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+
+        if let Some(fts_rowid) = mapped_rowid {
+            sqlx::query("DELETE FROM clipboard_fts WHERE rowid = ?")
+                .bind(fts_rowid)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query("DELETE FROM clipboard_fts_map WHERE item_id = ?")
+                .bind(item_id)
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(())
+    }
 
     async fn migrate_fts_data(&self) -> Result<(), sqlx::Error> {
+        // Ensure mapping table exists even on freshly created DBs before FTS rebuild check.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS clipboard_fts_map (item_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL)",
+        )
+        .execute(&self.pool)
+        .await?;
+
         // Track FTS index version in app_config-style pragma
         let _ = sqlx::query(
             "CREATE TABLE IF NOT EXISTS _fts_meta (key TEXT PRIMARY KEY, value INTEGER)",
@@ -2685,6 +2813,9 @@ impl ClipboardRepository {
 
         // Drop and recreate table with latest column definition (includes tag_tokens + prefix index)
         sqlx::query("DROP TABLE IF EXISTS clipboard_fts")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM clipboard_fts_map")
             .execute(&self.pool)
             .await?;
 
@@ -2787,7 +2918,7 @@ impl ClipboardRepository {
                     ))
                 })?;
 
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                 for (
                     id,
                     content_tokens,
@@ -2798,7 +2929,7 @@ impl ClipboardRepository {
                     tag_tokens,
                 ) in &tokenized_rows
                 {
-                    sqlx::query(
+                    let ins_res = sqlx::query(
                         "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens, tag_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     )
                     .bind(id)
@@ -2808,6 +2939,13 @@ impl ClipboardRepository {
                     .bind(title_tokens)
                     .bind(query_tokens)
                     .bind(tag_tokens)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "INSERT OR REPLACE INTO clipboard_fts_map (item_id, fts_rowid) VALUES (?, ?)",
+                    )
+                    .bind(id)
+                    .bind(ins_res.last_insert_rowid())
                     .execute(&mut *tx)
                     .await?;
                 }
@@ -2934,20 +3072,30 @@ impl ClipboardRepository {
     }
 
     async fn update_fts(&self, item: &ClipboardItem) {
-        let (content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens, tag_tokens) =
-            Self::build_fts_tokens(
-                item.content.as_deref(),
-                item.ocr_text.as_deref(),
-                item.user_note.as_deref(),
-                item.metadata.as_deref(),
-                item.tags.as_deref(),
-            );
+        let content_owned = item.content.clone();
+        let ocr_owned = item.ocr_text.clone();
+        let note_owned = item.user_note.clone();
+        let metadata_owned = item.metadata.clone();
+        let tags_owned = item.tags.clone();
+
+        let Ok((content_tokens, ocr_tokens, note_tokens, title_tokens, query_tokens, tag_tokens)) =
+            tokio::task::spawn_blocking(move || {
+                Self::build_fts_tokens(
+                    content_owned.as_deref(),
+                    ocr_owned.as_deref(),
+                    note_owned.as_deref(),
+                    metadata_owned.as_deref(),
+                    tags_owned.as_deref(),
+                )
+            })
+            .await
+        else {
+            eprintln!("[FTS] tokenize blocking task panicked for {}", item.id);
+            return;
+        };
 
         if let Ok(mut tx) = self.pool.begin_with("BEGIN IMMEDIATE").await {
-            let del_res = sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-                .bind(&item.id)
-                .execute(&mut *tx)
-                .await;
+            let del_res = Self::delete_fts_entry_in_tx(&mut tx, &item.id).await;
             let ins_res = sqlx::query(
                 "INSERT INTO clipboard_fts (item_id, content_tokens, ocr_tokens, note_tokens, title_tokens, ai_query_tokens, tag_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
@@ -2960,12 +3108,27 @@ impl ClipboardRepository {
             .bind(&tag_tokens)
             .execute(&mut *tx)
             .await;
-            if del_res.is_ok() && ins_res.is_ok() {
-                if let Err(e) = tx.commit().await {
-                    eprintln!("[FTS] transactional commit failed for {}: {}", item.id, e);
+
+            match (del_res, ins_res) {
+                (Ok(()), Ok(result)) => {
+                    let map_res = sqlx::query(
+                        "INSERT OR REPLACE INTO clipboard_fts_map (item_id, fts_rowid) VALUES (?, ?)",
+                    )
+                    .bind(&item.id)
+                    .bind(result.last_insert_rowid())
+                    .execute(&mut *tx)
+                    .await;
+                    if map_res.is_ok() {
+                        if let Err(e) = tx.commit().await {
+                            eprintln!("[FTS] transactional commit failed for {}: {}", item.id, e);
+                        }
+                    } else {
+                        eprintln!("[FTS] failed to persist clipboard_fts_map for {}", item.id);
+                    }
                 }
-            } else {
-                eprintln!("[FTS] transactional update failed for {}", item.id);
+                _ => {
+                    eprintln!("[FTS] transactional update failed for {}", item.id);
+                }
             }
         }
     }
@@ -3114,10 +3277,7 @@ impl ClipboardRepository {
             if res.rows_affected() == 0 {
                 continue;
             }
-            sqlx::query("DELETE FROM clipboard_fts WHERE item_id = ?")
-                .bind(&id)
-                .execute(&mut **tx)
-                .await?;
+            Self::delete_fts_entry_in_tx(tx, &id).await?;
             sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
                 .bind(&id)
                 .execute(&mut **tx)

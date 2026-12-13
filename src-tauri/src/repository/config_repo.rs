@@ -429,7 +429,7 @@ impl ConfigRepository {
     /// Transactionally purge all stored sensitive integration configs (API keys, SMTP/share/
     /// collector/MCP credentials) and custom workbenches, then checkpoint & VACUUM SQLite.
     pub async fn clear_sensitive_configs_and_workbenches(&self) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "DELETE FROM app_config WHERE key IN (
                 'ai_config',

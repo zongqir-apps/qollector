@@ -69,7 +69,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost asset: http://asset.localhost https://asset.localhost http://127.0.0.1:* http://localhost:* https://*;",
+      "csp": "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost asset: http://asset.localhost https://asset.localhost http://127.0.0.1:* http://localhost:* https://*;",
       "assetProtocol": {
         "enable": true,
         "scope": [
@@ -86,30 +86,16 @@
             "core:window:allow-start-dragging",
             "core:window:allow-set-always-on-top",
             "core:window:allow-minimize",
-            "core:window:allow-maximize",
             "core:window:allow-unmaximize",
             "core:window:allow-close",
             "core:window:allow-toggle-maximize",
             "core:window:allow-set-size",
-            "core:window:allow-inner-size",
-            "core:window:allow-set-min-size",
-            "core:window:allow-get-all-windows",
-            "core:window:allow-unminimize",
             "core:window:allow-show",
             "core:window:allow-set-focus",
             "core:window:allow-hide",
-            "core:window:allow-is-visible",
             "core:window:allow-is-maximized",
-            "core:window:allow-is-minimized",
-            "core:window:allow-cursor-position",
-            "core:window:allow-available-monitors",
-            "global-shortcut:allow-register",
-            "global-shortcut:allow-unregister",
-            "global-shortcut:allow-is-registered",
             "core:event:default",
             "core:app:default",
-            "core:tray:default",
-            "core:menu:default",
             "process:allow-restart",
             "updater:default"
           ]

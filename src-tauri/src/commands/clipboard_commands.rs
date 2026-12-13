@@ -228,7 +228,9 @@ pub async fn open_item(
             } else {
                 format!("https://{}", raw)
             };
-            crate::core::safe_open::open_http_url(&normalized)?;
+            tokio::task::spawn_blocking(move || crate::core::safe_open::open_http_url(&normalized))
+                .await
+                .map_err(|e| format!("Open link task failed: {}", e))??;
         }
         "file" => {
             let target = first_file_target(
@@ -236,7 +238,11 @@ pub async fn open_item(
                     .as_deref()
                     .ok_or_else(|| "File path is empty".to_string())?,
             )?;
-            crate::core::safe_open::open_local_file_safely(&target)?;
+            tokio::task::spawn_blocking(move || {
+                crate::core::safe_open::open_local_file_safely(&target)
+            })
+            .await
+            .map_err(|e| format!("Open file task failed: {}", e))??;
         }
         _ => return Err("Only link and file types can be opened".to_string()),
     };
@@ -246,7 +252,9 @@ pub async fn open_item(
 
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), String> {
-    crate::core::safe_open::open_http_url(&url)
+    tokio::task::spawn_blocking(move || crate::core::safe_open::open_http_url(&url))
+        .await
+        .map_err(|e| format!("Open URL task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -723,28 +731,44 @@ pub async fn reveal_in_folder(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Item not found".to_string())?;
 
-    let canonical = match item.type_.as_str() {
-        "file" => {
-            let target_path = first_file_target(
-                item.content
-                    .as_deref()
-                    .ok_or_else(|| "File path is empty".to_string())?,
-            )?;
-            crate::core::safe_open::canonicalize_non_unc_path(&target_path)?
-        }
-        "image" => {
-            let target_path = image_source_path(&item)?;
-            let canonical = crate::core::safe_open::canonicalize_non_unc_path(&target_path)?;
-            if !crate::core::safe_open::is_path_within_dir(&canonical, manager.image_dir()) {
-                return Err("Image path outside managed image directory".to_string());
-            }
-            canonical
-        }
+    enum RevealTarget {
+        File(String),
+        Image {
+            path: String,
+            image_dir: std::path::PathBuf,
+        },
+    }
+
+    let target = match item.type_.as_str() {
+        "file" => RevealTarget::File(first_file_target(
+            item.content
+                .as_deref()
+                .ok_or_else(|| "File path is empty".to_string())?,
+        )?),
+        "image" => RevealTarget::Image {
+            path: image_source_path(&item)?,
+            image_dir: manager.image_dir().to_path_buf(),
+        },
         _ => return Err("Only file and image types can be revealed".to_string()),
     };
 
-    reveal_path_in_explorer(&canonical)?;
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        let canonical = match target {
+            RevealTarget::File(target_path) => {
+                crate::core::safe_open::canonicalize_non_unc_path(&target_path)?
+            }
+            RevealTarget::Image { path, image_dir } => {
+                let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path)?;
+                if !crate::core::safe_open::is_path_within_dir(&canonical, &image_dir) {
+                    return Err("Image path outside managed image directory".to_string());
+                }
+                canonical
+            }
+        };
+        reveal_path_in_explorer(&canonical)
+    })
+    .await
+    .map_err(|e| format!("Reveal task failed: {}", e))?
 }
 
 fn reveal_path_in_explorer(path: &Path) -> Result<(), String> {
@@ -926,12 +950,15 @@ pub async fn preview_file(
                             match file.take((TEXT_PREVIEW_BYTES + 1) as u64).read_to_end(&mut buf) {
                                 Ok(_) => {
                                     let truncated = buf.len() > TEXT_PREVIEW_BYTES;
-                                    let slice = if truncated {
-                                        &buf[..TEXT_PREVIEW_BYTES]
+                                    let safe_len = if truncated {
+                                        utf8_safe_prefix_len(&buf, TEXT_PREVIEW_BYTES)
                                     } else {
-                                        &buf[..]
+                                        buf.len()
                                     };
-                                    (Some(String::from_utf8_lossy(slice).to_string()), truncated)
+                                    (
+                                        Some(String::from_utf8_lossy(&buf[..safe_len]).to_string()),
+                                        truncated,
+                                    )
                                 }
                                 Err(_) => (None, false),
                             }
@@ -973,20 +1000,57 @@ pub async fn preview_file(
     Ok(data)
 }
 
+fn utf8_safe_prefix_len(buf: &[u8], max_len: usize) -> usize {
+    if buf.len() <= max_len {
+        return buf.len();
+    }
+    let mut end = max_len;
+    let min_end = max_len.saturating_sub(3);
+    while end > min_end && (buf[end] & 0b1100_0000) == 0b1000_0000 {
+        end -= 1;
+    }
+    if (buf[end] & 0b1100_0000) == 0b1000_0000 {
+        max_len
+    } else {
+        end
+    }
+}
+
 #[tauri::command]
 pub async fn open_file_path(path: String) -> Result<(), String> {
-    crate::core::safe_open::open_local_file_safely(&path)
+    tokio::task::spawn_blocking(move || crate::core::safe_open::open_local_file_safely(&path))
+        .await
+        .map_err(|e| format!("Open file task failed: {}", e))?
 }
 
 #[tauri::command]
 pub async fn reveal_file_path(path: String) -> Result<(), String> {
-    let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path)?;
-    reveal_path_in_explorer(&canonical)
+    tokio::task::spawn_blocking(move || {
+        let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path)?;
+        reveal_path_in_explorer(&canonical)
+    })
+    .await
+    .map_err(|e| format!("Reveal file task failed: {}", e))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_safe_prefix_len_never_splits_multibyte_chars() {
+        let s = "a中文😀b";
+        let bytes = s.as_bytes();
+        // 'a' (1) + '中' (3) + '文' (3) + '😀' (4) + 'b' (1) = 12 bytes
+        assert_eq!(utf8_safe_prefix_len(bytes, 1), 1);
+        assert_eq!(utf8_safe_prefix_len(bytes, 2), 1); // mid '中'
+        assert_eq!(utf8_safe_prefix_len(bytes, 3), 1); // mid '中'
+        assert_eq!(utf8_safe_prefix_len(bytes, 4), 4); // exact after '中'
+        assert_eq!(utf8_safe_prefix_len(bytes, 8), 7); // mid '😀'
+        assert_eq!(utf8_safe_prefix_len(bytes, 10), 7); // mid '😀'
+        assert_eq!(utf8_safe_prefix_len(bytes, 11), 11); // exact after '😀'
+        assert_eq!(utf8_safe_prefix_len(&[0x80, 0x80, 0x80, 0x80, 0x80], 4), 4);
+    }
 
     #[test]
     fn clamps_negative_and_excessive_query_limits_safely() {
