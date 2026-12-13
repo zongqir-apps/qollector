@@ -96,13 +96,13 @@ function useShortcutSettings({
   };
 
   const saveShortcutConfig = async (updated, target = null) => {
-    setGeneralConfig(updated);
     setShortcutError('');
     const shortcutValidationError = validateShortcutConfigDraft(updated);
     if (shortcutValidationError) {
       setShortcutError(shortcutValidationError);
       return false;
     }
+    setGeneralConfig(updated);
     try {
       await invoke('update_general_config', { config: updated });
       return true;

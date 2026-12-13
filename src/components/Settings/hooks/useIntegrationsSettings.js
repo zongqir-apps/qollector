@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../../../store/useAppStore';
 
-const normalizeOcrProvider = (provider) => (provider === 'Local' ? 'Native' : provider);
+const SUPPORTED_OCR_PROVIDERS = new Set(['Native', 'Local', 'SiliconFlow', 'DeepSeek']);
+const normalizeOcrProvider = (provider) => (
+  SUPPORTED_OCR_PROVIDERS.has(provider) ? provider : 'Native'
+);
 
 function useIntegrationsSettings({ t, onConfigChange }) {
   const [aiConfig, setAiConfig] = useState({
@@ -67,7 +70,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     smtp_host: '',
     smtp_port: 465,
     encryption: 'tls',
-    allow_insecure_certs: true,
+    allow_insecure_certs: false,
     username: '',
     password: '',
     from_address: '',
@@ -351,7 +354,6 @@ function useIntegrationsSettings({ t, onConfigChange }) {
       const ocrProviderKey = ocrConfig.current_provider.toLowerCase();
       const ocrConfigToSave = {
         ...ocrConfig,
-        enabled: true,
         credentials: {
           ...ocrConfig.credentials,
           [ocrProviderKey]: {
@@ -362,19 +364,30 @@ function useIntegrationsSettings({ t, onConfigChange }) {
         },
       };
 
-      await Promise.all([
-        invoke('update_ai_config', { config: aiConfigToSave }),
-        invoke('update_ocr_config', { config: ocrConfigToSave }),
-        invoke('update_mcp_config', { config: mcpConfig }),
-        invoke('update_collector_config', { config: collectorConfig }),
-        invoke('update_share_config', { config: shareConfig }),
-        invoke('update_email_relay_config', { config: emailRelayConfig }),
-      ]);
+      const saveTasks = [
+        { name: 'AI', run: () => invoke('update_ai_config', { config: aiConfigToSave }) },
+        { name: 'OCR', run: () => invoke('update_ocr_config', { config: ocrConfigToSave }) },
+        { name: 'MCP', run: () => invoke('update_mcp_config', { config: mcpConfig }) },
+        { name: 'Collector', run: () => invoke('update_collector_config', { config: collectorConfig }) },
+        { name: 'Share', run: () => invoke('update_share_config', { config: shareConfig }) },
+        { name: 'Email Relay', run: () => invoke('update_email_relay_config', { config: emailRelayConfig }) },
+      ];
+      const results = await Promise.allSettled(saveTasks.map((task) => task.run()));
+      const failedSections = [];
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          failedSections.push(`${saveTasks[index].name}: ${String(result.reason)}`);
+        }
+      });
 
-      setAiConfig(aiConfigToSave);
-      setOcrConfig(ocrConfigToSave);
-      setCollectorConfig(collectorConfig);
-      useAppStore.getState().setEmailRelayConfig(emailRelayConfig);
+      if (results[0].status === 'fulfilled') setAiConfig(aiConfigToSave);
+      if (results[1].status === 'fulfilled') setOcrConfig(ocrConfigToSave);
+      if (results[3].status === 'fulfilled') setCollectorConfig(collectorConfig);
+      if (results[5].status === 'fulfilled') useAppStore.getState().setEmailRelayConfig(emailRelayConfig);
+
+      if (failedSections.length > 0) {
+        return { success: false, error: failedSections.join('\n') };
+      }
       return { success: true };
     } catch (error) {
       console.error('save integrations config failed:', error);
@@ -413,7 +426,8 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     setOcrTestResult(null);
 
     try {
-      if (ocrConfig.current_provider !== 'Native' && !currentOcrApiKey) {
+      const requiresApiKey = !['Native', 'Local'].includes(ocrConfig.current_provider);
+      if (requiresApiKey && !currentOcrApiKey) {
         console.error('api key is empty');
         setOcrTestResult({ success: false, message: t('settings.ocr.apiKeyRequired') });
         setOcrTesting(false);
@@ -423,6 +437,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
       const providerKey = ocrConfig.current_provider.toLowerCase();
       const testConfig = {
         ...ocrConfig,
+        enabled: true,
         credentials: {
           ...ocrConfig.credentials,
           [providerKey]: {
@@ -432,8 +447,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
           },
         },
       };
-      await invoke('update_ocr_config', { config: testConfig });
-      const available = await invoke('check_ocr_available');
+      const available = await invoke('test_ocr_config', { config: testConfig });
 
       if (available) {
         setOcrTestResult({ success: true, message: t('settings.ocr.testSuccess') });
@@ -497,7 +511,7 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     const urls = {
       SiliconFlow: 'https://api.siliconflow.cn/v1',
       Volcano: 'https://ark.cn-beijing.volces.com/api/v3',
-      Alibaba: 'https://dashscope.aliyuncs.com/api/v1',
+      Alibaba: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
       OpenAI: 'https://api.openai.com/v1',
       Gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
     };
@@ -543,14 +557,8 @@ function useIntegrationsSettings({ t, onConfigChange }) {
     }
   };
 
-  const handleUpdateEmailRelayConfig = async (newConfig) => {
+  const handleUpdateEmailRelayConfig = (newConfig) => {
     setEmailRelayConfig(newConfig);
-    try {
-      await invoke('update_email_relay_config', { config: newConfig });
-      useAppStore.getState().setEmailRelayConfig(newConfig);
-    } catch (err) {
-      console.error('Failed to update email relay config', err);
-    }
   };
 
   const handleEmailRelayTest = async () => {

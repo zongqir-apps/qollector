@@ -84,9 +84,12 @@ export const createFilterActions = (set, get) => ({
   }),
   setSelectedType: (t) => set({ selectedType: t }),
   setSelectedTags: (tags) => set({ selectedTags: tags }),
-  setShowFavoritesOnly: (v) => set((state) => ({
-    showFavoritesOnly: resolveBooleanUpdate(v, state.showFavoritesOnly),
-  })),
+  setShowFavoritesOnly: (v) => set((state) => {
+    const next = resolveBooleanUpdate(v, state.showFavoritesOnly);
+    return next === state.showFavoritesOnly
+      ? { showFavoritesOnly: next }
+      : { showFavoritesOnly: next, selectedItemIds: [] };
+  }),
   setShowTagFilter: (v) => set({ showTagFilter: v }),
   setTagSearchQuery: (q) => set({ tagSearchQuery: q }),
   setSelectedDateRange: (range) => set({ selectedDateRange: range }),

@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 import { buildItemDerivations } from '../../store/modules/itemsIndex';
+import { hydrateItemIfNeeded } from '../../store/modules/itemHydration';
 import {
   isContentOverRenderThreshold,
   getRenderTruncatedContent,
@@ -203,7 +204,7 @@ function PreviewPanelContent({ item }) {
   const shouldShowSaveImageButton = item.type_ === 'image' && !!item.image_paths;
   const assistantSourceText = useMemo(() => {
     if (item.type_ === 'image') {
-      return item.ocr_text || item.content || '';
+      return item.ocr_text || '';
     }
     return item.content || '';
   }, [item.content, item.ocr_text, item.type_]);
@@ -229,7 +230,7 @@ function PreviewPanelContent({ item }) {
   ), [timestampCandidate, i18n.language]);
 
   const activeTransforms = useMemo(() => {
-    if (!item?.content || (item.type_ !== 'text' && item.type_ !== 'code' && !item.code_language)) {
+    if (!item?.content || (item.type_ !== 'text' && item.type_ !== 'code' && item.type_ !== 'link' && !item.code_language)) {
       return [];
     }
     return resolveMatchingTransforms(item.content, { language: i18n.language, code_language: item.code_language });
@@ -435,15 +436,35 @@ function PreviewPanelContent({ item }) {
   }, []);
 
 
-  // 寮€濮嬬紪杈戝唴瀹?
-  const handleStartEditContent = () => {
+  // 开始编辑内容（先确保长文本已完成完整水合，避免截断覆写）
+  const handleStartEditContent = async () => {
     setShowAIAssistant(false);
     cancelNoteEdit();
-    setEditContent(item.content || '');
+    let targetItem = item;
+    if (targetItem?.content_truncated) {
+      try {
+        const hydrated = await hydrateItemIfNeeded(targetItem);
+        if (hydrated?.id === targetItem.id) {
+          targetItem = hydrated;
+          useAppStore.setState((state) => ({
+            previewItem: state.previewItem?.id === hydrated.id
+              ? { ...state.previewItem, ...hydrated }
+              : state.previewItem,
+          }));
+        }
+      } catch (error) {
+        console.error('加载完整内容失败:', error);
+      }
+      if (targetItem?.content_truncated) {
+        showPreviewToast(t('editModal.truncatedReadOnlyHint'));
+        return;
+      }
+    }
+    setEditContent(targetItem?.content || '');
     setIsEditingContent(true);
   };
 
-  // 鍐呭鍖洪敭鐩樹簨浠跺鐞?
+  // 内容区键盘事件处理
   const handleContentKeyDown = (e) => {
     // Ctrl+A / Cmd+A: select only current preview content block, not whole page
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
@@ -546,6 +567,11 @@ function PreviewPanelContent({ item }) {
 
   // 保存内容编辑
   const handleSaveContent = async () => {
+    if (item?.content_truncated) {
+      showPreviewToast(t('editModal.truncatedReadOnlyHint'));
+      setIsEditingContent(false);
+      return;
+    }
     try {
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
@@ -557,7 +583,7 @@ function PreviewPanelContent({ item }) {
       };
       await invoke('update_item', { item: updatedItem });
       useAppStore.setState((state) => {
-        const nextItems = state.items.map((candidate) => (
+        const patchItem = (candidate) => (
           candidate.id === updatedItem.id
             ? {
               ...candidate,
@@ -567,9 +593,14 @@ function PreviewPanelContent({ item }) {
               updated_at: updatedAt,
             }
             : candidate
-        ));
+        );
+        const nextItems = state.items.map(patchItem);
+        const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
+          ? state.compareSourceItems.map(patchItem)
+          : state.compareSourceItems;
         return {
           items: nextItems,
+          compareSourceItems: nextCompareSourceItems,
           ...buildItemDerivations(nextItems),
           previewItem: state.previewItem?.id === updatedItem.id
             ? {
@@ -583,7 +614,7 @@ function PreviewPanelContent({ item }) {
       await useAppStore.getState().loadItems();
       setIsEditingContent(false);
     } catch (error) {
-      console.error('淇濆瓨鍐呭澶辫触:', error);
+      console.error('保存内容失败:', error);
     }
   };
 
@@ -645,6 +676,7 @@ function PreviewPanelContent({ item }) {
   }, [backendUserTags, newTagInput]);
 
   const handleTagInputKeyDown = (itemObj, e) => {
+    if (e.isComposing || e.nativeEvent?.isComposing) return;
     if (e.key === 'Enter' && newTagInput.trim()) {
       addTagToItem(itemObj, newTagInput.trim());
     } else if (e.key === 'Escape') {
@@ -856,6 +888,36 @@ function PreviewPanelContent({ item }) {
       );
     };
 
+    const translation = getTranslationFromMetadata(item.metadata);
+    const renderTranslationCard = () => {
+      if (!translation?.text) return null;
+      return (
+        <div className="preview-translation-card" style={{ marginTop: '12px', padding: '12px 14px', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, color: 'var(--primary-color)' }}>
+              <Languages size={14} />
+              <span>{t('item.translatedText')}</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>({translation.source_lang} ➔ {translation.target_lang})</span>
+            </div>
+            <button
+              type="button"
+              className="preview-trans-copy-btn"
+              onClick={() => {
+                void handleCopyPlainText(translation.text, 'preview');
+                showPreviewToast(t('item.translationCopied'), 1500);
+              }}
+              style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-primary)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+            >
+              <Copy size={11} /> {t('item.copyTranslation')}
+            </button>
+          </div>
+          <div style={{ fontSize: '13px', lineHeight: '1.6', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-primary)' }}>
+            {translation.text}
+          </div>
+        </div>
+      );
+    };
+
     const isMarkdownText = Boolean(
       item.type_ !== 'image' &&
       item.type_ !== 'file' &&
@@ -909,6 +971,7 @@ function PreviewPanelContent({ item }) {
               title={t('item.doubleClickToCopy')}
             />
           </div>
+          {renderTranslationCard()}
         </div>
       );
     }
@@ -975,6 +1038,7 @@ function PreviewPanelContent({ item }) {
           <div
             ref={contentSelectableRef}
             className="preview-code-content"
+            onDoubleClick={handleContentDoubleClick}
             onKeyDown={handleContentKeyDown}
             tabIndex={0}
             title={t('item.doubleClickToCopy')}
@@ -984,6 +1048,7 @@ function PreviewPanelContent({ item }) {
             </Suspense>
             {renderTruncationNotice()}
           </div>
+          {renderTranslationCard()}
         </div>
       );
     }
@@ -1031,6 +1096,7 @@ function PreviewPanelContent({ item }) {
               <div className="preview-ocr-content">{item.ocr_text}</div>
             </div>
           )}
+          {renderTranslationCard()}
         </div>
       );
     }
@@ -1051,7 +1117,6 @@ function PreviewPanelContent({ item }) {
         </div>
       );
     }
-    const translation = getTranslationFromMetadata(item.metadata);
     const PreviewableIcon = previewableRule?.icon;
     return (
       <div className="preview-text-wrapper">
@@ -1121,31 +1186,7 @@ function PreviewPanelContent({ item }) {
           {safeContentToRender}
         </div>
         {renderTruncationNotice()}
-        {translation && (
-          <div className="preview-translation-card" style={{ marginTop: '12px', padding: '12px 14px', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, color: 'var(--primary-color)' }}>
-                <Languages size={14} />
-                <span>{t('item.translatedText')}</span>
-                <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>({translation.source_lang} ➔ {translation.target_lang})</span>
-              </div>
-              <button
-                type="button"
-                className="preview-trans-copy-btn"
-                onClick={() => {
-                  void handleCopyPlainText(translation.text, 'preview');
-                  showPreviewToast(t('item.translationCopied'), 1500);
-                }}
-                style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-primary)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-              >
-                <Copy size={11} /> {t('item.copyTranslation')}
-              </button>
-            </div>
-            <div style={{ fontSize: '13px', lineHeight: '1.6', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-primary)' }}>
-              {translation.text}
-            </div>
-          </div>
-        )}
+        {renderTranslationCard()}
       </div>
     );
   };
@@ -1508,7 +1549,14 @@ function PreviewPanelContent({ item }) {
               {shouldShowAIButton && (
                 <button
                   className="preview-tool-btn"
-                  onClick={() => generateAITags(item)}
+                  onClick={async () => {
+                    try {
+                      await generateAITags(item);
+                    } catch (error) {
+                      const msg = typeof error === 'string' ? error : String(error?.message || error || 'Unknown error');
+                      showPreviewToast(t('item.aiTagFailed', { error: msg }), 3000);
+                    }
+                  }}
                   disabled={generatingAI === item.id}
                 >
                   <Sparkles size={14} />

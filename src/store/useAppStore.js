@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import i18n from '../i18n';
 import { applyAccentColor } from '../hooks/useTheme';
 import {
   createBaseState,
@@ -54,6 +55,19 @@ const useAppStore = create((set, get) => ({
     set,
     invoke,
     applyAccentColor,
+    onLanguageSync: (lang) => {
+      if (lang !== 'zh-CN' && lang !== 'en-US') return;
+      if (i18n.language !== lang) {
+        i18n.changeLanguage(lang);
+      }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem('language', lang);
+        } catch {
+          // Ignore storage failures.
+        }
+      }
+    },
     clearHistorySnapshot,
     supportsAutoPasteOnDoubleClick: SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK,
     supportsCopyOnSelect: SUPPORTS_COPY_ON_SELECT,

@@ -259,6 +259,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
 
   const handleSave = useCallback(async () => {
     if (savePending || saveContinuePending) return;
+    if (mode === 'new' && !String(content || '').trim()) return;
     setSavePending(true);
     try {
       await Promise.resolve(onSave({
@@ -297,8 +298,20 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     }
   }, [content, saveContinuePending, savePending]);
 
+  useEffect(() => {
+    const onGlobalKeyDown = (e) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !e.nativeEvent?.isComposing) {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [onCancel]);
+
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && e.ctrlKey) {
+    if (e.isComposing || e.nativeEvent?.isComposing) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       void handleSave();
     } else if (e.key === 'Escape') {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import DiagnosticsDoctorCard from './DiagnosticsDoctorCard';
 
@@ -36,6 +36,20 @@ function DataSecurityDataSection({
   clearDataResult,
 }) {
   const [cleanupConfigError, setCleanupConfigError] = useState('');
+  const [maxItemsDraft, setMaxItemsDraft] = useState(
+    () => String(generalConfig.cleanup_max_items ?? 50000),
+  );
+  const [maxAgeDaysDraft, setMaxAgeDaysDraft] = useState(
+    () => String(generalConfig.cleanup_max_age_days ?? 90),
+  );
+
+  useEffect(() => {
+    setMaxItemsDraft(String(generalConfig.cleanup_max_items ?? 50000));
+  }, [generalConfig.cleanup_max_items]);
+
+  useEffect(() => {
+    setMaxAgeDaysDraft(String(generalConfig.cleanup_max_age_days ?? 90));
+  }, [generalConfig.cleanup_max_age_days]);
 
   const persistCleanupConfig = useCallback((updated) => {
     const previous = generalConfig;
@@ -48,6 +62,30 @@ function DataSecurityDataSection({
       setCleanupConfigError(message);
     });
   }, [generalConfig, setGeneralConfig]);
+
+  const commitMaxItemsDraft = useCallback(() => {
+    const fallback = generalConfig.cleanup_max_items ?? 50000;
+    const parsed = parseInt(maxItemsDraft.trim(), 10);
+    const nextValue = Number.isFinite(parsed)
+      ? Math.max(100, Math.min(999999, parsed))
+      : fallback;
+    setMaxItemsDraft(String(nextValue));
+    if (nextValue !== generalConfig.cleanup_max_items) {
+      persistCleanupConfig({ ...generalConfig, cleanup_max_items: nextValue });
+    }
+  }, [generalConfig, maxItemsDraft, persistCleanupConfig]);
+
+  const commitMaxAgeDaysDraft = useCallback(() => {
+    const fallback = generalConfig.cleanup_max_age_days ?? 90;
+    const parsed = parseInt(maxAgeDaysDraft.trim(), 10);
+    const nextValue = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(3650, parsed))
+      : fallback;
+    setMaxAgeDaysDraft(String(nextValue));
+    if (nextValue !== generalConfig.cleanup_max_age_days) {
+      persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: nextValue });
+    }
+  }, [generalConfig, maxAgeDaysDraft, persistCleanupConfig]);
 
   return (
     <div className="settings-content domain-section">
@@ -76,10 +114,16 @@ function DataSecurityDataSection({
                 type="number"
                 min={100}
                 max={999999}
-                value={generalConfig.cleanup_max_items}
+                value={maxItemsDraft}
                 onChange={(e) => {
-                  const value = Math.max(100, Math.min(999999, parseInt(e.target.value, 10) || 100));
-                  persistCleanupConfig({ ...generalConfig, cleanup_max_items: value });
+                  setMaxItemsDraft(e.target.value);
+                }}
+                onBlur={commitMaxItemsDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitMaxItemsDraft();
+                  }
                 }}
                 onWheel={(e) => {
                   e.preventDefault();
@@ -94,6 +138,7 @@ function DataSecurityDataSection({
                     deltaY: e.deltaY,
                   });
                   if (value === currentValue) return;
+                  setMaxItemsDraft(String(value));
                   persistCleanupConfig({ ...generalConfig, cleanup_max_items: value });
                 }}
                 className="setting-input compact"
@@ -107,10 +152,16 @@ function DataSecurityDataSection({
                 type="number"
                 min={1}
                 max={3650}
-                value={generalConfig.cleanup_max_age_days}
+                value={maxAgeDaysDraft}
                 onChange={(e) => {
-                  const value = Math.max(1, Math.min(3650, parseInt(e.target.value, 10) || 90));
-                  persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: value });
+                  setMaxAgeDaysDraft(e.target.value);
+                }}
+                onBlur={commitMaxAgeDaysDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitMaxAgeDaysDraft();
+                  }
                 }}
                 onWheel={(e) => {
                   e.preventDefault();
@@ -124,6 +175,7 @@ function DataSecurityDataSection({
                     deltaY: e.deltaY,
                   });
                   if (value === currentValue) return;
+                  setMaxAgeDaysDraft(String(value));
                   persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: value });
                 }}
                 className="setting-input compact"

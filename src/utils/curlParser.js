@@ -14,9 +14,81 @@ export function isCurlCommand(text) {
   return /^(?:[\w_]+=\S+\s+)*curl(?:\.exe)?(?:\s+|$)/i.test(trimmed);
 }
 
+const CMD_ESCAPE_CHARS = new Set(['"', '&', '|', '<', '>', '^', '%', '{', '}', '\\', ' ', '!', ';', '=', '(', ')']);
+
+const FLAGS_WITH_VALUE = new Set([
+  '-o', '--output',
+  '-x', '--proxy',
+  '-U', '--proxy-user',
+  '--connect-timeout',
+  '-m', '--max-time',
+  '--max-redirs',
+  '--cacert',
+  '--capath',
+  '--cert',
+  '--key',
+  '--resolve',
+  '--interface',
+  '-c', '--cookie-jar',
+  '-w', '--write-out',
+  '-F', '--form', '--form-string',
+  '-T', '--upload-file',
+  '-K', '--config',
+  '--retry', '--retry-delay', '--retry-max-time',
+  '--limit-rate',
+  '--ciphers', '--tls-max', '--pinnedpubkey',
+  '-E', '--engine',
+  '-D', '--dump-header',
+  '--unix-socket',
+  '--noproxy',
+]);
+
+function decodeAnsiCEscape(source, index) {
+  const ch = source[index];
+  switch (ch) {
+    case 'n': return { value: '\n', nextIndex: index };
+    case 'r': return { value: '\r', nextIndex: index };
+    case 't': return { value: '\t', nextIndex: index };
+    case 'b': return { value: '\b', nextIndex: index };
+    case 'f': return { value: '\f', nextIndex: index };
+    case 'v': return { value: '\v', nextIndex: index };
+    case '\\': return { value: '\\', nextIndex: index };
+    case '\'': return { value: '\'', nextIndex: index };
+    case '"': return { value: '"', nextIndex: index };
+    case 'x': {
+      const hex = source.slice(index + 1, index + 3);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        return { value: String.fromCharCode(parseInt(hex, 16)), nextIndex: index + 2 };
+      }
+      return { value: 'x', nextIndex: index };
+    }
+    case 'u': {
+      const hex = source.slice(index + 1, index + 5);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        return { value: String.fromCharCode(parseInt(hex, 16)), nextIndex: index + 4 };
+      }
+      return { value: 'u', nextIndex: index };
+    }
+    default:
+      return { value: ch, nextIndex: index };
+  }
+}
+
+function encodeBase64Utf8(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  if (typeof globalThis.btoa === 'function') {
+    return globalThis.btoa(binary);
+  }
+  throw new Error('Base64 encoder unavailable');
+}
+
 /**
  * Tokenizes a shell command string, respecting single/double quotes,
- * line continuations (\ and ^), and escaped characters.
+ * bash ANSI-C `$'...'` quotes, line continuations (\ and ^), and cmd/bash escapes.
  * @param {string} commandText
  * @returns {string[]}
  */
@@ -24,13 +96,15 @@ export function tokenizeShellCommand(commandText) {
   if (!commandText) return [];
 
   // Normalize Windows cmd `^` and bash `\` line continuations
-  let normalized = commandText
+  const normalized = commandText
     .replace(/\^\r?\n/g, ' ')
     .replace(/\\\r?\n/g, ' ');
 
   const tokens = [];
   let currentToken = '';
+  let hasToken = false;
   let inSingleQuote = false;
+  let inAnsiCQuote = false;
   let inDoubleQuote = false;
   let isEscaped = false;
 
@@ -38,8 +112,33 @@ export function tokenizeShellCommand(commandText) {
     const char = normalized[i];
 
     if (isEscaped) {
-      currentToken += char;
+      if (inAnsiCQuote) {
+        const decoded = decodeAnsiCEscape(normalized, i);
+        currentToken += decoded.value;
+        i = decoded.nextIndex;
+      } else if (char === '^' && normalized[i + 1] === '"') {
+        // Windows cmd escaped quote sequence `\^"` -> literal `"`
+        currentToken += '"';
+        i += 1;
+      } else {
+        currentToken += char;
+      }
+      hasToken = true;
       isEscaped = false;
+      continue;
+    }
+
+    if (inAnsiCQuote) {
+      if (char === '\\') {
+        isEscaped = true;
+        continue;
+      }
+      if (char === '\'') {
+        inAnsiCQuote = false;
+        continue;
+      }
+      currentToken += char;
+      hasToken = true;
       continue;
     }
 
@@ -48,28 +147,74 @@ export function tokenizeShellCommand(commandText) {
       continue;
     }
 
+    // Windows cmd caret escapes (Chrome "Copy as cURL (cmd)"):
+    // `^\^"` is a literal quote inside a quoted argument;
+    // `^"` opens/closes a cmd-quoted argument;
+    // `^{`, `^}`, `^&`, `^%`, `^^`, etc. escape cmd metacharacters.
+    if (char === '^' && !inSingleQuote && i + 1 < normalized.length) {
+      if (
+        normalized[i + 1] === '\\'
+        && normalized[i + 2] === '^'
+        && normalized[i + 3] === '"'
+      ) {
+        currentToken += '"';
+        hasToken = true;
+        i += 3;
+        continue;
+      }
+      if (normalized[i + 1] === '"') {
+        inDoubleQuote = !inDoubleQuote;
+        hasToken = true;
+        i += 1;
+        continue;
+      }
+      if (CMD_ESCAPE_CHARS.has(normalized[i + 1])) {
+        currentToken += normalized[i + 1];
+        hasToken = true;
+        i += 1;
+        continue;
+      }
+    }
+
+    // Bash ANSI-C quoting: $'...'
+    if (
+      char === '$'
+      && !inSingleQuote
+      && !inDoubleQuote
+      && normalized[i + 1] === '\''
+    ) {
+      inAnsiCQuote = true;
+      hasToken = true;
+      i += 1;
+      continue;
+    }
+
     if (char === '\'' && !inDoubleQuote) {
       inSingleQuote = !inSingleQuote;
+      hasToken = true;
       continue;
     }
 
     if (char === '"' && !inSingleQuote) {
       inDoubleQuote = !inDoubleQuote;
+      hasToken = true;
       continue;
     }
 
     if (/\s/.test(char) && !inSingleQuote && !inDoubleQuote) {
-      if (currentToken.length > 0) {
+      if (hasToken) {
         tokens.push(currentToken);
         currentToken = '';
+        hasToken = false;
       }
       continue;
     }
 
     currentToken += char;
+    hasToken = true;
   }
 
-  if (currentToken.length > 0) {
+  if (hasToken) {
     tokens.push(currentToken);
   }
 
@@ -99,27 +244,45 @@ export function parseCurl(curlText) {
   const headers = [];
   const bodyParts = [];
   let userAuth = '';
+  let userAgent = '';
+  let referer = '';
   const cookieParts = [];
+  const positionalTokens = [];
+
+  const pushHeaderFromString = (headerStr) => {
+    const colonIdx = headerStr.indexOf(':');
+    if (colonIdx > 0) {
+      const name = headerStr.slice(0, colonIdx).trim();
+      const value = headerStr.slice(colonIdx + 1).trim();
+      headers.push({ name, value });
+    }
+  };
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+
+    if (arg === '--') {
+      for (let j = i + 1; j < args.length; j += 1) {
+        positionalTokens.push(args[j]);
+        if (!url) url = args[j];
+      }
+      break;
+    }
 
     if (arg === '-X' || arg === '--request') {
       if (i + 1 < args.length) {
         method = args[++i].toUpperCase();
       }
-    } else if (arg.startsWith('-X')) {
+    } else if (arg.startsWith('--request=')) {
+      method = arg.slice('--request='.length).toUpperCase();
+    } else if (arg.startsWith('-X') && arg.length > 2) {
       method = arg.slice(2).toUpperCase();
     } else if (arg === '-H' || arg === '--header') {
       if (i + 1 < args.length) {
-        const headerStr = args[++i];
-        const colonIdx = headerStr.indexOf(':');
-        if (colonIdx > 0) {
-          const name = headerStr.slice(0, colonIdx).trim();
-          const value = headerStr.slice(colonIdx + 1).trim();
-          headers.push({ name, value });
-        }
+        pushHeaderFromString(args[++i]);
       }
+    } else if (arg.startsWith('--header=')) {
+      pushHeaderFromString(arg.slice('--header='.length));
     } else if (
       arg === '-d' ||
       arg === '--data' ||
@@ -131,15 +294,35 @@ export function parseCurl(curlText) {
       if (i + 1 < args.length) {
         bodyParts.push(args[++i]);
       }
+    } else if (/^--data(?:-(?:raw|binary|ascii|urlencode))?=/.test(arg)) {
+      const eqIdx = arg.indexOf('=');
+      bodyParts.push(arg.slice(eqIdx + 1));
     } else if (arg === '-u' || arg === '--user') {
       if (i + 1 < args.length) {
         userAuth = args[++i];
       }
+    } else if (arg.startsWith('--user=')) {
+      userAuth = arg.slice('--user='.length);
+    } else if (arg === '-A' || arg === '--user-agent') {
+      if (i + 1 < args.length) {
+        userAgent = args[++i];
+      }
+    } else if (arg.startsWith('--user-agent=')) {
+      userAgent = arg.slice('--user-agent='.length);
+    } else if (arg === '-e' || arg === '--referer') {
+      if (i + 1 < args.length) {
+        referer = args[++i];
+      }
+    } else if (arg.startsWith('--referer=')) {
+      referer = arg.slice('--referer='.length);
     } else if (arg === '-b' || arg === '--cookie') {
       if (i + 1 < args.length) {
         const nextCookie = args[++i].trim();
         if (nextCookie) cookieParts.push(nextCookie);
       }
+    } else if (arg.startsWith('--cookie=')) {
+      const nextCookie = arg.slice('--cookie='.length).trim();
+      if (nextCookie) cookieParts.push(nextCookie);
     } else if (arg.startsWith('-b') && arg.length > 2) {
       const nextCookie = arg.slice(2).trim();
       if (nextCookie) cookieParts.push(nextCookie);
@@ -147,18 +330,27 @@ export function parseCurl(curlText) {
       if (i + 1 < args.length) {
         url = args[++i];
       }
-    } else if (
-      !arg.startsWith('-') &&
-      !url &&
-      (arg.startsWith('http://') || arg.startsWith('https://') || arg.includes('.'))
-    ) {
-      url = arg;
+    } else if (arg.startsWith('--url=')) {
+      url = arg.slice('--url='.length);
+    } else if (FLAGS_WITH_VALUE.has(arg)) {
+      // Skip value belonging to a non-URL option (e.g. -o out.json, -x proxy:8080)
+      if (i + 1 < args.length) {
+        i += 1;
+      }
+    } else if (!arg.startsWith('-')) {
+      positionalTokens.push(arg);
+      if (
+        !url
+        && (/^https?:\/\//i.test(arg) || arg.includes('.') || /^localhost(?::\d+)?(?:\/|$)/i.test(arg))
+      ) {
+        url = arg;
+      }
     }
   }
 
   if (!url) {
-    // Fallback: look for first token containing http
-    const candidate = args.find(a => !a.startsWith('-') && (a.startsWith('http://') || a.startsWith('https://')));
+    // Fallback: look for first positional token containing http(s)
+    const candidate = positionalTokens.find(a => /^https?:\/\//i.test(a)) || positionalTokens[0];
     if (candidate) {
       url = candidate;
     }
@@ -166,10 +358,18 @@ export function parseCurl(curlText) {
 
   if (!url) return null;
 
-  // Handle Basic Auth if -u was provided
+  // Handle User-Agent / Referer flags if not already explicitly provided via -H
+  if (userAgent && !headers.some(h => h.name.toLowerCase() === 'user-agent')) {
+    headers.push({ name: 'User-Agent', value: userAgent });
+  }
+  if (referer && !headers.some(h => h.name.toLowerCase() === 'referer')) {
+    headers.push({ name: 'Referer', value: referer });
+  }
+
+  // Handle Basic Auth if -u was provided (UTF-8 safe)
   if (userAuth && !headers.some(h => h.name.toLowerCase() === 'authorization')) {
     try {
-      const encoded = btoa(userAuth);
+      const encoded = encodeBase64Utf8(userAuth);
       headers.push({ name: 'Authorization', value: `Basic ${encoded}` });
     } catch {
       // ignore base64 encoding error
@@ -196,11 +396,12 @@ export function parseCurl(curlText) {
     }
   }
 
-  // Parse URL details
+  // Parse URL details (and normalize scheme-less URLs to https:// so HTTP runner can execute them)
   let host = '';
   let pathname = '';
   let origin = '';
   const queryParams = [];
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url);
 
   try {
     const parsedUrl = new URL(url);
@@ -211,17 +412,23 @@ export function parseCurl(curlText) {
       queryParams.push({ key, value: val });
     });
   } catch {
-    // If URL is missing protocol, try with https://
-    try {
-      const parsedUrl = new URL(`https://${url}`);
-      host = parsedUrl.host;
-      pathname = parsedUrl.pathname;
-      origin = parsedUrl.origin;
-      parsedUrl.searchParams.forEach((val, key) => {
-        queryParams.push({ key, value: val });
-      });
-    } catch {
-      // fallback simple extract
+    if (!hasExplicitScheme) {
+      try {
+        const normalizedUrl = `https://${url}`;
+        const parsedUrl = new URL(normalizedUrl);
+        url = normalizedUrl;
+        host = parsedUrl.host;
+        pathname = parsedUrl.pathname;
+        origin = parsedUrl.origin;
+        parsedUrl.searchParams.forEach((val, key) => {
+          queryParams.push({ key, value: val });
+        });
+      } catch {
+        // fallback simple extract
+        host = url.split('/')[0] || '';
+        pathname = url.slice(host.length) || '/';
+      }
+    } else {
       host = url.split('/')[0] || '';
       pathname = url.slice(host.length) || '/';
     }

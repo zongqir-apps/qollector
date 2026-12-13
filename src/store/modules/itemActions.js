@@ -229,13 +229,15 @@ export const createItemActions = (set, get) => ({
 
   generateAITags: async (item) => {
     const itemForAI = await hydrateItemIfNeeded(item);
-    if (!itemForAI?.content) return;
+    const targetText = itemForAI?.type_ === 'image' ? itemForAI?.ocr_text : itemForAI?.content;
+    if (!targetText || !String(targetText).trim()) return;
     set({ generatingAI: itemForAI.id });
     try {
-      await generateAITagsForItem(itemForAI);
+      await generateAITagsForItem({ ...itemForAI, content: targetText });
       await get().loadItems();
     } catch (error) {
       console.error('AI 标签生成失败:', error);
+      throw error;
     } finally {
       set({ generatingAI: null });
     }
@@ -246,8 +248,14 @@ export const createItemActions = (set, get) => ({
     set({ ocrProcessing: item.id });
     try {
       if (!item?.image_paths) return null;
-      const paths = JSON.parse(item.image_paths);
-      const imagePath = paths?.raw || paths?.original;
+      let imagePath = null;
+      try {
+        const paths = JSON.parse(item.image_paths);
+        imagePath = paths?.original || paths?.raw || null;
+      } catch {
+        const plain = String(item.image_paths).trim();
+        imagePath = plain || null;
+      }
       if (!imagePath) return null;
       const text = await invoke('recognize_and_update', { itemId: item.id, imagePath });
       const currentPreview = get().previewItem;

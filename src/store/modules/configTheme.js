@@ -2,6 +2,7 @@ export const createLoadConfigsAction = ({
   set,
   invoke,
   applyAccentColor,
+  onLanguageSync,
   clearHistorySnapshot,
   supportsAutoPasteOnDoubleClick,
   supportsCopyOnSelect,
@@ -17,13 +18,20 @@ export const createLoadConfigsAction = ({
   );
 
   try {
-    const [aiConfig, ocrConfig, generalConfig, hasLockRaw, emailRelayConfig] = await Promise.all([
+    const [aiConfig, ocrConfig, generalConfig, lockStatusRaw, emailRelayConfig] = await Promise.all([
       safeInvoke('get_ai_config', null),
       safeInvoke('get_ocr_config', null),
       safeInvoke('get_general_config', null),
-      safeInvoke('has_lock_password', null),
+      safeInvoke('get_lock_status', null),
       safeInvoke('get_email_relay_config', null),
     ]);
+
+    const hasLockStatusObj = lockStatusRaw && typeof lockStatusRaw === 'object'
+      && typeof lockStatusRaw.has_password === 'boolean'
+      && typeof lockStatusRaw.is_locked === 'boolean';
+    const hasLockRaw = hasLockStatusObj
+      ? lockStatusRaw.has_password
+      : await safeInvoke('has_lock_password', null);
 
     const hasPasswordResolved = hasLockRaw === null ? null : Boolean(hasLockRaw);
     if (hasPasswordResolved === true) {
@@ -44,12 +52,16 @@ export const createLoadConfigsAction = ({
       const effectiveHasPassword = hasPasswordResolved === null
         ? state.hasPassword
         : hasPasswordResolved;
-      // Only lock automatically during initial startup hydration; do NOT immediately lock out
-      // an already-unlocked user who just enabled a lock password in Settings.
+      // Prefer authoritative backend lock state when available (prevents reload desync);
+      // otherwise only auto-lock on initial startup hydration, and fail closed if lock check failed.
       const isInitialHydration = !state.lockStatusLoaded;
-      const effectiveIsLocked = effectiveHasPassword
-        ? (isInitialHydration ? true : state.isLocked)
-        : false;
+      const effectiveIsLocked = hasLockStatusObj
+        ? Boolean(lockStatusRaw.is_locked)
+        : hasPasswordResolved === null
+          ? state.isLocked
+          : effectiveHasPassword
+            ? (isInitialHydration ? true : state.isLocked)
+            : false;
       nextLocked = effectiveIsLocked;
 
       const effectiveEmailConfig = emailRelayConfig || state.emailRelayConfig || null;
@@ -97,6 +109,13 @@ export const createLoadConfigsAction = ({
 
     if (generalConfig && typeof applyAccentColor === 'function') {
       applyAccentColor(generalConfig.accent_color || 'blue');
+    }
+
+    if (
+      generalConfig?.language
+      && typeof onLanguageSync === 'function'
+    ) {
+      onLanguageSync(generalConfig.language);
     }
 
     return { locked: nextLocked };

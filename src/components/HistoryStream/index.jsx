@@ -208,7 +208,6 @@ function HistoryStream({ style }) {
   const autoCleanupEnabled = useAppStore(s => s.autoCleanupEnabled);
   const cleanupMaxItems = useAppStore(s => s.cleanupMaxItems);
   const cleanupMaxAgeDays = useAppStore(s => s.cleanupMaxAgeDays);
-  const startupFavoritesViewEnabled = useAppStore(s => s.startupFavoritesViewEnabled);
   const itemsRevision = useAppStore(s => s.itemsRevision);
   const itemsById = useAppStore(s => s.itemsById);
   const isOrderLocked = useAppStore(s => s.isOrderLocked);
@@ -331,8 +330,13 @@ function HistoryStream({ style }) {
   const [backendSearchResults, setBackendSearchResults] = useState(null);
   const [backendSearchError, setBackendSearchError] = useState('');
   const [backendSearchRefreshNonce, setBackendSearchRefreshNonce] = useState(0);
-  const [searchResultLimit, setSearchResultLimit] = useState(HISTORY_SEARCH_PAGE_SIZE);
+  const [searchPagination, setSearchPagination] = useState(() => ({
+    request: null,
+    limit: HISTORY_SEARCH_PAGE_SIZE,
+  }));
   const [isSearching, setIsSearching] = useState(false);
+  const [collectionSelectedType, setCollectionSelectedType] = useState('all');
+  const [collectionFilterStatus, setCollectionFilterStatus] = useState({ busy: false, error: '' });
   const [backendUserTags, setBackendUserTags] = useState([]);
   const [debouncedTagSearchQuery, setDebouncedTagSearchQuery] = useState('');
   const [timeTick, setTimeTick] = useState(() => Date.now());
@@ -434,9 +438,9 @@ function HistoryStream({ style }) {
     i18n.language,
   ]);
 
-  useEffect(() => {
-    setSearchResultLimit(HISTORY_SEARCH_PAGE_SIZE);
-  }, [backendSearchRequest]);
+  const effectiveSearchLimit = searchPagination.request === backendSearchRequest
+    ? searchPagination.limit
+    : HISTORY_SEARCH_PAGE_SIZE;
 
   useEffect(() => {
     // CollectionBoard owns its own decoupled backend filter query; skip duplicate query in collection mode.
@@ -448,7 +452,7 @@ function HistoryStream({ style }) {
     }
     let cancelled = false;
     setIsSearching(true);
-    searchItems(backendSearchRequest.query, searchResultLimit, backendSearchRequest.filters)
+    searchItems(backendSearchRequest.query, effectiveSearchLimit, backendSearchRequest.filters)
       .then((results) => {
         if (!cancelled) {
           setBackendSearchResults(Array.isArray(results) ? results : []);
@@ -467,7 +471,7 @@ function HistoryStream({ style }) {
         if (!cancelled) setIsSearching(false);
       });
     return () => { cancelled = true; };
-  }, [showFavoritesOnly, backendSearchRequest, searchResultLimit, itemsRevision, backendSearchRefreshNonce, t]);
+  }, [showFavoritesOnly, backendSearchRequest, effectiveSearchLimit, itemsRevision, backendSearchRefreshNonce, t]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -556,13 +560,9 @@ function HistoryStream({ style }) {
   }, [allTags, tagSearchQuery]);
 
   useEffect(() => {
-    if (!showFavoritesOnly || selectedTags.length === 0) return;
-    setSelectedTags([]);
-  }, [showFavoritesOnly, selectedTags.length, setSelectedTags]);
-
-  useEffect(() => {
     if (isCollectionMode) return;
     setCollectionVisibleItems([]);
+    setCollectionFilterStatus({ busy: false, error: '' });
   }, [isCollectionMode]);
 
   const activeFilterView = useMemo(() => (
@@ -1370,6 +1370,7 @@ function HistoryStream({ style }) {
     focusedIndex,
     setFocusedIndex,
     isMiniMode,
+    isCollectionMode,
     setPanelMode,
     handleCopy,
     handleCopyAndAutoPaste,
@@ -1398,15 +1399,18 @@ function HistoryStream({ style }) {
       if (
         !isSearching
         && Array.isArray(backendSearchResults)
-        && backendSearchResults.length >= searchResultLimit
-        && searchResultLimit < HISTORY_SEARCH_MAX_LIMIT
+        && backendSearchResults.length >= effectiveSearchLimit
+        && effectiveSearchLimit < HISTORY_SEARCH_MAX_LIMIT
       ) {
-        setSearchResultLimit((prev) => Math.min(HISTORY_SEARCH_MAX_LIMIT, prev + HISTORY_SEARCH_PAGE_SIZE));
+        setSearchPagination({
+          request: backendSearchRequest,
+          limit: Math.min(HISTORY_SEARCH_MAX_LIMIT, effectiveSearchLimit + HISTORY_SEARCH_PAGE_SIZE),
+        });
       }
       return;
     }
     loadMore();
-  }, [backendSearchRequest.shouldQueryBackend, backendSearchResults, isSearching, searchResultLimit, loadMore]);
+  }, [backendSearchRequest, backendSearchResults, isSearching, effectiveSearchLimit, loadMore]);
 
   const handleRangeChanged = useCallback((range) => {
     const nextStart = Number(range?.startIndex);
@@ -1586,8 +1590,8 @@ function HistoryStream({ style }) {
     },
     onClearRecentSearches: isCollectionMode ? clearCollectionRecentSearches : clearHistoryRecentSearches,
     onRemoveRecentSearch: isCollectionMode ? removeCollectionRecentSearch : removeHistoryRecentSearch,
-    selectedType,
-    onTypeChange: setSelectedType,
+    selectedType: isCollectionMode ? collectionSelectedType : selectedType,
+    onTypeChange: isCollectionMode ? setCollectionSelectedType : setSelectedType,
     showFavoritesOnly,
     onToggleFavorites: handleToggleFavoritesOnly,
     isMiniMode,
@@ -1604,8 +1608,8 @@ function HistoryStream({ style }) {
     onOpenSettings: handleOpenSettingsPanel,
     onSearchKeyDown: handleSearchInputKeyDown,
     resultCount: contextMenuItems.length,
-    filterBusy: isSearching,
-    filterError: backendSearchError,
+    filterBusy: isCollectionMode ? collectionFilterStatus.busy : isSearching,
+    filterError: isCollectionMode ? collectionFilterStatus.error : backendSearchError,
   }), [
     activeTopSearchQuery,
     setSearchQuery,
@@ -1618,6 +1622,7 @@ function HistoryStream({ style }) {
     removeHistoryRecentSearch,
     removeCollectionRecentSearch,
     isCollectionMode,
+    collectionSelectedType,
     selectedType,
     setSelectedType,
     showFavoritesOnly,
@@ -1636,28 +1641,27 @@ function HistoryStream({ style }) {
     handleOpenSettingsPanel,
     handleSearchInputKeyDown,
     contextMenuItems.length,
+    collectionFilterStatus.busy,
+    collectionFilterStatus.error,
     isSearching,
     backendSearchError,
   ]);
 
-  const isCalmPresetActive = startupFavoritesViewEnabled
-    && autoCleanupEnabled
-    && Number(cleanupMaxAgeDays) === 7
-    && Number(cleanupMaxItems) === 1000;
-  const shouldShowBottomHelper = showFavoritesOnly || isCalmPresetActive;
+  const shouldShowAutoCleanupStatus = !showFavoritesOnly || Boolean(autoCleanupEnabled);
+  const shouldShowBottomHelper = showFavoritesOnly || shouldShowAutoCleanupStatus;
   const autoCleanupItemsLabel = useMemo(() => {
     const value = Number(cleanupMaxItems || 0);
     if (!Number.isFinite(value)) return `${cleanupMaxItems || 0}`;
     return value.toLocaleString(i18n.language || undefined);
   }, [cleanupMaxItems, i18n.language]);
   const autoCleanupSummary = useMemo(() => (
-    isCalmPresetActive
+    autoCleanupEnabled
       ? t('history.autoCleanupNoticeEnabled', {
         days: cleanupMaxAgeDays,
         items: autoCleanupItemsLabel,
       })
       : t('history.autoCleanupNoticeDisabled')
-  ), [isCalmPresetActive, cleanupMaxAgeDays, autoCleanupItemsLabel, t]);
+  ), [autoCleanupEnabled, cleanupMaxAgeDays, autoCleanupItemsLabel, t]);
   const shouldRenderCollectionBoard = isCollectionMode;
 
   const handleToggleBatchTagEditor = useCallback(() => {
@@ -1900,11 +1904,12 @@ function HistoryStream({ style }) {
           <Suspense fallback={null}>
             <CollectionBoard
               searchQuery={collectionSearchQuery}
-              selectedType={selectedType}
+              selectedType={collectionSelectedType}
               selectedDateRange={selectedDateRange}
               itemsRevision={itemsRevision}
               isMiniMode={isMiniMode}
               timeTick={timeTick}
+              focusedIndex={focusedIndex}
               selectedItemIds={selectedItemIds}
               onToggleFavorite={toggleFavorite}
               onSetCardBackground={setCardBackground}
@@ -1914,9 +1919,17 @@ function HistoryStream({ style }) {
               onAddTagToItem={addTagToItem}
               onOpenQuickNote={handleOpenQuickNote}
               onCopy={handleCopy}
+              onCopyPlainText={handleCopyPlainText}
               onCopyAndAutoPaste={handleCopyAndAutoPaste}
               onSetSelectedItemIds={setSelectedItemIds}
               onToggleSelectItem={toggleSelectItem}
+              onClearSelection={clearSelection}
+              onResetFilters={() => {
+                setCollectionSearchQuery('');
+                setCollectionSelectedType('all');
+                clearDateFilter();
+              }}
+              onFilterStatusChange={setCollectionFilterStatus}
             />
           </Suspense>
         ) : backendSearchError && filteredItems.length === 0 ? (
@@ -2079,18 +2092,18 @@ function HistoryStream({ style }) {
       )}
 
       {shouldShowBottomHelper && (
-        <div className={`history-stream-helper-text ${isCalmPresetActive ? 'history-stream-helper-text-action' : ''} ${showFavoritesOnly && !isCalmPresetActive ? 'history-stream-helper-text--collection-only' : ''}`.trim()}>
+        <div className={`history-stream-helper-text ${shouldShowAutoCleanupStatus ? 'history-stream-helper-text-action' : ''} ${showFavoritesOnly && !shouldShowAutoCleanupStatus ? 'history-stream-helper-text--collection-only' : ''}`.trim()}>
           <div className="history-stream-helper-main">
             {showFavoritesOnly && (
               <div className="history-stream-helper-line history-stream-helper-line--collection">
                 {t('collection.longTermStorageHint')}
               </div>
             )}
-            {isCalmPresetActive && (
+            {shouldShowAutoCleanupStatus && (
               <div className="history-stream-helper-line">{autoCleanupSummary}</div>
             )}
           </div>
-          {isCalmPresetActive && (
+          {shouldShowAutoCleanupStatus && (
             <button
               type="button"
               className="history-stream-helper-link"

@@ -339,9 +339,23 @@ export default function useHistoryBatchActions({
 
   const canApplyBatchTag = Boolean(activeBatchTagSuggestion || batchTagInput.trim());
 
+  const prevFilteredItemsRef = useRef(filteredItems);
   useEffect(() => {
-    setFocusedIndex(-1);
-    selectionAnchorIndexRef.current = -1;
+    const prevItems = prevFilteredItemsRef.current;
+    prevFilteredItemsRef.current = filteredItems;
+    setFocusedIndex((prevIndex) => {
+      if (prevIndex < 0) return -1;
+      const prevFocusedItem = Array.isArray(prevItems) ? prevItems[prevIndex] : null;
+      if (!prevFocusedItem?.id) return -1;
+      const nextIndex = filteredItems.findIndex((candidate) => candidate?.id === prevFocusedItem.id);
+      return nextIndex;
+    });
+    if (selectionAnchorIndexRef.current >= 0) {
+      const prevAnchorItem = Array.isArray(prevItems) ? prevItems[selectionAnchorIndexRef.current] : null;
+      selectionAnchorIndexRef.current = prevAnchorItem?.id
+        ? filteredItems.findIndex((candidate) => candidate?.id === prevAnchorItem.id)
+        : -1;
+    }
   }, [filteredItems, setFocusedIndex, selectionAnchorIndexRef]);
 
   useEffect(() => {

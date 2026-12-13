@@ -363,6 +363,17 @@ function CompactCard({
       );
     };
 
+    if (showTranslation && translation?.text) {
+      return (
+        <div className="compact-card-text panel-card-content-text compact-card-translated">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '4px', fontSize: '10px', color: 'var(--primary-color)', fontWeight: 500 }}>
+            <Languages size={10} />
+            <span>{t('item.translatedText')} ({translation.source_lang} ➔ {translation.target_lang})</span>
+          </div>
+          {getContentPreview(translation.text)}
+        </div>
+      );
+    }
     if (item.code_language && item.content) {
       return (
         <div className="compact-card-text-wrapper">
@@ -393,17 +404,6 @@ function CompactCard({
           </div>
         );
       }
-    }
-    if (showTranslation && translation?.text) {
-      return (
-        <div className="compact-card-text panel-card-content-text compact-card-translated">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '4px', fontSize: '10px', color: 'var(--primary-color)', fontWeight: 500 }}>
-            <Languages size={10} />
-            <span>{t('item.translatedText')} ({translation.source_lang} ➔ {translation.target_lang})</span>
-          </div>
-          {getContentPreview(translation.text)}
-        </div>
-      );
     }
     return (
       <div className="compact-card-text-wrapper">
@@ -497,9 +497,30 @@ function CompactCard({
                 type="button"
                 className="badge-btn panel-card-action-btn badge-dragout"
                 onMouseDown={(e) => {
+                  if (e.button !== 0) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  onStartExternalDrag?.(item);
+                  const startX = e.clientX;
+                  const startY = e.clientY;
+                  let triggered = false;
+                  const cleanup = () => {
+                    window.removeEventListener('mousemove', onMove, true);
+                    window.removeEventListener('mouseup', cleanup, true);
+                    window.removeEventListener('blur', cleanup);
+                  };
+                  const onMove = (moveEvent) => {
+                    if (triggered) return;
+                    const dx = moveEvent.clientX - startX;
+                    const dy = moveEvent.clientY - startY;
+                    if (dx * dx + dy * dy >= 16) {
+                      triggered = true;
+                      cleanup();
+                      onStartExternalDrag?.(item);
+                    }
+                  };
+                  window.addEventListener('mousemove', onMove, true);
+                  window.addEventListener('mouseup', cleanup, true);
+                  window.addEventListener('blur', cleanup);
                 }}
                 onClick={(e) => {
                   e.preventDefault();

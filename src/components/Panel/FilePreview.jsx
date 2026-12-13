@@ -169,6 +169,7 @@ function FilePreviewItem({ filePath }) {
                   key={idx}
                   className={`directory-item ${entry.is_directory ? 'directory-item-folder' : ''}`}
                   onClick={(event) => handleDirectoryItemClick(entry, event.detail)}
+                  onDoubleClick={(event) => event.stopPropagation()}
                   title={entry.path}
                 >
                   <div className="directory-item-icon">

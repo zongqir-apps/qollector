@@ -6,7 +6,8 @@ import useAppStore from './store/useAppStore';
 import { INTERNAL_DRAG_MIME } from './constants/dragDrop';
 import './DragDrop.css';
 
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg']);
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp']);
+const SELF_DRAG_TEMP_SEGMENT_RE = /(?:^|[\\/])(qollect_drag_text|qollect_drag_links)(?:[\\/]|$)/i;
 const EDITABLE_SELECTOR = 'input, textarea, [contenteditable="true"]';
 
 function normalizeUniqueStrings(values) {
@@ -167,11 +168,15 @@ function DragDrop({ onItemAdded }) {
       let insertedCount = 0;
 
       for (const filePath of uniquePaths) {
+        if (SELF_DRAG_TEMP_SEGMENT_RE.test(filePath)) {
+          continue;
+        }
         if (isImagePath(filePath)) {
           try {
             await invoke('add_image_file', {
               filePath,
               dedupeByHash: true,
+              autoFavorite: true,
             });
             onItemAddedRef.current?.();
             insertedCount += 1;
@@ -280,12 +285,14 @@ function DragDrop({ onItemAdded }) {
       };
 
       const handleNativeDrop = async (event) => {
+        const wasInternalDrag = internalDragActiveRef.current
+          || document.documentElement.hasAttribute('data-internal-drag');
         clearDomDragTimer();
         setDomDragActive(false);
         internalDragActiveRef.current = false;
         document.documentElement.removeAttribute('data-internal-drag');
 
-        if (!canHandleExternalDrop(event, false)) {
+        if (wasInternalDrag || !canHandleExternalDrop(event, false)) {
           return;
         }
 
@@ -308,6 +315,7 @@ function DragDrop({ onItemAdded }) {
 
       const handleWindowBlur = () => {
         internalDragActiveRef.current = false;
+        document.documentElement.removeAttribute('data-internal-drag');
         clearDomDragTimer();
         setDomDragActive(false);
       };

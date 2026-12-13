@@ -13,7 +13,11 @@ function ImageLightbox({ src, onClose }) {
   const translateStart = useRef({ x: 0, y: 0 });
 
   const handleKeyDown = useCallback((e) => {
-    if (e.key === 'Escape') onClose();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
   }, [onClose]);
 
   useEffect(() => {
@@ -72,7 +76,13 @@ function ImageLightbox({ src, onClose }) {
   }, [onClose]);
 
   return (
-    <div className="image-lightbox-overlay" onClick={handleOverlayClick} onWheel={handleWheel}>
+    <div
+      className="image-lightbox-overlay"
+      role="dialog"
+      aria-modal="true"
+      onClick={handleOverlayClick}
+      onWheel={handleWheel}
+    >
       <button className="image-lightbox-close" onClick={onClose}>
         <X size={20} />
       </button>

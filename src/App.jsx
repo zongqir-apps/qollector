@@ -491,6 +491,10 @@ function App() {
       if (isAppLocked()) return;
       setShowSettings(true);
     });
+    const unlistenAppLockedPromise = listen('app-locked', () => {
+      setShowSettings(false);
+      useAppStore.setState({ isLocked: true, hasPassword: true, lockStatusLoaded: true });
+    });
 
     let lastWindowRefreshAt = 0;
     const refreshOnWindowActivate = () => {
@@ -554,6 +558,7 @@ function App() {
       unlistenChunkTimeoutPromise.then(unlisten => unlisten()).catch(() => {});
       unlistenQuickInputPromise.then(unlisten => unlisten()).catch(() => {});
       unlistenOpenSettingsPromise.then(unlisten => unlisten()).catch(() => {});
+      unlistenAppLockedPromise.then(unlisten => unlisten()).catch(() => {});
     };
   }, []);
 
@@ -789,11 +794,14 @@ function App() {
     && hasActivePanelContent;
   const showHistoryStream = isMiniMode
     ? !showMiniPanel
-    : !((panelMode === 'compare' || panelMode === 'timeline') && !workbenchPanelEnabled) && (historyStreamEnabled || !workbenchPanelEnabled);
+    : (!hasActivePanelContent || (
+      !((panelMode === 'compare' || panelMode === 'timeline') && !workbenchPanelEnabled)
+      && (historyStreamEnabled || !workbenchPanelEnabled)
+    ));
   const showPanelPane = isMiniMode
     ? showMiniPanel
     : (hasActivePanelContent && (workbenchPanelEnabled || showStandalonePanel));
-  const shouldRenderHistoryPane = !isMiniMode || showHistoryStream;
+  const shouldRenderHistoryPane = true;
   const shouldRenderPanelPane = !isMiniMode || showPanelPane;
   const previewOverlayActive = !isMiniMode
     && showHistoryStream
@@ -1380,7 +1388,7 @@ function App() {
           <HistoryStream
             style={{
               width: isMiniMode || !showPanelPane || previewOverlayActive ? '100%' : 'var(--workspace-history-split-width, 340px)',
-              display: !isMiniMode && !showHistoryStream ? 'none' : undefined,
+              display: !showHistoryStream ? 'none' : undefined,
             }}
           />
         )}
@@ -1480,7 +1488,10 @@ function App() {
             <span>{t('update.installing')}</span>
           ) : updateProgress === 'ready' ? (
             <button
-              onClick={() => relaunch()}
+              onClick={async () => {
+                await invoke('prepare_for_relaunch').catch(() => {});
+                await relaunch();
+              }}
               style={{ background: '#fff', color: '#3b82f6', border: 'none', borderRadius: 6, padding: '4px 14px', fontWeight: 600, cursor: 'pointer', fontSize: 13 }}
             >
               {t('update.ready')}

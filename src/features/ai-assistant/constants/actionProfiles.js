@@ -97,7 +97,7 @@ const countByType = (items) => {
     }
 
     const content = String(
-      item?.content || (type === 'image' ? item?.ocr_text || '' : '')
+      type === 'image' ? (item?.ocr_text || '') : (item?.content || '')
     );
     totalChars += content.trim().length;
   }

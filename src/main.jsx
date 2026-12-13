@@ -5,6 +5,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { installGlobalFrontendErrorHandlers } from './utils/frontendErrorReporter';
 import './styles/index.css';
 import './i18n';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import useAppStore from './store/useAppStore';
 
@@ -28,7 +29,7 @@ async function bootstrap() {
     import.meta.env.DEV ? <React.StrictMode>{app}</React.StrictMode> : app
   );
 
-  // Remove splash screen and show window after React renders
+  // Remove splash screen and show window after React renders (unless launched with --minimized)
   requestAnimationFrame(() => {
     requestAnimationFrame(async () => {
       const splash = document.getElementById('splash-screen');
@@ -37,8 +38,11 @@ async function bootstrap() {
         setTimeout(() => splash.remove(), 300);
       }
 
-      // Show window after content is ready
       try {
+        const startMinimized = await invoke('was_launched_minimized').catch(() => false);
+        if (startMinimized) {
+          return;
+        }
         const appWindow = getCurrentWindow();
         await appWindow.show();
         await appWindow.setFocus();

@@ -22,7 +22,24 @@ function DiagnosticsDoctorCard({ t }) {
     setError('');
     try {
       const result = await invoke('get_health_report', { runQuickCheck });
-      setReport(result);
+      setReport((prev) => {
+        if (
+          !runQuickCheck
+          && result?.database?.quick_check_message === 'skipped'
+          && prev?.database
+          && prev.database.quick_check_message !== 'skipped'
+        ) {
+          return {
+            ...result,
+            database: {
+              ...result.database,
+              quick_check_ok: prev.database.quick_check_ok,
+              quick_check_message: prev.database.quick_check_message,
+            },
+          };
+        }
+        return result;
+      });
     } catch (err) {
       setError(String(err));
     } finally {

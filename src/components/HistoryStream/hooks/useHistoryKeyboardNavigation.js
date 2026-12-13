@@ -6,6 +6,7 @@ export default function useHistoryKeyboardNavigation({
   focusedIndex,
   setFocusedIndex,
   isMiniMode,
+  isCollectionMode = false,
   setPanelMode,
   handleCopy,
   handleCopyAndAutoPaste,
@@ -140,7 +141,7 @@ export default function useHistoryKeyboardNavigation({
     ].join(', ');
 
     const handleKeyDown = (e) => {
-      if (e.isComposing || e.nativeEvent?.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing) return;
       if (typeof document !== 'undefined' && document.querySelector(ACTIVE_MODAL_SELECTOR)) return;
 
       const target = e.target instanceof Element ? e.target : null;
@@ -166,7 +167,7 @@ export default function useHistoryKeyboardNavigation({
         return;
       }
 
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ['1', '2', '3', '4'].includes(e.key)) {
+      if (!isCollectionMode && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault();
         const groupMap = { '1': 'today', '2': 'yesterday', '3': 'last7', '4': 'older' };
         const targetGroup = groupMap[e.key];
@@ -276,6 +277,7 @@ export default function useHistoryKeyboardNavigation({
     historyTagShortcutEnabled,
     panelMode,
     focusedIndex,
+    isCollectionMode,
     filteredItems,
     bulkSelectableItems,
     setSelectedItemIds,

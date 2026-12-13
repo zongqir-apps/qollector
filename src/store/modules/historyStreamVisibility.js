@@ -1,4 +1,4 @@
-import { HISTORY_STREAM_ENABLED_STORAGE_KEY } from '../../constants/storageKeys';
+import { HISTORY_STREAM_ENABLED_STORAGE_KEY } from '../../constants/storageKeys.js';
 
 export const readHistoryStreamEnabled = () => {
   if (typeof window === 'undefined') return true;

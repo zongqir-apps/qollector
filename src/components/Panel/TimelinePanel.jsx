@@ -11,10 +11,13 @@ function TimelinePanel() {
   const timelineDate = useAppStore(s => s.timelineDate);
   const timelineItems = useAppStore(s => s.timelineItems);
   const timelineSummary = useAppStore(s => s.timelineSummary);
+  const timelineSummaryLoading = useAppStore(s => s.timelineSummaryLoading);
+  const timelineSummaryError = useAppStore(s => s.timelineSummaryError);
   const timelineLoading = useAppStore(s => s.timelineLoading);
   const timelineError = useAppStore(s => s.timelineError);
   const aiEnabled = useAppStore(s => s.aiEnabled);
   const switchTimelineDate = useAppStore(s => s.switchTimelineDate);
+  const generateTimelineSummary = useAppStore(s => s.generateTimelineSummary);
   const backFromPreview = useAppStore(s => s.backFromPreview);
 
   const handleBackToWorkbench = () => {
@@ -83,7 +86,16 @@ function TimelinePanel() {
         <div className="timeline-content">
           <TimelineSummary
             summary={timelineSummary}
+            loading={timelineSummaryLoading}
+            error={timelineSummaryError}
             aiEnabled={aiEnabled}
+            onRetry={() => {
+              const targetDate = timelineDate === 'yesterday'
+                ? new Date(Date.now() - 24 * 60 * 60 * 1000)
+                : new Date();
+              const key = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
+              void generateTimelineSummary(timelineItems, key);
+            }}
           />
           <TimelineChart items={timelineItems} />
         </div>

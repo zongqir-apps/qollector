@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useTranslation } from 'react-i18next';
 import {
   SquarePen,
+  Lock,
   Minus,
   Square,
   SquareSquare,
@@ -39,7 +41,19 @@ function TitleBar({
 }) {
   const { t } = useTranslation();
   const panelMode = useAppStore(s => s.panelMode);
+  const hasPassword = useAppStore(s => s.hasPassword);
   const toggleOrderLocked = useAppStore(s => s.toggleOrderLocked);
+
+  const handleLockApp = useCallback(async () => {
+    try {
+      const locked = await invoke('lock_app');
+      if (locked) {
+        useAppStore.setState({ isLocked: true, hasPassword: true, lockStatusLoaded: true });
+      }
+    } catch (error) {
+      console.error('Failed to lock app:', error);
+    }
+  }, []);
 
   const [glassOpacity, setGlassOpacity] = useState(() => {
     const raw = Number.parseFloat(localStorage.getItem(GLASS_STORAGE_KEY) || '');
@@ -252,6 +266,17 @@ function TitleBar({
           >
             <SquarePen size={14} />
           </button>
+          {hasPassword && (
+            <button
+              type="button"
+              onClick={handleLockApp}
+              className="titlebar-btn lock-app-btn"
+              title={t('titlebar.lockApp')}
+              aria-label={t('titlebar.lockApp')}
+            >
+              <Lock size={13} />
+            </button>
+          )}
         </div>
         <span className="titlebar-btn-divider" aria-hidden="true" />
 

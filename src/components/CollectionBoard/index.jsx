@@ -164,6 +164,7 @@ function CollectionBoard({
   itemsRevision = 0,
   isMiniMode = false,
   timeTick,
+  focusedIndex = -1,
   selectedItemIds = [],
   onToggleFavorite,
   onSetCardBackground,
@@ -173,9 +174,13 @@ function CollectionBoard({
   onAddTagToItem,
   onOpenQuickNote,
   onCopy,
+  onCopyPlainText,
   onCopyAndAutoPaste,
   onSetSelectedItemIds,
   onToggleSelectItem,
+  onClearSelection,
+  onResetFilters,
+  onFilterStatusChange,
 }) {
   const { t, i18n } = useTranslation();
   const [selectedCollectionTags, setSelectedCollectionTags] = useState([]);
@@ -533,6 +538,19 @@ function CollectionBoard({
     onVisibleItemsChange?.(collectionItems);
   }, [collectionItems, onVisibleItemsChange]);
 
+  useEffect(() => {
+    onFilterStatusChange?.({ busy: isBackendBusy, error: backendStateError });
+  }, [isBackendBusy, backendStateError, onFilterStatusChange]);
+
+  useEffect(() => {
+    if (focusedIndex < 0 || focusedIndex >= collectionItems.length) return;
+    const targetItem = collectionItems[focusedIndex];
+    if (!targetItem?.id) return;
+    setActiveItemId(targetItem.id);
+    const node = collectionCardRefsRef.current.get(targetItem.id);
+    node?.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
+  }, [focusedIndex, collectionItems]);
+
   const activeItem = activeItemId ? itemsById.get(activeItemId) : null;
   const truncatedCollectionQuery = useMemo(() => {
     if (!normalizedSearchQuery) return '';
@@ -755,6 +773,7 @@ function CollectionBoard({
   }, [activeItem, closeTagEditor, draftTag, onAddTagToItem, t, tagEditorBusy]);
 
   const handleTagInputKeyDown = useCallback((event) => {
+    if (event.isComposing || event.nativeEvent?.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       closeTagEditor();
@@ -871,7 +890,7 @@ function CollectionBoard({
     if (!item?.id) return;
     if (isMiniMode || isCollectionSortMode) return;
     if (event.button !== 0) return;
-    if (shouldIgnoreLongPressTarget(event.target)) {
+    if (shouldIgnoreLongPressTarget(event.target, event.currentTarget)) {
       return;
     }
 
@@ -1019,7 +1038,7 @@ function CollectionBoard({
     clearCollectionCardClickTimer();
     collectionSortLongPressPointerRef.current.pointerId = null;
     setActiveItemId(item.id);
-    if (!selectedItemIdSet.has(item.id)) {
+    if (selectedItemIds.length > 0 && !selectedItemIdSet.has(item.id)) {
       onSetSelectedItemIds?.([item.id]);
     }
     onOpenContextMenu?.(item, index, event, 'collection');
@@ -1028,6 +1047,7 @@ function CollectionBoard({
     clearCollectionCardClickTimer,
     onOpenContextMenu,
     onSetSelectedItemIds,
+    selectedItemIds.length,
     selectedItemIdSet,
   ]);
 
@@ -1035,6 +1055,7 @@ function CollectionBoard({
     if (event.target !== event.currentTarget) return;
     if (event.key === 'Enter') {
       event.preventDefault();
+      event.stopPropagation();
       clearCollectionCardClickTimer();
       setActiveItemId(item.id);
       setOpenColorPickerItemId(null);
@@ -1054,6 +1075,7 @@ function CollectionBoard({
     }
     if (event.key === ' ') {
       event.preventDefault();
+      event.stopPropagation();
       clearCollectionCardClickTimer();
       setActiveItemId(item.id);
       setOpenColorPickerItemId(null);
@@ -1062,6 +1084,7 @@ function CollectionBoard({
     }
     if (event.key === 'F2') {
       event.preventDefault();
+      event.stopPropagation();
       const rect = event.currentTarget?.getBoundingClientRect?.();
       const anchorPosition = rect ? {
         top: rect.top,
@@ -1076,6 +1099,7 @@ function CollectionBoard({
     }
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
       event.preventDefault();
+      event.stopPropagation();
       handleOpenContextMenuFromKeyboard(item, index, event);
     }
   }, [
@@ -1281,14 +1305,6 @@ function CollectionBoard({
       );
     }
 
-    if (item.code_language && item.content) {
-      return (
-        <Suspense fallback={<div className="collection-card-text panel-card-content-text">{getContentPreview(item.content || '')}</div>}>
-          <CodeBlock code={item.content} language={item.code_language} maxLines={isCollectionListMode ? 3 : 6} compact />
-        </Suspense>
-      );
-    }
-
     const translation = getTranslationFromMetadata(item.metadata);
     if (translatedItemIds.has(item.id) && translation?.text) {
       return (
@@ -1299,6 +1315,14 @@ function CollectionBoard({
           </div>
           {getContentPreview(translation.text)}
         </div>
+      );
+    }
+
+    if (item.code_language && item.content) {
+      return (
+        <Suspense fallback={<div className="collection-card-text panel-card-content-text">{getContentPreview(item.content || '')}</div>}>
+          <CodeBlock code={item.content} language={item.code_language} maxLines={isCollectionListMode ? 3 : 6} compact />
+        </Suspense>
       );
     }
 
@@ -1418,10 +1442,13 @@ function CollectionBoard({
               <button
                 type="button"
                 className="panel-card-action-btn copy-trans"
-                onClick={(event) => {
+                onClick={async (event) => {
                   event.preventDefault();
                   event.stopPropagation();
-                  navigator.clipboard.writeText(translation.text);
+                  const ok = onCopyPlainText
+                    ? await onCopyPlainText(translation.text, 'collection')
+                    : await useAppStore.getState().handleCopyPlainText(translation.text, 'collection');
+                  if (!ok) return;
                   setCopiedTranslationItemId(item.id);
                   if (copiedTranslationTimerRef.current) clearTimeout(copiedTranslationTimerRef.current);
                   copiedTranslationTimerRef.current = setTimeout(() => setCopiedTranslationItemId(null), 1500);
@@ -1510,7 +1537,18 @@ function CollectionBoard({
   };
 
   return (
-    <section className={`collection-board ${isMiniMode ? 'mini-list-only' : ''}`.trim()} onClick={(event) => event.stopPropagation()}>
+    <section
+      className={`collection-board ${isMiniMode ? 'mini-list-only' : ''}`.trim()}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (
+          selectedItemIds.length > 0
+          && !(event.target instanceof Element && event.target.closest('.collection-card, .collection-tag-rail-wrap'))
+        ) {
+          onClearSelection?.();
+        }
+      }}
+    >
       {!isMiniMode && (
         <div className="collection-tag-rail-wrap">
           <div className="collection-toolbar-row">
@@ -1667,8 +1705,21 @@ function CollectionBoard({
         </div>
       ) : collectionItems.length === 0 ? (
         <div className="collection-empty state-panel panel-state-stack" role="status" aria-live="polite">
-          <div className="collection-empty-title state-panel__title panel-state-title">{t('collection.noTagMatch')}</div>
+          <div className="collection-empty-title state-panel__title panel-state-title">
+            {selectedCollectionTags.length > 0 ? t('collection.noTagMatch') : t('search.noResults')}
+          </div>
           <div className="collection-empty-hint state-panel__hint panel-state-text">{t('collection.emptyHint')}</div>
+          <button
+            type="button"
+            className="collection-retry-btn state-retry-btn panel-state-action-btn"
+            onClick={() => {
+              setSelectedCollectionTags([]);
+              setCollectionTagQuery('');
+              onResetFilters?.();
+            }}
+          >
+            {t('toolbar.clearFilter')}
+          </button>
         </div>
       ) : (
         <div

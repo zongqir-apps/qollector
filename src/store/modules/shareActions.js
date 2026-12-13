@@ -23,8 +23,8 @@ export const createShareActions = (set, get) => ({
       const config = await invoke('get_share_config');
       if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item?.id) return;
 
-      // Check cache first
-      const cached = getShareCache(item, 'Relay');
+      // Check cache first (must match relay_url + content_hash/updated_at)
+      const cached = getShareCache(item, 'Relay', config?.relay_url);
       if (cached) {
         const qrCode = await invoke('generate_qr', { text: cached.url });
         if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item?.id) return;
@@ -89,7 +89,13 @@ export const createShareActions = (set, get) => ({
       const qrCode = await invoke('generate_qr', { text: downloadUrl });
       if (requestSeq !== shareRequestSeq || get().shareModalItem?.id !== item.id) return;
 
-      const updatedMetadata = await saveShareCache(fullItem, 'Relay', downloadUrl, ttlSeconds);
+      const updatedMetadata = await saveShareCache(
+        fullItem,
+        'Relay',
+        downloadUrl,
+        ttlSeconds,
+        shareConfig?.relay_url,
+      );
       if (updatedMetadata) {
         set((state) => {
           const nextItems = state.items.map((candidate) => (

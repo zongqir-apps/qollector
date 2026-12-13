@@ -195,6 +195,12 @@ function GeneralSection({
                     ? {
                       ...generalConfig,
                       startup_favorites_view_enabled: false,
+                      cleanup_max_age_days: Number(generalConfig.cleanup_max_age_days) === 7
+                        ? 90
+                        : generalConfig.cleanup_max_age_days,
+                      cleanup_max_items: Number(generalConfig.cleanup_max_items) === 1000
+                        ? 50000
+                        : generalConfig.cleanup_max_items,
                     }
                     : {
                       ...generalConfig,

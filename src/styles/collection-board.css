@@ -340,6 +340,11 @@
   min-width: 0;
 }
 
+.collection-grid-item:has(.compact-card-color-picker) {
+  position: relative;
+  z-index: 25;
+}
+
 .collection-card {
   box-sizing: border-box;
   border: 1px solid var(--card-shell-border);
@@ -360,6 +365,11 @@
     transform var(--card-shell-motion-duration) var(--card-shell-motion-ease),
     box-shadow var(--card-shell-motion-duration) var(--card-shell-motion-ease),
     background-color var(--card-shell-motion-duration) var(--card-shell-motion-ease);
+}
+
+.collection-card:has(.compact-card-color-picker) {
+  overflow: visible;
+  z-index: 25;
 }
 
 .collection-card:hover {

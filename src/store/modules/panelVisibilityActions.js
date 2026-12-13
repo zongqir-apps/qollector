@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { persistHistoryStreamEnabled } from './historyStreamVisibility';
+import { persistHistoryStreamEnabled } from './historyStreamVisibility.js';
 
 export const createPanelVisibilityActions = (set, get) => ({
   setWorkbenchPanelEnabled: (v) => {
@@ -24,7 +24,7 @@ export const createPanelVisibilityActions = (set, get) => ({
     }
   },
 
-  setHistoryStreamEnabled: (v) => {
+  setHistoryStreamEnabled: (v, options = {}) => {
     const next = Boolean(v);
     const state = get();
     if (state.isMiniMode && !next) {
@@ -35,7 +35,9 @@ export const createPanelVisibilityActions = (set, get) => ({
       updates.workbenchPanelEnabled = true;
     }
     set(updates);
-    persistHistoryStreamEnabled(next);
+    if (options?.persist !== false) {
+      persistHistoryStreamEnabled(next);
+    }
   },
 
   toggleHistoryStream: () => {

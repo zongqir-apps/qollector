@@ -195,7 +195,7 @@ export const createSelectionActions = (set, get) => ({
       const chronologicalItems = sortItemsByChronologicalAscending(selectedItems);
       const hydratedSelectedItems = await hydrateItemsIfNeeded(chronologicalItems);
       const merged = hydratedSelectedItems
-        .map((item) => (item.content || (item.type_ === 'image' ? item.ocr_text || '' : '')).trim())
+        .map((item) => (item.type_ === 'image' ? (item.ocr_text || '') : (item.content || '')).trim())
         .filter(Boolean)
         .join('\n\n');
       if (!merged) return { ok: false, count: 0 };
@@ -233,7 +233,7 @@ export const createSelectionActions = (set, get) => ({
       const chronologicalItems = sortItemsByChronologicalAscending(selectedItems);
       const hydratedSelectedItems = await hydrateItemsIfNeeded(chronologicalItems);
       const mergedContent = hydratedSelectedItems
-        .map((item) => (item.content || (item.type_ === 'image' ? item.ocr_text || '' : '')).trim())
+        .map((item) => (item.type_ === 'image' ? (item.ocr_text || '') : (item.content || '')).trim())
         .filter(Boolean)
         .join('\n\n');
       if (!mergedContent) return { ok: false, count: 0 };

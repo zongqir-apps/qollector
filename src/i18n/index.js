@@ -8,7 +8,7 @@ console.log('[Perf:i18n] START at', performance.now().toFixed(1), 'ms');
 // 检测系统语言
 function detectSystemLanguage() {
   // 获取浏览器/系统语言
-  const systemLang = navigator.language || navigator.userLanguage;
+  const systemLang = navigator.language || 'en-US';
   console.log('[Perf:i18n] System language detected:', systemLang);
 
   // 如果是中文（简体、繁体、香港等），统一使用简体中文

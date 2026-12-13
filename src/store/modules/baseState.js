@@ -33,6 +33,8 @@ export const createBaseState = ({
   timelineDate: 'today', // 'today' | 'yesterday'
   timelineItems: [],
   timelineSummary: null,
+  timelineSummaryLoading: false,
+  timelineSummaryError: null,
   timelineLoading: false,
   timelineError: null,
   timelineSummaryCache: {}, // { 'today': { summary: '...', timestamp: 123456 }, 'yesterday': { summary: '...', timestamp: 123456 } }

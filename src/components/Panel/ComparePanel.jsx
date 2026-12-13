@@ -144,6 +144,7 @@ function ComparePanel() {
   const setPanelMode = useAppStore(s => s.setPanelMode);
   const setHistoryStreamEnabled = useAppStore(s => s.setHistoryStreamEnabled);
   const historyStreamEnabled = useAppStore(s => s.historyStreamEnabled);
+  const isMiniMode = useAppStore(s => s.isMiniMode);
   const toggleFavorite = useAppStore(s => s.toggleFavorite);
   const handleCopy = useAppStore(s => s.handleCopy);
   const handleCopyPlainText = useAppStore(s => s.handleCopyPlainText);
@@ -312,19 +313,27 @@ function ComparePanel() {
     }
   }, [openSelectorSide, selectorActiveIndex]);
 
+  useEffect(() => () => {
+    if (focusManagedRef.current) {
+      setHistoryStreamEnabled(historyVisibleBeforeFocusRef.current, { persist: false });
+      focusManagedRef.current = false;
+    }
+  }, [setHistoryStreamEnabled]);
+
   const toggleFocusCompareMode = useCallback(() => {
+    if (isMiniMode) return;
     if (historyStreamEnabled) {
       historyVisibleBeforeFocusRef.current = historyStreamEnabled;
-      setHistoryStreamEnabled(false);
+      setHistoryStreamEnabled(false, { persist: false });
       focusManagedRef.current = true;
       showFeedback('success', t('panel.compareFocusOnFeedback'));
       return;
     }
     const nextVisible = focusManagedRef.current ? historyVisibleBeforeFocusRef.current : true;
-    setHistoryStreamEnabled(nextVisible);
+    setHistoryStreamEnabled(nextVisible, { persist: false });
     focusManagedRef.current = false;
     showFeedback('success', t('panel.compareFocusOffFeedback'));
-  }, [historyStreamEnabled, setHistoryStreamEnabled, showFeedback, t]);
+  }, [historyStreamEnabled, isMiniMode, setHistoryStreamEnabled, showFeedback, t]);
 
   const getDisplaySegments = useCallback((segments) => {
     if (!diffOnlyMode || !canHighlightTextDiff) return segments;
@@ -590,13 +599,15 @@ function ComparePanel() {
           </div>
         </div>
         <div className="compare-head-actions">
-          <button
-            className={`compare-head-btn ${isFocusCompareMode ? 'active' : ''}`}
-            onClick={toggleFocusCompareMode}
-            title={isFocusCompareMode ? t('panel.compareFocusOff') : t('panel.compareFocusOn')}
-          >
-            {isFocusCompareMode ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-          </button>
+          {!isMiniMode && (
+            <button
+              className={`compare-head-btn ${isFocusCompareMode ? 'active' : ''}`}
+              onClick={toggleFocusCompareMode}
+              title={isFocusCompareMode ? t('panel.compareFocusOff') : t('panel.compareFocusOn')}
+            >
+              {isFocusCompareMode ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+            </button>
+          )}
           <button
             className={`compare-head-btn ${diffOnlyMode ? 'active' : ''}`}
             onClick={() => setDiffOnlyMode(prev => !prev)}

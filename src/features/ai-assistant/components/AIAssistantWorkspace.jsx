@@ -99,8 +99,16 @@ function AIAssistantWorkspace({
     applyAccentColor();
   }, []);
 
-  // 当外部 item 变化且模式未手动干预时，同步情境感知
+  const lastReplacedRef = useRef({ itemId: null, text: '' });
+
+  // 当外部 item 变化且模式未手动干预时，同步情境感知；自身点击“替换原文”后保留当前结果面板
   useEffect(() => {
+    const isSelfReplacement = lastReplacedRef.current.itemId === item?.id
+      && lastReplacedRef.current.text === sourceText;
+    if (isSelfReplacement) {
+      lastReplacedRef.current = { itemId: null, text: '' };
+      return;
+    }
     actionRunSeqRef.current += 1;
     const nextMode = detectContentType(sourceText, sourceType);
     setScenarioMode(nextMode);
@@ -224,9 +232,10 @@ function AIAssistantWorkspace({
     }
   };
 
-  const canReplaceOriginal = Boolean(item?.id) && sourceType !== 'image' && item?.type !== 'image';
+  const effectiveItemType = item?.type_ || sourceType;
+  const canReplaceOriginal = Boolean(item?.id) && effectiveItemType !== 'image' && effectiveItemType !== 'file';
 
-  // 替换原卡片内容（图片卡片禁止覆写 content，防止破坏 [Image: ...] 标识）
+  // 替换原卡片内容（图片与文件卡片禁止覆写 content，防止破坏 [Image: ...] 或文件路径）
   const handleReplaceOriginal = async () => {
     if (!resultText.trim() || !canReplaceOriginal) return;
     try {
@@ -239,11 +248,13 @@ function AIAssistantWorkspace({
         updated_at: updatedAt,
       };
 
+      lastReplacedRef.current = { itemId: item.id, text: resultText };
       await invoke('update_item', { item: updatedItem });
       onItemUpdated?.(updatedItem);
       setReplacedSuccess(true);
       onFeedback?.(t('aiAssistant.replaceSuccess'));
     } catch (err) {
+      lastReplacedRef.current = { itemId: null, text: '' };
       setErrorText(String(err));
     }
   };

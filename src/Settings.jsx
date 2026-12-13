@@ -324,6 +324,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
         },
       }));
       setAboutUpdateStatus('ready');
+      await invoke('prepare_for_relaunch').catch(() => {});
       await relaunch();
     } catch (err) {
       setAboutUpdateStatus('error');
@@ -503,8 +504,12 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   };
 
   const handleExport = async () => {
+    setImportResult(null);
     if (exportEncrypt) {
-      if (!exportPassword) return;
+      if (!exportPassword) {
+        setExportResult({ success: false, message: t('export.passwordRequired') });
+        return;
+      }
       if (exportPassword !== exportConfirmPassword) {
         setExportResult({ success: false, message: t('export.passwordMismatch') });
         return;
@@ -530,6 +535,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
   };
 
   const handleImport = async (pwd, path) => {
+    setExportResult(null);
     setImporting(true);
     setImportResult(null);
     try {

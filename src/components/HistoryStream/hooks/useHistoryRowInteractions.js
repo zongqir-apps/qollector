@@ -198,6 +198,8 @@ export default function useHistoryRowInteractions({
   const handleStartExternalDrag = useCallback(async (item) => {
     if (!supportsNativeExternalDrag) return;
 
+    // Suppress Qollect's own Tauri drop overlay while an OS-level drag-out session is active.
+    document.documentElement.setAttribute('data-internal-drag', 'true');
     try {
       if (canDragTextAsFile(item)) {
         const fullItem = await hydrateItemIfNeeded(item);
@@ -210,7 +212,8 @@ export default function useHistoryRowInteractions({
         return;
       }
 
-      const paths = getExternalFilePaths(item);
+      const fullItem = await hydrateItemIfNeeded(item);
+      const paths = getExternalFilePaths(fullItem);
       if (paths.length === 0) return;
 
       await invoke('start_native_file_drag', {
@@ -219,6 +222,8 @@ export default function useHistoryRowInteractions({
       });
     } catch (error) {
       console.error('native drag out failed:', error);
+    } finally {
+      document.documentElement.removeAttribute('data-internal-drag');
     }
   }, [supportsNativeExternalDrag]);
 

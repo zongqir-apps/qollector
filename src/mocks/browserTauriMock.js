@@ -393,6 +393,15 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
           model: 'Qwen/Qwen2.5-7B-Instruct',
         };
 
+      case 'get_lock_status':
+        return { has_password: false, is_locked: false };
+
+      case 'prepare_for_relaunch':
+        return true;
+
+      case 'was_launched_minimized':
+        return false;
+
       case 'plugin:process|relaunch':
         window.location.reload();
         return true;

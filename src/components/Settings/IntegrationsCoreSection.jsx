@@ -7,7 +7,7 @@ import { SUPPORTED_SOURCE_LANGUAGES, SUPPORTED_TRANSLATION_LANGUAGES } from '../
 
 const AI_PROVIDERS = ['SiliconFlow', 'Volcano', 'Alibaba', 'OpenAI', 'Gemini', 'Custom'];
 
-const OCR_PROVIDERS = ['Native', 'SiliconFlow', 'DeepSeek', 'Aliyun', 'Tencent', 'Baidu'];
+const OCR_PROVIDERS = ['Native', 'Local', 'SiliconFlow', 'DeepSeek'];
 
 function supportsInputCapture() {
   if (typeof navigator === 'undefined') return false;
@@ -983,7 +983,7 @@ function IntegrationsCoreSection({
               </select>
             </div>
 
-            {ocrConfig.current_provider !== 'Native' && (
+            {!['Native', 'Local'].includes(ocrConfig.current_provider) && (
               <div className="setting-item">
                 <label>{t('settings.ocr.apiKey')}</label>
                 <div className="password-input-wrapper">
@@ -1014,7 +1014,7 @@ function IntegrationsCoreSection({
                   type="text"
                   value={currentOcrModel}
                   onChange={(e) => setCurrentOcrModel(e.target.value)}
-                  placeholder={ocrConfig.current_provider === 'SiliconFlow' ? 'Qwen/Qwen3-VL-32B-Instruct' : 'deepseek-chat'}
+                  placeholder={ocrConfig.current_provider === 'SiliconFlow' ? 'Qwen/Qwen3-VL-32B-Instruct' : 'deepseek-ai/DeepSeek-VL2'}
                   className="setting-input"
                 />
                 <small className="setting-hint">
@@ -1110,7 +1110,7 @@ function IntegrationsCoreSection({
 {`{
   "mcpServers": {
     "qollect": {
-      "url": "http://localhost:${actualMcpPort}/mcp",
+      "url": "http://127.0.0.1:${actualMcpPort}/mcp",
       "headers": {
         "Authorization": "Bearer ${mcpConfig.auth_token || ''}"
       }
@@ -1123,7 +1123,7 @@ function IntegrationsCoreSection({
                       const config = JSON.stringify({
                         mcpServers: {
                           qollect: {
-                            url: `http://localhost:${actualMcpPort}/mcp`,
+                            url: `http://127.0.0.1:${actualMcpPort}/mcp`,
                             headers: {
                               Authorization: `Bearer ${mcpConfig.auth_token || ''}`,
                             },

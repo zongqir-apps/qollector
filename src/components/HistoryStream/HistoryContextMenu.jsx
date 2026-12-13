@@ -74,7 +74,7 @@ function HistoryContextMenu({
   const modifierKey = getModifierKeyLabel();
 
   const activeTransforms = useMemo(() => {
-    if (!item?.content || isMulti || (item.type_ !== 'text' && item.type_ !== 'code' && !item.code_language)) {
+    if (!item?.content || isMulti || (item.type_ !== 'text' && item.type_ !== 'code' && item.type_ !== 'link' && !item.code_language)) {
       return [];
     }
     return resolveMatchingTransforms(item.content, {

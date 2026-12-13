@@ -20,6 +20,8 @@ export const createTimelineActions = (set, get) => ({
       timelineError: null,
       timelineDate: date,
       timelineSummary: null,
+      timelineSummaryLoading: false,
+      timelineSummaryError: null,
     });
     try {
       const now = new Date();
@@ -67,8 +69,8 @@ export const createTimelineActions = (set, get) => ({
         const currentNow = Date.now();
         const CACHE_DURATION = date === 'yesterday' ? Infinity : 30 * 60 * 1000;
 
-        if (cached && (currentNow - cached.timestamp) < CACHE_DURATION) {
-          set({ timelineSummary: cached.summary });
+        if (cached && typeof cached.summary === 'string' && cached.summary.trim() && (currentNow - cached.timestamp) < CACHE_DURATION) {
+          set({ timelineSummary: cached.summary, timelineSummaryLoading: false, timelineSummaryError: null });
         } else {
           void get().generateTimelineSummary(normalizedItems, cacheDateKey);
         }
@@ -82,23 +84,39 @@ export const createTimelineActions = (set, get) => ({
 
   generateTimelineSummary: async (items, cacheDateKey) => {
     const summarySeq = ++timelineSummarySeq;
-    set({ timelineSummary: null });
+    set({ timelineSummary: null, timelineSummaryLoading: true, timelineSummaryError: null });
     try {
       const summary = await invoke('generate_timeline_summary', { items });
       if (summarySeq !== timelineSummarySeq) return;
 
+      const normalizedSummary = typeof summary === 'string' ? summary.trim() : '';
+      if (!normalizedSummary) {
+        set({
+          timelineSummary: null,
+          timelineSummaryLoading: false,
+          timelineSummaryError: 'Empty AI response',
+        });
+        return;
+      }
+
       const now = Date.now();
       set((state) => ({
-        timelineSummary: summary,
+        timelineSummary: normalizedSummary,
+        timelineSummaryLoading: false,
+        timelineSummaryError: null,
         timelineSummaryCache: {
           ...state.timelineSummaryCache,
-          [cacheDateKey]: { summary, timestamp: now },
+          [cacheDateKey]: { summary: normalizedSummary, timestamp: now },
         },
       }));
     } catch (error) {
       if (summarySeq !== timelineSummarySeq) return;
       console.error('generate timeline summary failed:', error);
-      set({ timelineSummary: null });
+      set({
+        timelineSummary: null,
+        timelineSummaryLoading: false,
+        timelineSummaryError: String(error?.message || error || 'Unknown error'),
+      });
     }
   },
 
