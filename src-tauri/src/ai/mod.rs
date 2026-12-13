@@ -118,6 +118,11 @@ pub fn validate_ai_base_url(raw: &str) -> Result<String, AIError> {
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
+fn is_placeholder_ai_token(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "" | "none" | "null" | "n/a" | "na" | "无")
+}
+
 fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<String>, Vec<String>) {
     let normalized_lines: Vec<&str> = raw_text
         .lines()
@@ -146,7 +151,7 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
 
         if let Some(queries_part) = strip_prefixed_value(line, "QUERIES:") {
             let clean = queries_part.trim();
-            if !clean.is_empty() && !clean.eq_ignore_ascii_case("none") {
+            if !is_placeholder_ai_token(clean) {
                 ai_queries = clean
                     .split(&['|', ';', '；', '\n'][..])
                     .map(|s| {
@@ -154,7 +159,7 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
                             .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '-'))
                             .to_string()
                     })
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                    .filter(|s| !is_placeholder_ai_token(s))
                     .collect();
             }
             continue;
@@ -162,7 +167,7 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
 
         if let Some(tags_part) = strip_prefixed_value(line, "TAGS:") {
             let clean = tags_part.trim();
-            if !clean.is_empty() && !clean.eq_ignore_ascii_case("none") {
+            if !is_placeholder_ai_token(clean) {
                 tag_lines.push(clean.to_string());
             }
             continue;
@@ -188,8 +193,7 @@ fn parse_ai_tag_output(raw_text: &str) -> (Vec<String>, Option<String>, Option<S
                 .to_string()
         })
         .filter(|s| {
-            !s.is_empty()
-                && !s.eq_ignore_ascii_case("none")
+            !is_placeholder_ai_token(s)
                 && strip_prefixed_value(s, "LANG:").is_none()
                 && strip_prefixed_value(s, "TITLE:").is_none()
                 && strip_prefixed_value(s, "QUERIES:").is_none()

@@ -23,7 +23,6 @@ use tauri::AppHandle;
 use tauri::Emitter;
 use tokio::sync::Semaphore;
 
-const APP_NAME: &str = "Qollect";
 const CLIPBOARD_ROLLBACK_SUPPRESSION_WINDOW_MS: u128 = 900;
 
 #[derive(Default)]
