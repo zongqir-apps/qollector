@@ -4,8 +4,9 @@ import { saveQuickNote } from '../../services/quickNoteService';
 import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
 import { getTags, hasReservedTagPrefix } from '../../utils/tagHelpers';
 import { pushCopyFeedback } from './copyFeedback';
-import { fetchItemByIdSafe, hydrateItemsIfNeeded } from './itemHydration';
-import { buildItemDerivations } from './itemsIndex';
+import { fetchItemByIdSafe, hydrateItemsIfNeeded } from './itemHydration.js';
+import { buildItemDerivations } from './itemsIndex.js';
+import { applyItemPatchesToState } from './itemPatchHelper.js';
 
 const sortItemsByChronologicalAscending = (items) => (
   [...items].sort((a, b) => {
@@ -106,33 +107,11 @@ export const createSelectionActions = (set, get) => ({
     });
 
     if (updates.length > 0) {
-      const updatesById = new Map(updates.map((update) => [update.id, update]));
-      set((state) => {
-        const nextItems = state.items.map((item) => {
-          const updated = updatesById.get(item.id);
-          if (!updated) return item;
-          return {
-            ...item,
-            tags: updated.tags,
-            updated_at: updated.updated_at,
-          };
-        });
-
-        const nextPreviewItem = state.previewItem && updatesById.has(state.previewItem.id)
-          ? {
-            ...state.previewItem,
-            tags: updatesById.get(state.previewItem.id).tags,
-            updated_at: updatesById.get(state.previewItem.id).updated_at,
-          }
-          : state.previewItem;
-
-        return {
-          items: nextItems,
-          ...buildItemDerivations(nextItems),
-          previewItem: nextPreviewItem,
-          itemsRevision: state.itemsRevision + 1,
-        };
-      });
+      const updatesById = new Map(updates.map((update) => [
+        update.id,
+        { tags: update.tags, updated_at: update.updated_at },
+      ]));
+      set((state) => applyItemPatchesToState(state, updatesById));
     }
 
     return {

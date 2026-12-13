@@ -43,13 +43,13 @@ function SearchBar({
   const [showTypeFilter, setShowTypeFilter] = useState(false);
   const [showRecentSearches, setShowRecentSearches] = useState(false);
   const [activeRecentSearchIndex, setActiveRecentSearchIndex] = useState(-1);
-  const [localInputValue, setLocalInputValue] = useState(() => (typeof searchQuery === 'string' ? searchQuery : ''));
-  const isComposingRef = useRef(false);
-
-  useEffect(() => {
-    if (isComposingRef.current) return;
-    setLocalInputValue(typeof searchQuery === 'string' ? searchQuery : '');
-  }, [searchQuery]);
+  // Only hold local draft state during active IME composition; otherwise read searchQuery directly
+  // so external filter resets take effect immediately without effect-sync renders or stuck IME flags.
+  const [composingDraft, setComposingDraft] = useState(null);
+  const isComposing = composingDraft !== null;
+  const displayedInputValue = isComposing
+    ? composingDraft
+    : (typeof searchQuery === 'string' ? searchQuery : '');
 
   useClickOutsideDismiss({
     isOpen: showRecentSearches,
@@ -356,8 +356,8 @@ function SearchBar({
 
   const handleSearchInputChange = useCallback((event) => {
     const nextValue = event.target.value;
-    setLocalInputValue(nextValue);
-    if (isComposingRef.current || event.nativeEvent?.isComposing) {
+    if (isComposing || event.nativeEvent?.isComposing) {
+      setComposingDraft(nextValue);
       return;
     }
     onSearchChange?.(nextValue);
@@ -366,16 +366,15 @@ function SearchBar({
       return;
     }
     openRecentSearches();
-  }, [closeRecentSearches, onSearchChange, openRecentSearches]);
+  }, [closeRecentSearches, isComposing, onSearchChange, openRecentSearches]);
 
-  const handleCompositionStart = useCallback(() => {
-    isComposingRef.current = true;
+  const handleCompositionStart = useCallback((event) => {
+    setComposingDraft(event.currentTarget.value);
   }, []);
 
   const handleCompositionEnd = useCallback((event) => {
-    isComposingRef.current = false;
     const nextValue = event.currentTarget.value;
-    setLocalInputValue(nextValue);
+    setComposingDraft(null);
     onSearchChange?.(nextValue);
     if (nextValue.trim()) {
       closeRecentSearches();
@@ -383,6 +382,13 @@ function SearchBar({
       openRecentSearches();
     }
   }, [closeRecentSearches, onSearchChange, openRecentSearches]);
+
+  const handleSearchInputBlur = useCallback((event) => {
+    if (!isComposing) return;
+    const nextValue = event.currentTarget.value;
+    setComposingDraft(null);
+    onSearchChange?.(nextValue);
+  }, [isComposing, onSearchChange]);
 
   const handleSearchInputMouseDown = useCallback(() => {
     const input = searchInputRef.current;
@@ -404,7 +410,7 @@ function SearchBar({
   }, [closeRecentSearches, openRecentSearches]);
 
   const handleSearchInputKeyDown = useCallback((event) => {
-    if (isComposingRef.current || event.nativeEvent?.isComposing || event.isComposing) return;
+    if (isComposing || event.nativeEvent?.isComposing || event.isComposing) return;
 
     if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (!normalizedSearchQuery) {
@@ -454,6 +460,7 @@ function SearchBar({
     applyRecentSearch,
     closeRecentSearches,
     effectiveShowRecentSearches,
+    isComposing,
     normalizedRecentSearches,
     normalizedSearchQuery,
     onSearchKeyDown,
@@ -470,10 +477,11 @@ function SearchBar({
             ref={searchInputRef}
             type="text"
             placeholder={t('search.placeholder')}
-            value={localInputValue}
+            value={displayedInputValue}
             onChange={handleSearchInputChange}
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
+            onBlur={handleSearchInputBlur}
             onMouseDown={handleSearchInputMouseDown}
             onClick={handleSearchInputClick}
             onKeyDown={handleSearchInputKeyDown}
@@ -540,19 +548,18 @@ function SearchBar({
           )}
           {filterBusy && (
             <span
-              className={`search-busy-indicator ${localInputValue ? 'with-clear' : ''}`.trim()}
+              className={`search-busy-indicator ${displayedInputValue ? 'with-clear' : ''}`.trim()}
               role="status"
               aria-label={t('search.searching')}
             >
               <Loader2 size={isMiniMode ? 11 : 13} />
             </span>
           )}
-          {localInputValue && (
+          {displayedInputValue && (
             <button
               type="button"
               onClick={() => {
-                isComposingRef.current = false;
-                setLocalInputValue('');
+                setComposingDraft(null);
                 onSearchChange('');
                 dismissOpenDropdowns();
               }}

@@ -141,6 +141,7 @@ function HistoryStream({ style }) {
   const focusedIndex = useAppStore((s) => s.focusedIndex);
   const setFocusedIndex = useAppStore((s) => s.setFocusedIndex);
   const openEditModal = useAppStore((s) => s.openEditModal);
+  const openQuickInput = useAppStore((s) => s.openQuickInput);
   const startTour = useAppStore((s) => s.startTour);
 
   const [quickTagPopoverState, setQuickTagPopoverState] = useState(null);
@@ -898,7 +899,7 @@ function HistoryStream({ style }) {
             onAddToFavorites={addSearchQueryToFavorites}
             onAddToHistory={addSearchQueryToHistory}
             onAddActionKeyDown={handleAddFromSearchActionKeyDown}
-            onStartQuickCapture={() => openEditModal()}
+            onStartQuickCapture={openQuickInput}
             onReplayGuide={() => startTour()}
             onResetAllFilters={handleResetAllFilters}
           />

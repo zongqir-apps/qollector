@@ -178,15 +178,16 @@ function App() {
 
   const [appFeedback, setAppFeedback] = useState(null);
   const [showShortcutHelp, setShowShortcutHelp] = useState(false);
-  const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
 
   const isLocked = useAppStore((s) => s.isLocked);
+  const isQuickInputOpen = useAppStore((s) => s.isQuickInputOpen);
+  const toggleQuickInput = useAppStore((s) => s.toggleQuickInput);
+  const closeQuickInput = useAppStore((s) => s.closeQuickInput);
   const [prevLocked, setPrevLocked] = useState(isLocked);
   if (isLocked !== prevLocked) {
     setPrevLocked(isLocked);
     if (isLocked) {
       setShowShortcutHelp(false);
-      setIsQuickInputOpen(false);
     }
   }
 
@@ -235,18 +236,10 @@ function App() {
     handleResizeStart,
   } = useWindowLayoutController({ t, showAppFeedback });
 
-  const handleOpenQuickInput = useCallback(() => {
-    setIsQuickInputOpen((prev) => !prev);
-  }, []);
-
-  const handleCloseQuickInput = useCallback(() => {
-    setIsQuickInputOpen(false);
-  }, []);
-
   const handleQuickInputSaved = useCallback(() => {
-    setIsQuickInputOpen(false);
+    closeQuickInput();
     showAppFeedback(t('editModal.savedToast'), 'success', 1200);
-  }, [showAppFeedback, t]);
+  }, [closeQuickInput, showAppFeedback, t]);
 
   return (
     <>
@@ -267,7 +260,7 @@ function App() {
           <TitleBar
             isAlwaysOnTop={isAlwaysOnTop}
             onToggleAlwaysOnTop={toggleWindowAlwaysOnTop}
-            onOpenQuickInput={handleOpenQuickInput}
+            onOpenQuickInput={toggleQuickInput}
             isQuickInputOpen={isQuickInputOpen}
             isMiniMode={isMiniMode}
             onSelectViewMode={handleSelectViewMode}
@@ -278,7 +271,7 @@ function App() {
               <QuickNoteOverlay
                 isOpen={isQuickInputOpen}
                 isMiniMode={isMiniMode}
-                onClose={handleCloseQuickInput}
+                onClose={closeQuickInput}
                 onSaved={handleQuickInputSaved}
               />
             </Suspense>

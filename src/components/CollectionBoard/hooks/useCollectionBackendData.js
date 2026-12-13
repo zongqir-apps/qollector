@@ -8,6 +8,7 @@ import useAppStore from '../../../store/useAppStore';
 import { getTags } from '../../../utils/tagHelpers';
 
 export const COLLECTION_QUERY_PAGE_SIZE = 200;
+const COLLECTION_FILTER_MAX_IDS = 5000;
 const COLLECTION_SEARCH_DEBOUNCE_MS = 150;
 const OPEN_ENDED_DATE_MAX_TS = 253402300799;
 
@@ -32,12 +33,15 @@ export default function useCollectionBackendData({
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
 
   const [loadState, setLoadState] = useState(() => ({
+    hasLoadedOnce: false,
+    retryNonce: -1,
     loadKey: '',
     items: [],
     error: '',
   }));
   const [filterState, setFilterState] = useState(() => ({
-    filterQueryKey: '',
+    criteriaKey: '',
+    retryNonce: -1,
     ids: null,
     error: '',
   }));
@@ -114,6 +118,8 @@ export default function useCollectionBackendData({
           nextItems = merged;
         }
         setLoadState({
+          hasLoadedOnce: true,
+          retryNonce: collectionRefreshNonce,
           loadKey: activeLoadKey,
           items: nextItems,
           error: '',
@@ -122,20 +128,24 @@ export default function useCollectionBackendData({
       .catch((error) => {
         if (cancelled) return;
         const message = typeof error === 'string' ? error : String(error?.message || error || '');
-        setLoadState({
+        setLoadState((prev) => ({
+          hasLoadedOnce: true,
+          retryNonce: collectionRefreshNonce,
           loadKey: activeLoadKey,
-          items: [],
+          items: prev.hasLoadedOnce ? prev.items : [],
           error: message,
-        });
+        }));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeLoadKey]);
+  }, [activeLoadKey, collectionRefreshNonce]);
 
   const backendItems = loadState.items;
-  const backendLoading = loadState.loadKey !== activeLoadKey;
+  // Only report blocking loading state on initial load or explicit user retry;
+  // background itemsRevision syncs refresh silently in place without flashing spinners.
+  const backendLoading = !loadState.hasLoadedOnce || loadState.retryNonce !== collectionRefreshNonce;
   const backendError = loadState.loadKey === activeLoadKey ? loadState.error : '';
 
   const setBackendItems = useCallback((updater) => {
@@ -245,22 +255,14 @@ export default function useCollectionBackendData({
     return { query, filters, shouldQueryBackend };
   }, [debouncedSearchQuery, normalizedSelectedType, effectiveSelectedCollectionTags, selectedDateRange]);
 
-  const activeFilterQueryKey = useMemo(() => (
+  const activeFilterCriteriaKey = useMemo(() => (
     collectionBackendFilterRequest.shouldQueryBackend
       ? JSON.stringify({
         query: collectionBackendFilterRequest.query,
         filters: collectionBackendFilterRequest.filters,
-        count: backendItems.length,
-        rev: itemsRevision,
-        nonce: collectionRefreshNonce,
       })
       : ''
-  ), [
-    collectionBackendFilterRequest,
-    backendItems.length,
-    itemsRevision,
-    collectionRefreshNonce,
-  ]);
+  ), [collectionBackendFilterRequest]);
 
   useEffect(() => {
     if (!collectionBackendFilterRequest.shouldQueryBackend) {
@@ -268,12 +270,16 @@ export default function useCollectionBackendData({
     }
 
     let cancelled = false;
-    const limit = Math.max(COLLECTION_QUERY_PAGE_SIZE, Math.min(6000, backendItems.length + 400));
-    searchItemIds(collectionBackendFilterRequest.query, limit, collectionBackendFilterRequest.filters)
+    searchItemIds(
+      collectionBackendFilterRequest.query,
+      COLLECTION_FILTER_MAX_IDS,
+      collectionBackendFilterRequest.filters,
+    )
       .then((matchedIds) => {
         if (cancelled) return;
         setFilterState({
-          filterQueryKey: activeFilterQueryKey,
+          criteriaKey: activeFilterCriteriaKey,
+          retryNonce: collectionRefreshNonce,
           ids: new Set(Array.isArray(matchedIds) ? matchedIds : []),
           error: '',
         });
@@ -283,7 +289,8 @@ export default function useCollectionBackendData({
         if (!cancelled) {
           const message = typeof error === 'string' ? error : String(error?.message || error || '');
           setFilterState({
-            filterQueryKey: activeFilterQueryKey,
+            criteriaKey: activeFilterCriteriaKey,
+            retryNonce: collectionRefreshNonce,
             ids: null,
             error: message || t('collection.queryFailed'),
           });
@@ -293,18 +300,18 @@ export default function useCollectionBackendData({
     return () => {
       cancelled = true;
     };
-  }, [activeFilterQueryKey, collectionBackendFilterRequest, backendItems.length, t]);
+  }, [activeFilterCriteriaKey, collectionBackendFilterRequest, itemsRevision, collectionRefreshNonce, t]);
 
   const backendFiltering = Boolean(
     collectionBackendFilterRequest.shouldQueryBackend
-    && filterState.filterQueryKey !== activeFilterQueryKey
+    && (filterState.criteriaKey !== activeFilterCriteriaKey || filterState.retryNonce !== collectionRefreshNonce)
   );
   const backendFilteredFavoriteIds = collectionBackendFilterRequest.shouldQueryBackend
-    && filterState.filterQueryKey === activeFilterQueryKey
+    && filterState.criteriaKey === activeFilterCriteriaKey
     ? filterState.ids
     : null;
   const backendFilterError = collectionBackendFilterRequest.shouldQueryBackend
-    && filterState.filterQueryKey === activeFilterQueryKey
+    && filterState.criteriaKey === activeFilterCriteriaKey
     ? filterState.error
     : '';
 

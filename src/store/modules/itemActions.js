@@ -16,6 +16,7 @@ import { pushCopyFeedback } from './copyFeedback.js';
 import { fetchItemByIdSafe, hydrateItemIfNeeded } from './itemHydration.js';
 import { buildItemDerivations, parsePositiveOrder } from './itemsIndex.js';
 import { mergeUniqueById } from './historyListRuntime.js';
+import { applyItemPatchToState } from './itemPatchHelper.js';
 
 const shouldSkipInternalSourceCopy = (item, allowInternalCopy, options = {}) => {
   if (options?.bypassInternalSourceProtection) return false;
@@ -342,31 +343,11 @@ export const createItemActions = (set, get) => ({
 
     try {
       await invoke('update_item', { item: updatedItem });
-      set((state) => {
-        const nextItems = state.items.map((it) => {
-          if (it.id !== item.id) return it;
-          return {
-            ...it,
-            metadata: nextMetadata,
-            content_updated: false,
-            updated_at: updatedAt,
-          };
-        });
-        const nextPreviewItem = state.previewItem?.id === item.id
-          ? {
-            ...state.previewItem,
-            metadata: nextMetadata,
-            content_updated: false,
-            updated_at: updatedAt,
-          }
-          : state.previewItem;
-        return {
-          items: nextItems,
-          ...buildItemDerivations(nextItems),
-          previewItem: nextPreviewItem,
-          itemsRevision: state.itemsRevision + 1,
-        };
-      });
+      set((state) => applyItemPatchToState(state, item.id, {
+        metadata: nextMetadata,
+        content_updated: false,
+        updated_at: updatedAt,
+      }));
     } catch (error) {
       console.error('set card background failed:', error);
     }
@@ -424,34 +405,12 @@ export const createItemActions = (set, get) => ({
     };
     try {
       await invoke('update_item', { item: updatedItem });
-      set((state) => {
-        const nextItems = state.items.map((candidate) =>
-          candidate.id === itemId
-            ? {
-              ...candidate,
-              content: newContent,
-              content_updated: false,
-              content_truncated: false,
-              updated_at: updatedAt,
-            }
-            : candidate
-        );
-        const nextPreviewItem = state.previewItem?.id === itemId
-          ? {
-            ...state.previewItem,
-            content: newContent,
-            content_updated: false,
-            content_truncated: false,
-            updated_at: updatedAt,
-          }
-          : state.previewItem;
-        return {
-          items: nextItems,
-          ...buildItemDerivations(nextItems),
-          previewItem: nextPreviewItem,
-          itemsRevision: state.itemsRevision + 1,
-        };
-      });
+      set((state) => applyItemPatchToState(state, itemId, {
+        content: newContent,
+        content_updated: false,
+        content_truncated: false,
+        updated_at: updatedAt,
+      }, { reorder: true }));
     } catch (error) {
       console.error('[itemActions] updateItemContent failed:', error);
       throw error;

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import useAppStore from '../../../store/useAppStore';
 import { detectClientPlatform } from '../../../store/modules/platformSupport';
 
 function supportsInputCapture() {
@@ -11,7 +10,7 @@ function supportsInputCapture() {
 function FeatureModulesSection({
   t,
   generalConfig,
-  setGeneralConfig,
+  patchGeneralConfig,
   aiConfig,
   mcpConfig,
   onToggleAiEnabled,
@@ -112,18 +111,8 @@ function FeatureModulesSection({
                 <input
                   type="checkbox"
                   checked={generalConfig.input_capture_enabled || false}
-                  onChange={async (event) => {
-                    const updated = {
-                      ...generalConfig,
-                      input_capture_enabled: event.target.checked,
-                    };
-                    setGeneralConfig(updated);
-                    try {
-                      await invoke('update_general_config', { config: updated });
-                    } catch (error) {
-                      console.error('Failed to save input capture config:', error);
-                      setGeneralConfig(generalConfig);
-                    }
+                  onChange={(event) => {
+                    void patchGeneralConfig({ input_capture_enabled: event.target.checked });
                   }}
                 />
                 <span className="toggle-slider" />
@@ -184,18 +173,8 @@ function FeatureModulesSection({
                 <input
                   type="checkbox"
                   checked={generalConfig.chat_context_capture_enabled || false}
-                  onChange={async (event) => {
-                    const updated = {
-                      ...generalConfig,
-                      chat_context_capture_enabled: event.target.checked,
-                    };
-                    setGeneralConfig(updated);
-                    try {
-                      await invoke('update_general_config', { config: updated });
-                    } catch (error) {
-                      console.error('Failed to save chat context capture config:', error);
-                      setGeneralConfig(generalConfig);
-                    }
+                  onChange={(event) => {
+                    void patchGeneralConfig({ chat_context_capture_enabled: event.target.checked });
                   }}
                 />
                 <span className="toggle-slider" />
@@ -213,18 +192,8 @@ function FeatureModulesSection({
                       name="chatContextCaptureMode"
                       value="local_ocr"
                       checked={(generalConfig.chat_context_capture_mode || 'local_ocr') === 'local_ocr'}
-                      onChange={async () => {
-                        const updated = {
-                          ...generalConfig,
-                          chat_context_capture_mode: 'local_ocr',
-                        };
-                        setGeneralConfig(updated);
-                        try {
-                          await invoke('update_general_config', { config: updated });
-                        } catch (error) {
-                          console.error('Failed to save chat context mode:', error);
-                          setGeneralConfig(generalConfig);
-                        }
+                      onChange={() => {
+                        void patchGeneralConfig({ chat_context_capture_mode: 'local_ocr' });
                       }}
                       style={{ marginTop: '0.2rem', cursor: 'pointer' }}
                     />
@@ -244,18 +213,8 @@ function FeatureModulesSection({
                       name="chatContextCaptureMode"
                       value="cloud_llm"
                       checked={generalConfig.chat_context_capture_mode === 'cloud_llm'}
-                      onChange={async () => {
-                        const updated = {
-                          ...generalConfig,
-                          chat_context_capture_mode: 'cloud_llm',
-                        };
-                        setGeneralConfig(updated);
-                        try {
-                          await invoke('update_general_config', { config: updated });
-                        } catch (error) {
-                          console.error('Failed to save chat context mode:', error);
-                          setGeneralConfig(generalConfig);
-                        }
+                      onChange={() => {
+                        void patchGeneralConfig({ chat_context_capture_mode: 'cloud_llm' });
                       }}
                       style={{ marginTop: '0.2rem', cursor: 'pointer' }}
                     />
@@ -379,20 +338,8 @@ function FeatureModulesSection({
             <input
               type="checkbox"
               checked={generalConfig.text_chunk_splitter_enabled || false}
-              onChange={async (event) => {
-                const checked = event.target.checked;
-                const updated = {
-                  ...generalConfig,
-                  text_chunk_splitter_enabled: checked,
-                };
-                setGeneralConfig(updated);
-                useAppStore.getState().patchGeneralSettings({ textChunkSplitterEnabled: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('Failed to save text chunk splitter config:', error);
-                  setGeneralConfig(generalConfig);
-                }
+              onChange={(event) => {
+                void patchGeneralConfig({ text_chunk_splitter_enabled: event.target.checked });
               }}
             />
             <span className="toggle-slider" />

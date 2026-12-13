@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { QUICK_INPUT_SOURCE } from '../../utils/sourceConstants';
-import { fetchItemByIdSafe, hydrateItemIfNeeded, itemNeedsHydration } from './itemHydration';
-import { buildItemDerivations } from './itemsIndex';
+import { fetchItemByIdSafe, hydrateItemIfNeeded, itemNeedsHydration } from './itemHydration.js';
+import { applyItemPatchToState } from './itemPatchHelper.js';
 
 export const createEditModalActions = (set, get) => ({
   openEditModal: (item = null, options = {}) => {
@@ -38,11 +38,13 @@ export const createEditModalActions = (set, get) => ({
           });
       }
     } else {
+      // Unified quick-capture entry: route new-note creation to QuickNoteOverlay
+      // instead of maintaining a duplicate floating sticky-note implementation in EditModal.
       set({
-        editModalMode: 'new',
+        isQuickInputOpen: true,
+        showEditModal: false,
         editingItem: null,
         editModalInitialFocus: null,
-        showEditModal: true,
       });
     }
   },
@@ -99,36 +101,22 @@ export const createEditModalActions = (set, get) => ({
           updated_at: updatedAt,
         };
         await invoke('update_item', { item: updatedItem });
-        set((state) => {
-          const persistedItem = {
-            ...updatedItem,
-            content_updated: false,
-          };
-          const nextItems = state.items.map((candidate) => (
-            candidate.id === persistedItem.id
-              ? {
-                ...candidate,
-                content: persistedItem.content,
-                content_updated: false,
-                content_truncated: persistedItem.content_truncated,
-                user_note: persistedItem.user_note,
-                tags: persistedItem.tags,
-                updated_at: updatedAt,
-              }
-              : candidate
-          ));
-          return {
-            items: nextItems,
-            ...buildItemDerivations(nextItems),
-            previewItem: state.previewItem?.id === persistedItem.id
-              ? {
-                ...state.previewItem,
-                ...persistedItem,
-              }
-              : state.previewItem,
-            itemsRevision: state.itemsRevision + 1,
-          };
-        });
+        set((state) => applyItemPatchToState(state, updatedItem.id, {
+          content: updatedItem.content,
+          content_updated: false,
+          content_truncated: updatedItem.content_truncated,
+          user_note: updatedItem.user_note,
+          tags: updatedItem.tags,
+          updated_at: updatedAt,
+        }, {
+          reorder: true,
+          extraState: {
+            showEditModal: false,
+            editingItem: null,
+            editModalInitialFocus: null,
+          },
+        }));
+        return;
       }
       await loadItems();
       set({ showEditModal: false, editingItem: null, editModalInitialFocus: null });

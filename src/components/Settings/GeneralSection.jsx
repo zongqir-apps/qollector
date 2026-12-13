@@ -23,10 +23,9 @@ function GeneralSection({
   i18nLanguage,
   changeLanguage,
   generalConfig,
-  setGeneralConfig,
+  patchGeneralConfig,
   onThemeModeChange,
 }) {
-  const patchGeneralSettings = useAppStore((s) => s.patchGeneralSettings);
   const [startupViewFeedback, setStartupViewFeedback] = useState(null);
   const [clearRecentDayPending, setClearRecentDayPending] = useState(false);
   const startupViewFeedbackTimerRef = useRef(null);
@@ -76,13 +75,12 @@ function GeneralSection({
             value={generalConfig.theme_mode || 'system'}
             onChange={async (e) => {
               const newMode = e.target.value;
-              const updated = { ...generalConfig, theme_mode: newMode };
-              setGeneralConfig(updated);
+              const prevMode = generalConfig.theme_mode || 'system';
               if (onThemeModeChange) onThemeModeChange(newMode);
-              try {
-                await invoke('update_general_config', { config: updated });
-              } catch (error) {
-                console.error('Failed to save theme config:', error);
+              const result = await patchGeneralConfig({ theme_mode: newMode });
+              if (!result.ok) {
+                console.error('Failed to save theme config:', result.error);
+                if (onThemeModeChange) onThemeModeChange(prevMode);
               }
             }}
             className="setting-select"
@@ -119,13 +117,12 @@ function GeneralSection({
                     transform: isActive ? 'scale(1.15)' : 'scale(1)',
                   }}
                   onClick={async () => {
-                    const updated = { ...generalConfig, accent_color: preset.key };
-                    setGeneralConfig(updated);
+                    const prevAccent = generalConfig.accent_color || 'blue';
                     applyAccentColor(preset.key);
-                    try {
-                      await invoke('update_general_config', { config: updated });
-                    } catch (error) {
-                      console.error('Failed to save accent color:', error);
+                    const result = await patchGeneralConfig({ accent_color: preset.key });
+                    if (!result.ok) {
+                      console.error('Failed to save accent color:', result.error);
+                      applyAccentColor(prevAccent);
                     }
                   }}
                 >
@@ -145,16 +142,9 @@ function GeneralSection({
             value={generalConfig.startup_favorites_view_enabled ? 'favorites' : 'all'}
             onChange={async (e) => {
               const enableFavorites = e.target.value === 'favorites';
-              const updated = {
-                ...generalConfig,
-                startup_favorites_view_enabled: enableFavorites,
-              };
-              setGeneralConfig(updated);
-              patchGeneralSettings({ startupFavoritesViewEnabled: enableFavorites });
-              try {
-                await invoke('update_general_config', { config: updated });
-              } catch (error) {
-                console.error('Failed to save startup default view config:', error);
+              const result = await patchGeneralConfig({ startup_favorites_view_enabled: enableFavorites });
+              if (!result.ok) {
+                console.error('Failed to save startup default view config:', result.error);
                 showStartupViewFeedback({
                   type: 'error',
                   message: t('settings.general.startupDefaultViewSaveFailed'),
@@ -181,41 +171,34 @@ function GeneralSection({
                 type="button"
                 className="test-btn"
                 onClick={async () => {
-                  const updated = isCalmPresetActive
-                    ? {
-                      ...generalConfig,
-                      startup_favorites_view_enabled: false,
-                      cleanup_max_age_days: Number(generalConfig.cleanup_max_age_days) === 7
-                        ? 90
-                        : generalConfig.cleanup_max_age_days,
-                      cleanup_max_items: Number(generalConfig.cleanup_max_items) === 1000
-                        ? 50000
-                        : generalConfig.cleanup_max_items,
-                    }
-                    : {
-                      ...generalConfig,
-                      startup_favorites_view_enabled: true,
-                      auto_cleanup_enabled: true,
-                      cleanup_max_age_days: 7,
-                      cleanup_max_items: 1000,
-                    };
-                  setGeneralConfig(updated);
-                  patchGeneralSettings({
-                    startupFavoritesViewEnabled: Boolean(updated.startup_favorites_view_enabled),
-                    autoCleanupEnabled: updated.auto_cleanup_enabled !== false,
-                    cleanupMaxAgeDays: Math.max(1, Number(updated.cleanup_max_age_days || 90)),
-                    cleanupMaxItems: Math.max(100, Number(updated.cleanup_max_items || 50000)),
-                  });
-                  try {
-                    await invoke('update_general_config', { config: updated });
+                  const wasActive = isCalmPresetActive;
+                  const result = await patchGeneralConfig((current) => (
+                    wasActive
+                      ? {
+                        startup_favorites_view_enabled: false,
+                        cleanup_max_age_days: Number(current.cleanup_max_age_days) === 7
+                          ? 90
+                          : current.cleanup_max_age_days,
+                        cleanup_max_items: Number(current.cleanup_max_items) === 1000
+                          ? 50000
+                          : current.cleanup_max_items,
+                      }
+                      : {
+                        startup_favorites_view_enabled: true,
+                        auto_cleanup_enabled: true,
+                        cleanup_max_age_days: 7,
+                        cleanup_max_items: 1000,
+                      }
+                  ));
+                  if (result.ok) {
                     showStartupViewFeedback({
                       type: 'success',
-                      message: isCalmPresetActive
+                      message: wasActive
                         ? t('settings.general.calmPresetDisabled')
                         : t('settings.general.calmPresetApplied'),
                     });
-                  } catch (error) {
-                    console.error('Failed to save calm preset config:', error);
+                  } else {
+                    console.error('Failed to save calm preset config:', result.error);
                     showStartupViewFeedback({
                       type: 'error',
                       message: t('settings.general.calmPresetApplyFailed'),
@@ -298,17 +281,9 @@ function GeneralSection({
               type="checkbox"
               checked={supportsAutoPasteOnDoubleClick && (generalConfig.auto_paste_on_double_click || false)}
               disabled={!supportsAutoPasteOnDoubleClick}
-              onChange={async (e) => {
+              onChange={(e) => {
                 if (!supportsAutoPasteOnDoubleClick) return;
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, auto_paste_on_double_click: checked };
-                setGeneralConfig(updated);
-                patchGeneralSettings({ autoPasteOnDoubleClick: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save auto_paste config failed:', error);
-                }
+                void patchGeneralConfig({ auto_paste_on_double_click: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -324,17 +299,9 @@ function GeneralSection({
               type="checkbox"
               checked={supportsCopyOnSelect && (generalConfig.copy_on_select_enabled || false)}
               disabled={!supportsCopyOnSelect}
-              onChange={async (e) => {
+              onChange={(e) => {
                 if (!supportsCopyOnSelect) return;
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, copy_on_select_enabled: checked };
-                setGeneralConfig(updated);
-                patchGeneralSettings({ copyOnSelectEnabled: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save copy_on_select config failed:', error);
-                }
+                void patchGeneralConfig({ copy_on_select_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -351,16 +318,8 @@ function GeneralSection({
                 <input
                   type="checkbox"
                   checked={generalConfig.copy_on_select_double_click_enabled !== false}
-                  onChange={async (e) => {
-                    const checked = e.target.checked;
-                    const updated = { ...generalConfig, copy_on_select_double_click_enabled: checked };
-                    setGeneralConfig(updated);
-                    patchGeneralSettings({ copyOnSelectDoubleClickEnabled: checked });
-                    try {
-                      await invoke('update_general_config', { config: updated });
-                    } catch (error) {
-                      console.error('save copy_on_select_double_click config failed:', error);
-                    }
+                  onChange={(e) => {
+                    void patchGeneralConfig({ copy_on_select_double_click_enabled: e.target.checked });
                   }}
                 />
                 <span className="toggle-slider" />
@@ -375,16 +334,8 @@ function GeneralSection({
                 <input
                   type="checkbox"
                   checked={generalConfig.copy_on_select_smart_replace_enabled !== false}
-                  onChange={async (e) => {
-                    const checked = e.target.checked;
-                    const updated = { ...generalConfig, copy_on_select_smart_replace_enabled: checked };
-                    setGeneralConfig(updated);
-                    patchGeneralSettings({ copyOnSelectSmartReplaceEnabled: checked });
-                    try {
-                      await invoke('update_general_config', { config: updated });
-                    } catch (error) {
-                      console.error('save copy_on_select_smart_replace config failed:', error);
-                    }
+                  onChange={(e) => {
+                    void patchGeneralConfig({ copy_on_select_smart_replace_enabled: e.target.checked });
                   }}
                 />
                 <span className="toggle-slider" />
@@ -399,16 +350,8 @@ function GeneralSection({
                 <input
                   type="checkbox"
                   checked={Boolean(generalConfig.copy_on_select_key_fallback_enabled)}
-                  onChange={async (e) => {
-                    const checked = e.target.checked;
-                    const updated = { ...generalConfig, copy_on_select_key_fallback_enabled: checked };
-                    setGeneralConfig(updated);
-                    patchGeneralSettings({ copyOnSelectKeyFallbackEnabled: checked });
-                    try {
-                      await invoke('update_general_config', { config: updated });
-                    } catch (error) {
-                      console.error('save copy_on_select_key_fallback config failed:', error);
-                    }
+                  onChange={(e) => {
+                    void patchGeneralConfig({ copy_on_select_key_fallback_enabled: e.target.checked });
                   }}
                 />
                 <span className="toggle-slider" />
@@ -425,16 +368,8 @@ function GeneralSection({
             <input
               type="checkbox"
               checked={generalConfig.copy_qollect_source_items || false}
-              onChange={async (e) => {
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, copy_qollect_source_items: checked };
-                setGeneralConfig(updated);
-                patchGeneralSettings({ copyQollectSourceItems: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save copy_qollect_source_items config failed:', error);
-                }
+              onChange={(e) => {
+                void patchGeneralConfig({ copy_qollect_source_items: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -449,16 +384,8 @@ function GeneralSection({
             <input
               type="checkbox"
               checked={generalConfig.filter_noise_digits_enabled !== false}
-              onChange={async (e) => {
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, filter_noise_digits_enabled: checked };
-                setGeneralConfig(updated);
-                patchGeneralSettings({ filterNoiseDigitsEnabled: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save filter_noise_digits config failed:', error);
-                }
+              onChange={(e) => {
+                void patchGeneralConfig({ filter_noise_digits_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -473,16 +400,8 @@ function GeneralSection({
             <input
               type="checkbox"
               checked={generalConfig.ignore_sensitive_clipboard_enabled !== false}
-              onChange={async (e) => {
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, ignore_sensitive_clipboard_enabled: checked };
-                setGeneralConfig(updated);
-                patchGeneralSettings({ ignoreSensitiveClipboardEnabled: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save ignore_sensitive_clipboard config failed:', error);
-                }
+              onChange={(e) => {
+                void patchGeneralConfig({ ignore_sensitive_clipboard_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -497,16 +416,8 @@ function GeneralSection({
             <input
               type="checkbox"
               checked={generalConfig.collapse_duplicate_items_enabled !== false}
-              onChange={async (e) => {
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, collapse_duplicate_items_enabled: checked };
-                setGeneralConfig(updated);
-                patchGeneralSettings({ collapseDuplicateItemsEnabled: checked });
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save collapse_duplicate_items config failed:', error);
-                }
+              onChange={(e) => {
+                void patchGeneralConfig({ collapse_duplicate_items_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -521,15 +432,8 @@ function GeneralSection({
             <input
               type="checkbox"
               checked={generalConfig.autostart_enabled || false}
-              onChange={async (e) => {
-                const checked = e.target.checked;
-                const updated = { ...generalConfig, autostart_enabled: checked };
-                setGeneralConfig(updated);
-                try {
-                  await invoke('update_general_config', { config: updated });
-                } catch (error) {
-                  console.error('save autostart config failed:', error);
-                }
+              onChange={(e) => {
+                void patchGeneralConfig({ autostart_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />

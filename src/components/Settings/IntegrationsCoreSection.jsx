@@ -8,7 +8,7 @@ import McpConfigSection from './integrations/McpConfigSection';
 function IntegrationsCoreSection({
   t,
   generalConfig,
-  setGeneralConfig,
+  patchGeneralConfig,
   aiConfig,
   ocrConfig,
   mcpConfig,
@@ -85,7 +85,7 @@ function IntegrationsCoreSection({
         <FeatureModulesSection
           t={t}
           generalConfig={generalConfig}
-          setGeneralConfig={setGeneralConfig}
+          patchGeneralConfig={patchGeneralConfig}
           aiConfig={aiConfig}
           mcpConfig={mcpConfig}
           onToggleAiEnabled={onToggleAiEnabled}

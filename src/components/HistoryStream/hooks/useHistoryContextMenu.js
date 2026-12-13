@@ -118,7 +118,10 @@ export default function useHistoryContextMenu({
     const handleWindowResize = () => closeContextMenu();
     const handleWindowBlur = () => closeContextMenu();
     const handleEscape = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
       if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
       closeContextMenu();
     };
     const handleScroll = () => closeContextMenu();

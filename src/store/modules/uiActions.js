@@ -1,5 +1,6 @@
 import { normalizeCopyFeedbackSource } from './copyFeedback.js';
 import { buildItemDerivations } from './itemsIndex.js';
+import { applyItemPatchToState } from './itemPatchHelper.js';
 import { clearCodeDetectionCache } from '../../services/codeDetectionService.js';
 import { TOUR_COMPLETED_STORAGE_KEY } from '../../constants/storageKeys.js';
 
@@ -22,6 +23,10 @@ const GENERAL_SETTING_KEYS = new Set([
 
 export const createUiActions = (set) => ({
   setShowSettings: (v, tab = null) => set({ showSettings: v, settingsInitialTab: v ? tab : null }),
+  setQuickInputOpen: (v) => set({ isQuickInputOpen: Boolean(v) }),
+  openQuickInput: () => set({ isQuickInputOpen: true }),
+  closeQuickInput: () => set({ isQuickInputOpen: false }),
+  toggleQuickInput: () => set((state) => ({ isQuickInputOpen: !state.isQuickInputOpen })),
   setIsAlwaysOnTop: (v) => set({ isAlwaysOnTop: v }),
   toggleOrderLocked: () => set((state) => ({ isOrderLocked: !state.isOrderLocked })),
   setIsOrderLocked: (v) => set({ isOrderLocked: Boolean(v) }),
@@ -34,6 +39,7 @@ export const createUiActions = (set) => ({
     set((state) => ({
       showSettings: false,
       settingsInitialTab: null,
+      isQuickInputOpen: false,
       showEditModal: false,
       editingItem: null,
       editModalInitialFocus: null,
@@ -87,24 +93,7 @@ export const createUiActions = (set) => ({
   },
   patchItemInStore: (updatedItem) => {
     if (!updatedItem?.id) return;
-    set((state) => {
-      const patchCandidate = (candidate) => (
-        candidate?.id === updatedItem.id ? { ...candidate, ...updatedItem } : candidate
-      );
-      const nextItems = (state.items || []).map(patchCandidate);
-      const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-        ? state.compareSourceItems.map(patchCandidate)
-        : state.compareSourceItems;
-      return {
-        items: nextItems,
-        ...buildItemDerivations(nextItems),
-        compareSourceItems: nextCompareSourceItems,
-        previewItem: state.previewItem?.id === updatedItem.id
-          ? { ...state.previewItem, ...updatedItem }
-          : state.previewItem,
-        itemsRevision: state.itemsRevision + 1,
-      };
-    });
+    set((state) => applyItemPatchToState(state, updatedItem.id, updatedItem));
   },
   patchPreviewItem: (updatedItem) => {
     if (!updatedItem?.id) return;

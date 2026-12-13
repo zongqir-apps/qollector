@@ -1,11 +1,10 @@
 import { useCallback, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import DiagnosticsDoctorCard from './DiagnosticsDoctorCard';
 
 function DataSecurityDataSection({
   t,
   generalConfig,
-  setGeneralConfig,
+  patchGeneralConfig,
   getWheelNextNumber,
   exportIncludeImages,
   setExportIncludeImages,
@@ -41,17 +40,16 @@ function DataSecurityDataSection({
   const maxItemsDraft = maxItemsOverride ?? String(generalConfig.cleanup_max_items ?? 50000);
   const maxAgeDaysDraft = maxAgeDaysOverride ?? String(generalConfig.cleanup_max_age_days ?? 90);
 
-  const persistCleanupConfig = useCallback((updated) => {
-    const previous = generalConfig;
+  const persistCleanupPatch = useCallback(async (patch) => {
     setCleanupConfigError('');
-    setGeneralConfig(updated);
-    invoke('update_general_config', { config: updated }).catch((err) => {
-      console.error('[DataSecurityDataSection] update_general_config failed:', err);
-      setGeneralConfig(previous);
+    const result = await patchGeneralConfig(patch);
+    if (!result.ok) {
+      console.error('[DataSecurityDataSection] update_general_config failed:', result.error);
+      const err = result.error;
       const message = typeof err === 'string' ? err : (err?.message || String(err));
       setCleanupConfigError(message);
-    });
-  }, [generalConfig, setGeneralConfig]);
+    }
+  }, [patchGeneralConfig]);
 
   const commitMaxItemsDraft = useCallback(() => {
     const fallback = generalConfig.cleanup_max_items ?? 50000;
@@ -61,9 +59,9 @@ function DataSecurityDataSection({
       : fallback;
     setMaxItemsOverride(null);
     if (nextValue !== generalConfig.cleanup_max_items) {
-      persistCleanupConfig({ ...generalConfig, cleanup_max_items: nextValue });
+      void persistCleanupPatch({ cleanup_max_items: nextValue });
     }
-  }, [generalConfig, maxItemsDraft, persistCleanupConfig]);
+  }, [generalConfig.cleanup_max_items, maxItemsDraft, persistCleanupPatch]);
 
   const commitMaxAgeDaysDraft = useCallback(() => {
     const fallback = generalConfig.cleanup_max_age_days ?? 90;
@@ -73,9 +71,9 @@ function DataSecurityDataSection({
       : fallback;
     setMaxAgeDaysOverride(null);
     if (nextValue !== generalConfig.cleanup_max_age_days) {
-      persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: nextValue });
+      void persistCleanupPatch({ cleanup_max_age_days: nextValue });
     }
-  }, [generalConfig, maxAgeDaysDraft, persistCleanupConfig]);
+  }, [generalConfig.cleanup_max_age_days, maxAgeDaysDraft, persistCleanupPatch]);
 
   return (
     <div className="settings-content domain-section">
@@ -88,7 +86,7 @@ function DataSecurityDataSection({
               type="checkbox"
               checked={generalConfig.auto_cleanup_enabled}
               onChange={(e) => {
-                persistCleanupConfig({ ...generalConfig, auto_cleanup_enabled: e.target.checked });
+                void persistCleanupPatch({ auto_cleanup_enabled: e.target.checked });
               }}
             />
             <span className="toggle-slider" />
@@ -129,7 +127,7 @@ function DataSecurityDataSection({
                   });
                   if (value === currentValue) return;
                   setMaxItemsOverride(null);
-                  persistCleanupConfig({ ...generalConfig, cleanup_max_items: value });
+                  void persistCleanupPatch({ cleanup_max_items: value });
                 }}
                 className="setting-input compact"
               />
@@ -166,7 +164,7 @@ function DataSecurityDataSection({
                   });
                   if (value === currentValue) return;
                   setMaxAgeDaysOverride(null);
-                  persistCleanupConfig({ ...generalConfig, cleanup_max_age_days: value });
+                  void persistCleanupPatch({ cleanup_max_age_days: value });
                 }}
                 className="setting-input compact"
               />

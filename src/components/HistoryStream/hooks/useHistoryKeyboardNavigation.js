@@ -269,6 +269,7 @@ export default function useHistoryKeyboardNavigation({
         copySelectedItemsMerged(bulkSelectableItems);
       } else if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
+        e.preventDefault();
         clearSelection();
         setFocusedIndex(-1);
       }

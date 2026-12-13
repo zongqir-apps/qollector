@@ -11,8 +11,6 @@ const MODAL_OVERLAY_SELECTOR = [
   '[data-modal-overlay="true"]',
   '.settings-overlay',
   '.edit-modal-overlay',
-  '.edit-modal-mini-fullscreen',
-  '.quick-add-floating',
   '.share-modal-overlay',
   '.shortcut-help-overlay',
   '.quick-note-popover-portal',

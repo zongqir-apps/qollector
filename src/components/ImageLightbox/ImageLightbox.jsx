@@ -13,6 +13,7 @@ function ImageLightbox({ src, onClose }) {
   const translateStart = useRef({ x: 0, y: 0 });
 
   const handleKeyDown = useCallback((e) => {
+    if (e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -21,8 +22,8 @@ function ImageLightbox({ src, onClose }) {
   }, [onClose]);
 
   useEffect(() => {
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [handleKeyDown]);
 
   const handleWheel = useCallback((e) => {

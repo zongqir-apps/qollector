@@ -1,22 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { invoke } from '@tauri-apps/api/core';
-import { X, Check, Plus, Pin, PinOff, Tag } from 'lucide-react';
+import { X, Tag } from 'lucide-react';
 import useAppStore from './store/useAppStore';
-import { QUICK_INPUT_SOURCE } from './utils/sourceConstants';
 import { getImageThumbnail } from './utils/imageHelpers';
 import './EditModal.css';
 
-const NOTE_COLORS = [
-  { id: 'default', bg: 'var(--edit-modal-bg)', dot: 'var(--note-dot-default)' },
-  { id: 'yellow',  bg: 'var(--note-bg-yellow)', dot: 'var(--note-dot-yellow)' },
-  { id: 'green',   bg: 'var(--note-bg-green)', dot: 'var(--note-dot-green)' },
-  { id: 'blue',    bg: 'var(--note-bg-blue)', dot: 'var(--note-dot-blue)' },
-  { id: 'pink',    bg: 'var(--note-bg-pink)', dot: 'var(--note-dot-pink)' },
-  { id: 'purple',  bg: 'var(--note-bg-purple)', dot: 'var(--note-dot-purple)' },
-];
-
-function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
+function EditModal({ item, initialFocus, isMiniMode, onSave, onCancel }) {
   const { t } = useTranslation();
   const [content, setContent] = useState('');
   const [note, setNote] = useState('');
@@ -24,74 +13,18 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const [newTag, setNewTag] = useState('');
   const [isTagInputFocused, setIsTagInputFocused] = useState(false);
   const [activeTagSuggestionIndex, setActiveTagSuggestionIndex] = useState(-1);
-  const [savedToast, setSavedToast] = useState(false);
   const [savePending, setSavePending] = useState(false);
-  const [saveContinuePending, setSaveContinuePending] = useState(false);
-  const [isPinned, setIsPinned] = useState(true);
-  const [noteColor, setNoteColor] = useState('default');
-  const textareaRef = useRef(null);
+  const [isContentDirty, setIsContentDirty] = useState(false);
+
   const noteEditorRef = useRef(null);
   const noteFieldRef = useRef(null);
   const modalBodyRef = useRef(null);
   const tagSuggestionsRef = useRef(null);
   const contentEditorRef = useRef(null);
-  const items = useAppStore(s => s.items);
-
-  // 拖拽状态
-  const [pos, setPos] = useState({ x: 0, y: 0 });
-  const dragRef = useRef(null);
-  const draggingRef = useRef(false);
-  const offsetRef = useRef({ x: 0, y: 0 });
-  const posInitialized = useRef(false);
-  const [isContentDirty, setIsContentDirty] = useState(false);
-  const savedToastTimerRef = useRef(null);
   const blurTimerRef = useRef(null);
-
-  // 取消置顶时错位显示
-  useEffect(() => {
-    if (!isPinned && !posInitialized.current) {
-      posInitialized.current = true;
-      setPos({ x: 30, y: 30 });
-    }
-  }, [isPinned]);
-
-  // 拖拽事件
-  const handleDragMouseDown = useCallback((e) => {
-    if (isPinned) return;
-    draggingRef.current = true;
-    offsetRef.current = {
-      x: e.clientX - pos.x,
-      y: e.clientY - pos.y,
-    };
-    document.body.style.userSelect = 'none';
-  }, [isPinned, pos]);
-
-  useEffect(() => {
-    const handleMove = (e) => {
-      if (!draggingRef.current) return;
-      const panelWidth = dragRef.current?.offsetWidth || 260;
-      const panelHeight = dragRef.current?.offsetHeight || 180;
-      const maxX = Math.max(8, window.innerWidth - Math.min(panelWidth, window.innerWidth - 16) - 8);
-      const maxY = Math.max(8, window.innerHeight - Math.min(panelHeight, window.innerHeight - 16) - 8);
-      const nextX = Math.min(maxX, Math.max(8, e.clientX - offsetRef.current.x));
-      const nextY = Math.min(maxY, Math.max(8, e.clientY - offsetRef.current.y));
-      setPos({ x: nextX, y: nextY });
-    };
-    const handleUp = () => {
-      draggingRef.current = false;
-      document.body.style.userSelect = '';
-    };
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-      document.body.style.userSelect = '';
-    };
-  }, []);
+  const items = useAppStore((s) => s.items);
 
   useEffect(() => () => {
-    if (savedToastTimerRef.current) clearTimeout(savedToastTimerRef.current);
     if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
   }, []);
 
@@ -100,13 +33,13 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const itemContentTruncated = Boolean(item?.content_truncated);
   const itemNote = item?.user_note ?? '';
   const itemTags = item?.tags ?? null;
-  const nextInitKey = mode === 'edit' ? `edit:${itemId || ''}` : 'new';
+  const nextInitKey = `edit:${itemId || ''}`;
   const [syncedInitKey, setSyncedInitKey] = useState(null);
 
   if (syncedInitKey !== nextInitKey) {
     setSyncedInitKey(nextInitKey);
     setIsContentDirty(false);
-    if (mode === 'edit' && itemId) {
+    if (itemId) {
       setContent(itemContent);
       setNote(itemNote);
       try {
@@ -124,8 +57,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     setIsTagInputFocused(false);
     setActiveTagSuggestionIndex(-1);
   } else if (
-    mode === 'edit'
-    && itemId
+    itemId
     && !itemContentTruncated
     && !isContentDirty
     && content !== itemContent
@@ -138,7 +70,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   const itemType = item?.type_ ?? null;
 
   useEffect(() => {
-    if (mode !== 'edit') return undefined;
+    if (!itemId) return undefined;
     const timer = setTimeout(() => {
       if (initialFocus === 'note' || itemType === 'image') {
         noteEditorRef.current?.focus();
@@ -148,7 +80,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       }
     }, 60);
     return () => clearTimeout(timer);
-  }, [mode, initialFocus, itemId, itemType]);
+  }, [initialFocus, itemId, itemType]);
 
   const rankedUserTags = useMemo(() => {
     const statsByTag = new Map();
@@ -162,7 +94,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
         parsedTags = [];
       }
       const uniqueUserTags = new Set(
-        parsedTags.filter(tag => typeof tag === 'string' && !tag.startsWith('AI:')),
+        parsedTags.filter((tag) => typeof tag === 'string' && !tag.startsWith('AI:')),
       );
       uniqueUserTags.forEach((tag) => {
         const normalized = tag.trim();
@@ -182,13 +114,13 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
         || b.lastUsedAt - a.lastUsedAt
         || a.tag.localeCompare(b.tag)
       ))
-      .map(stat => stat.tag);
+      .map((stat) => stat.tag);
   }, [items]);
 
   const filteredTagSuggestions = useMemo(() => {
     const normalizedQuery = newTag.trim().toLowerCase();
-    const existingTags = new Set(tags.map(tag => String(tag).trim().toLowerCase()));
-    const availableTags = rankedUserTags.filter(tag => !existingTags.has(tag.toLowerCase()));
+    const existingTags = new Set(tags.map((tag) => String(tag).trim().toLowerCase()));
+    const availableTags = rankedUserTags.filter((tag) => !existingTags.has(tag.toLowerCase()));
 
     if (!normalizedQuery) return availableTags.slice(0, 8);
 
@@ -228,10 +160,10 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     const normalized = String(value || '').trim();
     if (!normalized) return false;
 
-    const exists = tags.some(tag => String(tag).trim().toLowerCase() === normalized.toLowerCase());
+    const exists = tags.some((tag) => String(tag).trim().toLowerCase() === normalized.toLowerCase());
     if (exists) return false;
 
-    setTags(prev => [...prev, normalized]);
+    setTags((prev) => [...prev, normalized]);
     setNewTag('');
     setActiveTagSuggestionIndex(-1);
     return true;
@@ -246,69 +178,46 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
   }, [activeTagSuggestion, commitTag, newTag]);
 
   const handleRemoveTag = (tagToRemove) => {
-    setTags(tags.filter(tag => tag !== tagToRemove));
+    setTags(tags.filter((tag) => tag !== tagToRemove));
   };
 
   const buildTagsForSave = useCallback(() => {
     const pendingTag = String(newTag || '').trim();
     if (!pendingTag) return tags;
 
-    const exists = tags.some(tag => String(tag).trim().toLowerCase() === pendingTag.toLowerCase());
+    const exists = tags.some((tag) => String(tag).trim().toLowerCase() === pendingTag.toLowerCase());
     if (exists) return tags;
 
     return [...tags, pendingTag];
   }, [newTag, tags]);
 
   const handleSave = useCallback(async () => {
-    if (savePending || saveContinuePending) return;
-    if (mode === 'new' && !String(content || '').trim()) return;
+    if (savePending || !itemId) return;
     setSavePending(true);
     try {
       await Promise.resolve(onSave({
         content,
         note,
         tags: buildTagsForSave(),
-        contentEdited: mode === 'new' || isContentDirty,
+        contentEdited: isContentDirty,
       }));
     } catch (error) {
       console.error('Save failed:', error);
     } finally {
       setSavePending(false);
     }
-  }, [buildTagsForSave, content, isContentDirty, mode, note, onSave, saveContinuePending, savePending]);
-
-  const handleSaveAndContinue = useCallback(async () => {
-    if (!content.trim() || savePending || saveContinuePending) return;
-    setSaveContinuePending(true);
-    try {
-      await invoke('add_clipboard_item_manual', {
-        content: content.trim(),
-        contentType: 'text',
-        source: QUICK_INPUT_SOURCE,
-        autoFavorite: true,
-      });
-      await useAppStore.getState().loadItems();
-      setContent('');
-      setSavedToast(true);
-      if (savedToastTimerRef.current) clearTimeout(savedToastTimerRef.current);
-      savedToastTimerRef.current = setTimeout(() => setSavedToast(false), 1500);
-      textareaRef.current?.focus();
-    } catch (error) {
-      console.error('Save failed:', error);
-    } finally {
-      setSaveContinuePending(false);
-    }
-  }, [content, saveContinuePending, savePending]);
+  }, [buildTagsForSave, content, isContentDirty, itemId, note, onSave, savePending]);
 
   useEffect(() => {
     const onGlobalKeyDown = (e) => {
       if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !e.nativeEvent?.isComposing) {
         e.preventDefault();
+        e.stopPropagation();
         onCancel();
       }
     };
-    window.addEventListener('keydown', onGlobalKeyDown);
-    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+    window.addEventListener('keydown', onGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
   }, [onCancel]);
 
   const handleKeyDown = (e) => {
@@ -318,6 +227,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
       void handleSave();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       onCancel();
     }
   };
@@ -350,6 +260,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
 
     if (e.key === 'Escape' && effectiveActiveTagSuggestionIndex >= 0) {
       e.preventDefault();
+      e.stopPropagation();
       setActiveTagSuggestionIndex(-1);
     }
   }, [
@@ -360,121 +271,32 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
     newTag,
   ]);
 
-  const isNewMode = mode === 'new';
-  const isContentEditMode = !isNewMode && initialFocus === 'content';
-  const isNoteEditMode = !isNewMode && (initialFocus === 'note' || (item && item.type_ === 'image'));
-  const canEdit = isNewMode || (item && item.type_ !== 'image');
+  if (!item) return null;
 
-  if (isNewMode) {
-    const currentColor = NOTE_COLORS.find(c => c.id === noteColor) || NOTE_COLORS[0];
-    const panelStyle = { '--quick-add-bg': currentColor.bg };
-
-    const panelContent = (
-      <>
-        <div className="quick-add-header" onMouseDown={handleDragMouseDown}>
-          <span className="quick-add-tip">{t('editModal.quickAddTip')}</span>
-          <div className="quick-add-header-actions">
-            <div className="quick-add-colors">
-              {NOTE_COLORS.map(c => (
-                <button
-                  key={c.id}
-                  className={`quick-add-color-dot ${noteColor === c.id ? 'active' : ''}`}
-                  style={{ '--dot-color': c.dot }}
-                  onClick={() => setNoteColor(c.id)}
-                />
-              ))}
-            </div>
-            <button
-              className={`quick-add-pin-btn ${isPinned ? 'active' : ''}`}
-              onClick={() => setIsPinned(!isPinned)}
-              title={isPinned ? t('editModal.unpin') : t('editModal.pin')}
-            >
-              {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
-            </button>
-            <button onClick={onCancel} className="quick-add-close-btn" title={t('editModal.cancelHint')}>
-              <X size={14} />
-            </button>
-          </div>
-        </div>
-        <textarea
-          ref={textareaRef}
-          className="edit-modal-mini-textarea"
-          placeholder={t('editModal.contentPlaceholder')}
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          onKeyDown={handleKeyDown}
-          autoFocus
-        />
-        {savedToast && (
-          <div className="quick-add-toast">
-            <Check size={14} />
-            <span>{t('editModal.savedToast')}</span>
-          </div>
-        )}
-        <div className="edit-modal-mini-footer">
-          <div className="quick-add-actions">
-            <button
-              onClick={handleSaveAndContinue}
-              className="quick-add-btn-continue"
-              disabled={!content.trim() || savePending || saveContinuePending}
-            >
-              <Plus size={15} />
-              <span>{t('editModal.saveAndContinue')}</span>
-            </button>
-            <button
-              onClick={handleSave}
-              className="quick-add-btn-save"
-              disabled={!content.trim() || savePending || saveContinuePending}
-            >
-              <Check size={15} />
-              <span>{t('editModal.saveHint')}</span>
-            </button>
-          </div>
-        </div>
-      </>
-    );
-
-    if (isPinned) {
-      return (
-        <div className="edit-modal-mini-fullscreen" data-modal-overlay="true" style={panelStyle}>
-          {panelContent}
-        </div>
-      );
-    }
-
-    return (
-      <div
-        ref={dragRef}
-        className="quick-add-floating"
-        data-modal-overlay="true"
-        style={{ left: pos.x, top: pos.y, ...panelStyle }}
-      >
-        {panelContent}
-      </div>
-    );
-  }
+  const isContentEditMode = initialFocus === 'content';
+  const isNoteEditMode = initialFocus === 'note' || item.type_ === 'image';
+  const canEdit = item.type_ !== 'image';
 
   return (
     <div className="edit-modal-overlay" data-modal-overlay="true" onClick={onCancel}>
       <div
         className={`edit-modal ${isMiniMode ? 'is-mini' : ''} ${isNoteEditMode ? 'is-focus-note' : ''}`}
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="edit-modal-header">
           <h3>
-            {isNewMode
-              ? t('editModal.newTitle')
-              : isContentEditMode
-                ? t('editModal.editContentTitle')
-                : t('editModal.editTitle')}
+            {isContentEditMode
+              ? t('editModal.editContentTitle')
+              : t('editModal.editTitle')}
           </h3>
-          <button onClick={onCancel} className="edit-modal-close" title={t('common.cancel')}>
+          <button type="button" onClick={onCancel} className="edit-modal-close" title={t('common.cancel')}>
             <X size={18} />
           </button>
         </div>
 
         <div className="edit-modal-body" ref={modalBodyRef}>
-          {/* 原文内容区域 (优先置顶展示) */}
           {canEdit ? (
             <div className="edit-modal-field edit-modal-field-content">
               <div className="edit-modal-field-header">
@@ -499,7 +321,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
                 rows={isNoteEditMode ? 3 : 7}
               />
             </div>
-          ) : item?.type_ === 'image' && item.image_paths ? (
+          ) : item.type_ === 'image' && item.image_paths ? (
             <div className="edit-modal-field edit-modal-field-image-preview">
               <label className="edit-modal-label">{t('editModal.imagePreview') || '图片'}</label>
               <div className="edit-modal-image-container">
@@ -512,7 +334,6 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
             </div>
           ) : null}
 
-          {/* 备注区域 (次要字段，位于内容之后) */}
           <div className="edit-modal-field edit-modal-field-note" ref={noteFieldRef}>
             <label className="edit-modal-label">{t('editModal.note')}</label>
             <textarea
@@ -526,7 +347,6 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
             />
           </div>
 
-          {/* 标签区域 */}
           <div className="edit-modal-field edit-modal-field-tags">
             <label className="edit-modal-label">{t('editModal.tags')}</label>
             <div className="edit-modal-tag-input-wrapper">
@@ -608,7 +428,7 @@ function EditModal({ item, mode, initialFocus, isMiniMode, onSave, onCancel }) {
               type="button"
               onClick={handleSave}
               className="edit-modal-btn submit"
-              disabled={savePending || saveContinuePending}
+              disabled={savePending}
             >
               {t('editModal.savePrimary')}
             </button>

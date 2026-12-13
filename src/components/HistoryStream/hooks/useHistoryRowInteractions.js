@@ -1,21 +1,15 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { resolveFilenameStemForItem } from '../../../utils/filenameNaming';
 import { hydrateItemIfNeeded } from '../../../store/modules/itemHydration';
-import {
-  PREVIEW_CLICK_DELAY_MS,
-  openItemPreview,
-  shouldIgnoreCardDoubleClickTarget,
-} from '../../../utils/previewInteractionPolicy';
-
-const HISTORY_DOUBLE_CLICK_FALLBACK_WINDOW_MS = 450;
-const DOUBLE_CLICK_DEDUPE_WINDOW_MS = 350;
+import { openItemPreview } from '../../../utils/previewInteractionPolicy';
+import useCardClickDoubleClick from '../../../hooks/useCardClickDoubleClick';
 
 function getExternalFilePaths(item) {
   if (item.type_ === 'file' && item.content) {
     return item.content
       .split(/\r?\n/)
-      .map(s => s.trim())
+      .map((s) => s.trim())
       .filter(Boolean);
   }
 
@@ -54,29 +48,16 @@ export default function useHistoryRowInteractions({
   handleCopyAndAutoPaste,
   closeRightPanel,
 }) {
-  const clickTimerRef = useRef(null);
-  const lastClickRef = useRef({ itemId: null, timestamp: 0 });
-  const lastDoubleClickTriggeredRef = useRef({ itemId: null, timestamp: 0 });
-
-  useEffect(() => () => {
-    if (clickTimerRef.current) {
-      clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = null;
-    }
-  }, []);
-
-  const triggerHistoryDoubleClickAction = useCallback((item) => {
-    if (!item?.id) return;
-    const now = Date.now();
-    if (
-      lastDoubleClickTriggeredRef.current.itemId === item.id
-      && now - lastDoubleClickTriggeredRef.current.timestamp <= DOUBLE_CLICK_DEDUPE_WINDOW_MS
-    ) {
-      return;
-    }
-    lastDoubleClickTriggeredRef.current = { itemId: item.id, timestamp: now };
+  const onHistoryDoubleClickAction = useCallback((item) => {
     handleCopyAndAutoPaste(item, 'history', { bypassInternalSourceProtection: true });
   }, [handleCopyAndAutoPaste]);
+
+  const {
+    handleCardClickSequence,
+    handleCardDoubleClickSequence,
+  } = useCardClickDoubleClick({
+    onDoubleClickAction: onHistoryDoubleClickAction,
+  });
 
   const handleCardClick = useCallback((item, index, e) => {
     e.stopPropagation();
@@ -90,7 +71,7 @@ export default function useHistoryRowInteractions({
       const anchorIndex = Math.max(0, Math.min(filteredItems.length - 1, anchorCandidate));
       const start = Math.min(anchorIndex, index);
       const end = Math.max(anchorIndex, index);
-      const rangeIds = filteredItems.slice(start, end + 1).map(candidate => candidate.id);
+      const rangeIds = filteredItems.slice(start, end + 1).map((candidate) => candidate.id);
       if (rangeIds.length > 0) {
         setSelectedItemIds(rangeIds);
         setFocusedIndex(index);
@@ -102,11 +83,11 @@ export default function useHistoryRowInteractions({
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const shouldIncludePreviewSelection =
-        selectedItemIds.length === 0 &&
-        panelMode === 'preview' &&
-        previewItemId &&
-        previewItemId !== item.id &&
-        filteredItems.some(candidate => candidate.id === previewItemId);
+        selectedItemIds.length === 0
+        && panelMode === 'preview'
+        && previewItemId
+        && previewItemId !== item.id
+        && filteredItems.some((candidate) => candidate.id === previewItemId);
 
       if (shouldIncludePreviewSelection) {
         toggleSelectItem(previewItemId);
@@ -127,43 +108,11 @@ export default function useHistoryRowInteractions({
 
     selectionAnchorIndexRef.current = index;
     setFocusedIndex(index);
-    if (clickTimerRef.current) {
-      clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = null;
-    }
 
-    const now = Date.now();
-    const isIgnoredForDoubleClick = shouldIgnoreCardDoubleClickTarget(e.target, e.currentTarget);
-    const isFallbackDoubleClick = (
-      !isIgnoredForDoubleClick
-      && lastClickRef.current.itemId === item.id
-      && now - lastClickRef.current.timestamp <= HISTORY_DOUBLE_CLICK_FALLBACK_WINDOW_MS
-    );
-
-    if (isFallbackDoubleClick) {
-      e.preventDefault();
-      lastClickRef.current = { itemId: null, timestamp: 0 };
-      window.getSelection()?.removeAllRanges();
-      triggerHistoryDoubleClickAction(item);
-      return;
-    }
-
-    // Preserve single-drag partial text selection inside cards without opening preview.
-    const selection = window.getSelection();
-    if (selection && selection.toString().trim().length > 0) {
-      lastClickRef.current = { itemId: null, timestamp: 0 };
-      return;
-    }
-
-    lastClickRef.current = {
-      itemId: item.id,
-      timestamp: now,
-    };
-
-    clickTimerRef.current = setTimeout(() => {
-      openItemPreview(setPanelMode, item);
-      clickTimerRef.current = null;
-    }, PREVIEW_CLICK_DELAY_MS);
+    handleCardClickSequence(item, e, {
+      preserveTextSelection: true,
+      onSingleClick: (targetItem) => openItemPreview(setPanelMode, targetItem),
+    });
   }, [
     filteredItems,
     selectionAnchorIndexRef,
@@ -175,25 +124,12 @@ export default function useHistoryRowInteractions({
     previewItemId,
     toggleSelectItem,
     setPanelMode,
-    triggerHistoryDoubleClickAction,
+    handleCardClickSequence,
   ]);
 
   const handleCardDoubleClick = useCallback((item, e) => {
-    const shouldIgnore = shouldIgnoreCardDoubleClickTarget(e.target, e.currentTarget);
-    if (shouldIgnore) {
-      e.stopPropagation();
-      return;
-    }
-    e.stopPropagation();
-    e.preventDefault();
-    lastClickRef.current = { itemId: null, timestamp: 0 };
-    window.getSelection()?.removeAllRanges();
-    if (clickTimerRef.current) {
-      clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = null;
-    }
-    triggerHistoryDoubleClickAction(item);
-  }, [triggerHistoryDoubleClickAction]);
+    handleCardDoubleClickSequence(item, e);
+  }, [handleCardDoubleClickSequence]);
 
   const handleStartExternalDrag = useCallback(async (item) => {
     if (!supportsNativeExternalDrag) return;
@@ -221,7 +157,7 @@ export default function useHistoryRowInteractions({
         operation: 'copy',
       });
     } catch (error) {
-      console.error('native drag out failed:', error);
+      console.error('Native external drag failed:', error);
     } finally {
       document.documentElement.removeAttribute('data-internal-drag');
     }
@@ -230,12 +166,15 @@ export default function useHistoryRowInteractions({
   const handleStreamClick = useCallback(() => {
     if (selectedItemIds.length > 0) {
       clearSelection();
+      if (panelMode === 'compare') {
+        closeRightPanel();
+      }
       return;
     }
     if (panelMode === 'preview') {
       closeRightPanel();
     }
-  }, [panelMode, closeRightPanel, selectedItemIds.length, clearSelection]);
+  }, [selectedItemIds.length, clearSelection, panelMode, closeRightPanel]);
 
   return {
     handleCardClick,

@@ -1,0 +1,117 @@
+import { useCallback, useEffect, useRef } from 'react';
+import {
+  PREVIEW_CLICK_DELAY_MS,
+  shouldIgnoreCardDoubleClickTarget,
+} from '../utils/previewInteractionPolicy';
+
+export const DOUBLE_CLICK_FALLBACK_WINDOW_MS = 450;
+export const DOUBLE_CLICK_DEDUPE_WINDOW_MS = 350;
+
+/**
+ * Shared single-click (delayed preview) vs double-click (copy/auto-paste) state machine
+ * for HistoryStream and CollectionBoard cards. Enforces unified interactive-sub-element
+ * guards on both single-click and double-click paths so child buttons/tags/color-pickers
+ * can never trigger accidental card preview or copy.
+ */
+export default function useCardClickDoubleClick({
+  onDoubleClickAction,
+  disabled = false,
+}) {
+  const clickTimerRef = useRef(null);
+  const lastClickRef = useRef({ itemId: null, timestamp: 0 });
+  const lastDoubleClickRef = useRef({ itemId: null, timestamp: 0 });
+
+  const clearPendingClick = useCallback(() => {
+    if (clickTimerRef.current) {
+      clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+  }, []);
+
+  const resetClickSequence = useCallback(() => {
+    clearPendingClick();
+    lastClickRef.current = { itemId: null, timestamp: 0 };
+  }, [clearPendingClick]);
+
+  useEffect(() => () => {
+    clearPendingClick();
+  }, [clearPendingClick]);
+
+  const triggerDoubleClickDeduped = useCallback((item) => {
+    if (!item?.id || disabled) return false;
+    const now = Date.now();
+    if (
+      lastDoubleClickRef.current.itemId === item.id
+      && now - lastDoubleClickRef.current.timestamp <= DOUBLE_CLICK_DEDUPE_WINDOW_MS
+    ) {
+      return false;
+    }
+    lastDoubleClickRef.current = { itemId: item.id, timestamp: now };
+    onDoubleClickAction?.(item);
+    return true;
+  }, [disabled, onDoubleClickAction]);
+
+  const handleCardClickSequence = useCallback((item, event, options = {}) => {
+    if (!item?.id) return 'ignored';
+    clearPendingClick();
+
+    // Parent-level whitelist guard: never open preview or trigger fallback double-click
+    // when the click originated inside an interactive child control.
+    if (shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)) {
+      lastClickRef.current = { itemId: null, timestamp: 0 };
+      return 'ignored';
+    }
+
+    const now = Date.now();
+    const isFallbackDoubleClick = (
+      !disabled
+      && lastClickRef.current.itemId === item.id
+      && now - lastClickRef.current.timestamp <= DOUBLE_CLICK_FALLBACK_WINDOW_MS
+    );
+
+    if (isFallbackDoubleClick) {
+      event.preventDefault();
+      lastClickRef.current = { itemId: null, timestamp: 0 };
+      options.onBeforeFallbackDoubleClick?.();
+      window.getSelection()?.removeAllRanges();
+      triggerDoubleClickDeduped(item);
+      return 'double';
+    }
+
+    if (options.preserveTextSelection) {
+      const selection = window.getSelection();
+      if (selection && selection.toString().trim().length > 0) {
+        lastClickRef.current = { itemId: null, timestamp: 0 };
+        return 'selection';
+      }
+    }
+
+    lastClickRef.current = { itemId: item.id, timestamp: now };
+    clickTimerRef.current = setTimeout(() => {
+      clickTimerRef.current = null;
+      options.onSingleClick?.(item);
+    }, PREVIEW_CLICK_DELAY_MS);
+    return 'single-scheduled';
+  }, [clearPendingClick, disabled, triggerDoubleClickDeduped]);
+
+  const handleCardDoubleClickSequence = useCallback((item, event, options = {}) => {
+    if (!item?.id) return false;
+    if (shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)) {
+      event.stopPropagation();
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    resetClickSequence();
+    options.onBeforeDoubleClick?.();
+    window.getSelection()?.removeAllRanges();
+    return triggerDoubleClickDeduped(item);
+  }, [resetClickSequence, triggerDoubleClickDeduped]);
+
+  return {
+    clearPendingClick,
+    resetClickSequence,
+    handleCardClickSequence,
+    handleCardDoubleClickSequence,
+  };
+}

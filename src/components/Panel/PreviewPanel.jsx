@@ -455,7 +455,6 @@ function PreviewPanelContent({ item }) {
     setIsSavingContent(true);
     try {
       await updateItemContent(targetId, editContent);
-      await useAppStore.getState().loadItems();
       if (isMountedRef.current) {
         setIsEditingContent(false);
       }
@@ -613,9 +612,12 @@ function PreviewPanelContent({ item }) {
       if (addingTagItemId === item.id) return;
       if (showAIAssistant) {
         e.preventDefault();
+        e.stopPropagation();
         setShowAIAssistant(false);
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       backFromPreview();
     };
     window.addEventListener('keydown', handleGlobalEscape);

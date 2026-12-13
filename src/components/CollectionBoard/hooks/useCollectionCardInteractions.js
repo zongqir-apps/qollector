@@ -4,12 +4,12 @@ import {
   reorderCollectionFavoriteItems,
 } from '../../../services/clipboardService';
 import {
-  PREVIEW_CLICK_DELAY_MS,
   SORT_MODE_LONG_PRESS_MOVE_PX,
   SORT_MODE_LONG_PRESS_MS,
-  shouldIgnoreCardDoubleClickTarget,
   shouldIgnoreLongPressTarget,
 } from '../../../utils/previewInteractionPolicy';
+import { hasActiveModalOverlay } from '../../../utils/domHelpers';
+import useCardClickDoubleClick from '../../../hooks/useCardClickDoubleClick';
 
 const moveItemInArray = (list, fromIndex, toIndex) => {
   const next = list.slice();
@@ -43,15 +43,25 @@ export default function useCollectionCardInteractions({
   const collectionSortAnchorRef = useRef(null);
   const collectionSortLongPressTimerRef = useRef(null);
   const collectionSortEntryToastTimerRef = useRef(null);
-  const collectionCardClickTimerRef = useRef(null);
-  const lastCollectionCardClickRef = useRef({ itemId: null, timestamp: 0 });
-  const lastCollectionDoubleClickRef = useRef({ itemId: null, timestamp: 0 });
   const collectionSortLongPressPointerRef = useRef({ pointerId: null, x: 0, y: 0 });
   const suppressNextCardClickRef = useRef(false);
   const reorderSeqRef = useRef(0);
   const isMountedRef = useRef(true);
 
   const isCollectionSortMode = !isMiniMode && collectionSortMode;
+
+  const onCollectionDoubleClickAction = useCallback((item) => {
+    onCopyAndAutoPaste?.(item, 'collection', { bypassInternalSourceProtection: true });
+  }, [onCopyAndAutoPaste]);
+
+  const {
+    clearPendingClick: clearCollectionCardClickTimer,
+    handleCardClickSequence,
+    handleCardDoubleClickSequence,
+  } = useCardClickDoubleClick({
+    onDoubleClickAction: onCollectionDoubleClickAction,
+    disabled: isCollectionSortMode,
+  });
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -64,13 +74,6 @@ export default function useCollectionCardInteractions({
     if (collectionSortLongPressTimerRef.current) {
       clearTimeout(collectionSortLongPressTimerRef.current);
       collectionSortLongPressTimerRef.current = null;
-    }
-  }, []);
-
-  const clearCollectionCardClickTimer = useCallback(() => {
-    if (collectionCardClickTimerRef.current) {
-      clearTimeout(collectionCardClickTimerRef.current);
-      collectionCardClickTimerRef.current = null;
     }
   }, []);
 
@@ -87,12 +90,11 @@ export default function useCollectionCardInteractions({
 
   useEffect(() => () => {
     clearCollectionSortLongPressTimer();
-    clearCollectionCardClickTimer();
     if (collectionSortEntryToastTimerRef.current) {
       clearTimeout(collectionSortEntryToastTimerRef.current);
       collectionSortEntryToastTimerRef.current = null;
     }
-  }, [clearCollectionCardClickTimer, clearCollectionSortLongPressTimer]);
+  }, [clearCollectionSortLongPressTimer]);
 
   const handleFinishCollectionSortMode = useCallback(() => {
     setCollectionSortMode(false);
@@ -106,8 +108,11 @@ export default function useCollectionCardInteractions({
   useEffect(() => {
     if (!isCollectionSortMode) return undefined;
     const handleEscape = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
+      if (hasActiveModalOverlay()) return;
       if (event.key !== 'Escape') return;
       event.preventDefault();
+      event.stopPropagation();
       handleFinishCollectionSortMode();
     };
     window.addEventListener('keydown', handleEscape);
@@ -276,19 +281,6 @@ export default function useCollectionCardInteractions({
     showCollectionSortEntryToast,
   ]);
 
-  const triggerCollectionDoubleClickAction = useCallback((item) => {
-    if (!item?.id || isCollectionSortMode) return;
-    const now = Date.now();
-    if (
-      lastCollectionDoubleClickRef.current.itemId === item.id
-      && now - lastCollectionDoubleClickRef.current.timestamp <= 350
-    ) {
-      return;
-    }
-    lastCollectionDoubleClickRef.current = { itemId: item.id, timestamp: now };
-    onCopyAndAutoPaste?.(item, 'collection', { bypassInternalSourceProtection: true });
-  }, [isCollectionSortMode, onCopyAndAutoPaste]);
-
   const handleCollectionCardClick = useCallback((item, event) => {
     if (suppressNextCardClickRef.current) {
       suppressNextCardClickRef.current = false;
@@ -313,62 +305,36 @@ export default function useCollectionCardInteractions({
       return;
     }
 
-    const now = Date.now();
-    const isIgnored = shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget);
-    const isFallbackDoubleClick = (
-      !isIgnored
-      && lastCollectionCardClickRef.current.itemId === item.id
-      && now - lastCollectionCardClickRef.current.timestamp <= 450
-    );
-    if (isFallbackDoubleClick) {
-      event.preventDefault();
-      lastCollectionCardClickRef.current = { itemId: null, timestamp: 0 };
-      clearCollectionSortLongPressTimer();
-      window.getSelection()?.removeAllRanges();
-      triggerCollectionDoubleClickAction(item);
-      return;
-    }
-
-    lastCollectionCardClickRef.current = { itemId: item.id, timestamp: now };
-    collectionCardClickTimerRef.current = setTimeout(() => {
-      collectionCardClickTimerRef.current = null;
-      onOpenPreview?.(item);
-    }, PREVIEW_CLICK_DELAY_MS);
+    handleCardClickSequence(item, event, {
+      onBeforeFallbackDoubleClick: clearCollectionSortLongPressTimer,
+      onSingleClick: (targetItem) => onOpenPreview?.(targetItem),
+    });
   }, [
     clearCollectionCardClickTimer,
     clearCollectionSortLongPressTimer,
+    handleCardClickSequence,
     isCollectionSortMode,
     onOpenPreview,
     onToggleSelectItem,
     selectedItemIds.length,
     setActiveItemId,
     setOpenColorPickerItemId,
-    triggerCollectionDoubleClickAction,
   ]);
 
   const handleCollectionCardDoubleClick = useCallback((item, event) => {
-    if (!item?.id) return;
-    if (shouldIgnoreCardDoubleClickTarget(event.target, event.currentTarget)) {
-      event.stopPropagation();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    clearCollectionSortLongPressTimer();
-    clearCollectionCardClickTimer();
-    lastCollectionCardClickRef.current = { itemId: null, timestamp: 0 };
-    collectionSortLongPressPointerRef.current.pointerId = null;
-    setActiveItemId(item.id);
-    setOpenColorPickerItemId(null);
-    window.getSelection()?.removeAllRanges();
-
-    triggerCollectionDoubleClickAction(item);
+    handleCardDoubleClickSequence(item, event, {
+      onBeforeDoubleClick: () => {
+        clearCollectionSortLongPressTimer();
+        collectionSortLongPressPointerRef.current.pointerId = null;
+        setActiveItemId(item.id);
+        setOpenColorPickerItemId(null);
+      },
+    });
   }, [
     clearCollectionSortLongPressTimer,
-    clearCollectionCardClickTimer,
+    handleCardDoubleClickSequence,
     setActiveItemId,
     setOpenColorPickerItemId,
-    triggerCollectionDoubleClickAction,
   ]);
 
   const handleCollectionCardContextMenu = useCallback((item, index, event) => {

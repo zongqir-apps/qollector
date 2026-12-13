@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isEditableElement } from '../../../utils/domHelpers';
+import { hasActiveModalOverlay, isEditableElement } from '../../../utils/domHelpers';
 
 const sameStringArray = (a, b) => {
   const arrA = Array.isArray(a) ? a : [];
@@ -87,7 +87,8 @@ export default function useHistoryCompareActions({
 
   useEffect(() => {
     const handleQuickCompareShortcut = (event) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
+      if (hasActiveModalOverlay()) return;
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
       if (isEditableElement(event.target)) return;
       if (event.key !== '2') return;

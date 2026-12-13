@@ -16,6 +16,7 @@ import useShortcutSettings from './components/Settings/hooks/useShortcutSettings
 import useIntegrationsSettings from './components/Settings/hooks/useIntegrationsSettings';
 import useSettingsSearch, { SETTINGS_SEARCH_ANCHOR } from './components/Settings/hooks/useSettingsSearch';
 import useDataSecurityActions from './components/Settings/hooks/useDataSecurityActions';
+import useGeneralConfigPatcher from './components/Settings/hooks/useGeneralConfigPatcher';
 import './Settings.css';
 
 const VALID_SETTINGS_TABS = new Set(['general', 'shortcuts', 'integrations', 'dataSecurity', 'about']);
@@ -69,7 +70,11 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     }
   }
 
-  const [generalConfig, setGeneralConfig] = useState({
+  const {
+    generalConfig,
+    setGeneralConfig,
+    patchGeneralConfig,
+  } = useGeneralConfigPatcher(() => ({
     max_pinned_items: 10,
     language: 'zh-CN',
     theme_mode: themeMode || 'system',
@@ -84,7 +89,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     startup_favorites_view_enabled: false,
     autostart_enabled: true,
     auto_layout_switch_enabled: true,
-  });
+  }));
 
   // About / Update (unified store source of truth shared with App.jsx)
   const [appVersion, setAppVersion] = useState('');
@@ -186,12 +191,9 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     if (!configsLoaded) return;
     i18n.changeLanguage(lng);
     localStorage.setItem('language', lng);
-    const updated = { ...generalConfig, language: lng };
-    setGeneralConfig(updated);
-    try {
-      await invoke('update_general_config', { config: updated });
-    } catch (error) {
-      console.error('Settings operation failed:', error);
+    const result = await patchGeneralConfig({ language: lng });
+    if (!result.ok) {
+      console.error('Settings operation failed:', result.error);
     }
   };
 
@@ -283,7 +285,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                   i18nLanguage={i18n.language}
                   changeLanguage={changeLanguage}
                   generalConfig={generalConfig}
-                  setGeneralConfig={setGeneralConfig}
+                  patchGeneralConfig={patchGeneralConfig}
                   onThemeModeChange={onThemeModeChange}
                 />
               </div>
@@ -313,7 +315,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                 <IntegrationsCoreSection
                   t={t}
                   generalConfig={generalConfig}
-                  setGeneralConfig={setGeneralConfig}
+                  patchGeneralConfig={patchGeneralConfig}
                   aiConfig={integrations.aiConfig}
                   ocrConfig={integrations.ocrConfig}
                   mcpConfig={integrations.mcpConfig}
@@ -392,7 +394,7 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
                 <DataSecurityDataSection
                   t={t}
                   generalConfig={generalConfig}
-                  setGeneralConfig={setGeneralConfig}
+                  patchGeneralConfig={patchGeneralConfig}
                   getWheelNextNumber={getWheelNextNumber}
                   exportIncludeImages={dataSecurity.exportIncludeImages}
                   setExportIncludeImages={dataSecurity.setExportIncludeImages}

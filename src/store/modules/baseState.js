@@ -93,9 +93,10 @@ export const createBaseState = ({
     addingTagItemId: null,
     newTagInput: '',
 
-    // ========== 编辑弹窗 ==========
+    // ========== 编辑弹窗与快速便签 ==========
+    isQuickInputOpen: false,
     showEditModal: false,
-    editModalMode: 'new',
+    editModalMode: 'edit',
     editingItem: null,
     editModalInitialFocus: null,
 

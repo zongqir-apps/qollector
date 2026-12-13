@@ -1,33 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getTags } from '../../utils/tagHelpers.js';
 import { fetchItemByIdSafe } from './itemHydration.js';
-import { buildItemDerivations } from './itemsIndex.js';
-
-const syncItemTagsInState = (set, itemId, serializedTags, updatedAt) => {
-  set((state) => {
-    const nextItems = (state.items || []).map((candidate) => (
-      candidate.id === itemId
-        ? { ...candidate, tags: serializedTags, updated_at: updatedAt }
-        : candidate
-    ));
-    const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-      ? state.compareSourceItems.map((candidate) => (
-        candidate?.id === itemId
-          ? { ...candidate, tags: serializedTags, updated_at: updatedAt }
-          : candidate
-      ))
-      : state.compareSourceItems;
-    return {
-      items: nextItems,
-      ...buildItemDerivations(nextItems),
-      compareSourceItems: nextCompareSourceItems,
-      previewItem: state.previewItem?.id === itemId
-        ? { ...state.previewItem, tags: serializedTags, updated_at: updatedAt }
-        : state.previewItem,
-      itemsRevision: (state.itemsRevision || 0) + 1,
-    };
-  });
-};
+import { applyItemPatchToState } from './itemPatchHelper.js';
 
 export const createTagActions = (set, get) => ({
   startAddTag: (item) => {
@@ -54,7 +28,7 @@ export const createTagActions = (set, get) => ({
       }
       // If promoting an AI tag, clean up the AI: prefix version
       const aiPrefixed = `AI:${normalizedTag}`;
-      const filteredExisting = existingTags.filter(t => t !== aiPrefixed);
+      const filteredExisting = existingTags.filter((t) => t !== aiPrefixed);
       const newTags = [...filteredExisting, normalizedTag];
       const serializedTags = JSON.stringify(newTags);
       const updatedAt = Math.floor(Date.now() / 1000);
@@ -65,9 +39,13 @@ export const createTagActions = (set, get) => ({
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
-      syncItemTagsInState(set, updatedItem.id, serializedTags, updatedAt);
-      await get().loadItems();
-      get().cancelAddTag();
+      set((state) => applyItemPatchToState(state, updatedItem.id, {
+        tags: serializedTags,
+        updated_at: updatedAt,
+      }, {
+        reorder: true,
+        extraState: { addingTagItemId: null, newTagInput: '' },
+      }));
     } catch (error) {
       console.error('添加标签失败:', error);
       throw error;
@@ -82,7 +60,7 @@ export const createTagActions = (set, get) => ({
       const freshItem = await fetchItemByIdSafe(item.id);
       const latestItem = freshItem?.id === item.id ? freshItem : latestInStore;
       const existingTags = getTags(latestItem.tags);
-      const newTags = existingTags.filter(t => t !== tagToRemove);
+      const newTags = existingTags.filter((t) => t !== tagToRemove);
       const serializedTags = JSON.stringify(newTags);
       const updatedAt = Math.floor(Date.now() / 1000);
       const updatedItem = {
@@ -92,8 +70,10 @@ export const createTagActions = (set, get) => ({
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
-      syncItemTagsInState(set, updatedItem.id, serializedTags, updatedAt);
-      await get().loadItems();
+      set((state) => applyItemPatchToState(state, updatedItem.id, {
+        tags: serializedTags,
+        updated_at: updatedAt,
+      }, { reorder: true }));
     } catch (error) {
       console.error('移除标签失败:', error);
       throw error;
@@ -116,8 +96,10 @@ export const createTagActions = (set, get) => ({
         updated_at: updatedAt,
       };
       await invoke('update_item', { item: updatedItem });
-      syncItemTagsInState(set, updatedItem.id, serializedTags, updatedAt);
-      await get().loadItems();
+      set((state) => applyItemPatchToState(state, updatedItem.id, {
+        tags: serializedTags,
+        updated_at: updatedAt,
+      }, { reorder: true }));
     } catch (error) {
       console.error('更新标签失败:', error);
       throw error;

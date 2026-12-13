@@ -15,6 +15,7 @@ import useAppStore from '../../store/useAppStore';
 import { hydrateItemsIfNeeded } from '../../store/modules/itemHydration';
 import { getFileList, getFileName, getContentPreview, parseUrl } from '../../utils/formatters';
 import { getImageThumbnail } from '../../utils/imageHelpers';
+import { hasActiveModalOverlay } from '../../utils/domHelpers';
 
 const EMPTY_COMPARE_ITEMS = [];
 
@@ -290,17 +291,19 @@ function ComparePanel() {
     };
 
     const handleKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
       if (event.key !== 'Escape') return;
+      if (hasActiveModalOverlay()) return;
       event.preventDefault();
       event.stopPropagation();
       setOpenSelectorSide(null);
     };
 
     document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [openSelectorSide]);
 

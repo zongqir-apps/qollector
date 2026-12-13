@@ -69,6 +69,7 @@ export const createRuntimeActions = (set, clearHistorySnapshot) => ({
       editNote: '',
       addingTagItemId: null,
       newTagInput: '',
+      isQuickInputOpen: false,
       showEditModal: false,
       editingItem: null,
       shareModalItem: null,
