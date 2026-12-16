@@ -30,12 +30,11 @@ function MultiSelectBar({
   batchTagSuggestionsRef,
   batchTagActiveSuggestionIndex,
   setBatchTagActiveSuggestionIndex,
-  compareFeedback,
   batchTagFeedback,
   batchAiFeedback,
 }) {
   const { t } = useTranslation();
-  const activeFeedback = compareFeedback || batchTagFeedback || batchAiFeedback;
+  const activeFeedback = batchTagFeedback || batchAiFeedback;
   const ACTION_ICON_SIZE = 16;
   const ACTION_ICON_STROKE = 1.9;
 
@@ -128,7 +127,7 @@ function MultiSelectBar({
             onCompareSelected?.();
           }}
           disabled={!canCompareSelected}
-          title={t('multiSelect.compare')}
+          title={canCompareSelected ? t('multiSelect.compare') : t('multiSelect.compareTextOnlyHint')}
         >
           <Columns2 size={ACTION_ICON_SIZE} strokeWidth={ACTION_ICON_STROKE} />
           <span>{t('multiSelect.compare')}</span>

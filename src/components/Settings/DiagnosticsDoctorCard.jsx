@@ -214,7 +214,6 @@ function DiagnosticsDoctorCard({ t }) {
               {t('diagnostics.itemCountsValue', {
                 total: report.database?.total_items ?? 0,
                 collection: report.database?.favorite_items ?? 0,
-                workbench: report.database?.pinned_items ?? 0,
               })}
             </span>
           </div>

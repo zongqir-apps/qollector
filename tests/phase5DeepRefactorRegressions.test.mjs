@@ -41,10 +41,10 @@ import {
   resetAiAction,
 } from '../src/features/ai-assistant/utils/aiActionStorage.js';
 import {
-  buildDiffSegments,
-  buildCandidatePreview,
-  selectItemsByIds,
-} from '../src/components/Panel/utils/compareDiff.js';
+  computeTextDiff,
+  filterRowsForDiffOnly,
+  isTextComparableItem,
+} from '../src/utils/textDiff.js';
 
 const withMockTauriInvoke = async (handler, fn) => {
   const prevWindow = globalThis.window;
@@ -237,9 +237,7 @@ test('itemHydration requireFullPayload throws on failure and mutateItemSerialize
     itemsById: new Map([['deleted-1', { id: 'deleted-1', content: 'old' }]]),
     previewItem: { id: 'deleted-1', content: 'old' },
     selectedItemIds: ['deleted-1'],
-    compareCandidateIds: [],
-    compareItemIds: [],
-    compareSourceItems: [],
+    compareModalItems: null,
     deletedItemIds: [],
     itemsRevision: 0,
   };
@@ -380,28 +378,26 @@ test('aiActionStorage keeps localized preset name dynamic when only prompt is cu
   });
 });
 
-test('compareDiff and selectItemsByIds produce accurate diffs and O(1) indexed lookups', () => {
-  const diff = buildDiffSegments('hello world!', 'hello qollect!');
+test('textDiff engine enforces pure-text scope and produces accurate line/inline diffs with context folding', () => {
+  assert.equal(isTextComparableItem({ id: '1', type_: 'text', content: 'hello' }), true);
+  assert.equal(isTextComparableItem({ id: '2', type_: 'link', content: 'https://example.com' }), true);
+  assert.equal(isTextComparableItem({ id: '3', type_: 'image', content: 'ocr', ocr_text: 'ocr' }), false);
+  assert.equal(isTextComparableItem({ id: '4', type_: 'file', content: '/tmp/a.txt' }), false);
+
+  const diff = computeTextDiff('line1\nhello world!\nline3', 'line1\nhello qollect!\nline3');
   assert.equal(diff.hasDiff, true);
-  assert.equal(diff.left.prefix, 'hello ');
-  assert.equal(diff.left.changed, 'world');
-  assert.equal(diff.right.changed, 'qollect');
-  assert.equal(diff.left.suffix, '!');
+  assert.equal(diff.hunkCount, 1);
+  assert.equal(diff.removedLines, 1);
+  assert.equal(diff.addedLines, 1);
+  const removedRow = diff.unifiedRows.find((r) => r.kind === 'remove');
+  const addedRow = diff.unifiedRows.find((r) => r.kind === 'add');
+  assert.ok(removedRow.segments.some((s) => s.changed && s.text === 'world'));
+  assert.ok(addedRow.segments.some((s) => s.changed && s.text === 'qollect'));
 
-  const preview = buildCandidatePreview({ type_: 'file', content: '/tmp/a.txt\n/tmp/b.png' }, (k) => k);
-  assert.equal(preview, 'a.txt · b.png');
-
-  const itemA = { id: 'a', content: 'A' };
-  const itemB = { id: 'b', content: 'B' };
-  const result = selectItemsByIds(
-    {
-      itemsById: new Map([['a', itemA], ['b', itemB]]),
-      items: [],
-      compareSourceItems: [],
-    },
-    ['b', 'a'],
-  );
-  assert.deepEqual(result, [itemB, itemA]);
+  const longLeft = Array.from({ length: 20 }, (_, i) => `same-${i}`).join('\n');
+  const longRight = longLeft.replace('same-10', 'changed-10');
+  const folded = filterRowsForDiffOnly(computeTextDiff(longLeft, longRight).unifiedRows, 2);
+  assert.ok(folded.some((row) => row.kind === 'fold' && row.hiddenCount > 0));
 });
 
 test('Phase 5 structural invariants: non-modal FilterDropdown, ModalErrorBoundary, decomposed god files, zero style-guard-allow bypasses', () => {
@@ -421,7 +417,7 @@ test('Phase 5 structural invariants: non-modal FilterDropdown, ModalErrorBoundar
   assert.ok(countLines('src/components/Settings/hooks/useIntegrationsSettings.js') <= 260);
   assert.ok(countLines('src/hooks/useWindowLayoutController.js') <= 420);
   assert.ok(countLines('src/features/ai-assistant/components/AIAssistantWorkspace.jsx') <= 180);
-  assert.ok(countLines('src/components/Panel/ComparePanel.jsx') <= 500);
+  assert.ok(countLines('src/components/TextCompareModal/TextCompareModal.jsx') <= 450);
 
   // Zero style-guard-allow bypasses left anywhere in src/
   const historyCss = fs.readFileSync(path.join(root, 'src/styles/history.css'), 'utf8');
@@ -524,4 +520,27 @@ test('Rust backend hardening invariants: SSRF pinning, clamped limits, bounded i
   ]) {
     assert.equal(new RegExp(`\\b${deadCmd}\\b`).test(bootRs), false, `dead command ${deadCmd} should not be registered in app_bootstrap.rs`);
   }
+
+  // 6. Wave 4 subtraction guards: heavy SQL/YAML transforms, OCR TODO stubs, dead Rust layers
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal('sql-formatter' in (pkg.dependencies || {}), false);
+  assert.equal('yaml' in (pkg.dependencies || {}), false);
+  assert.equal(fs.existsSync(path.join(root, 'src/utils/transforms/rules/sqlRule.js')), false);
+  assert.equal(fs.existsSync(path.join(root, 'src/utils/transforms/rules/yamlRule.js')), false);
+  assert.equal(fs.existsSync(path.join(root, 'src-tauri/prompts/timeline_summary.json')), false);
+  assert.equal(fs.existsSync(path.join(root, 'src-tauri/src/mcp/port_manager.rs')), false);
+
+  const ocrServiceRs = read('src-tauri/src/ocr/service.rs');
+  for (const stub of ['Aliyun', 'Tencent', 'Baidu', 'Custom', 'TODO']) {
+    assert.equal(ocrServiceRs.includes(stub), false, `ocr/service.rs should not retain stub ${stub}`);
+  }
+  const aiModRs = read('src-tauri/src/ai/mod.rs');
+  assert.equal(aiModRs.includes('generate_timeline_summary'), false);
+  assert.equal(aiModRs.includes('TIMELINE_PROMPTS'), false);
+
+  for (const deadMgrFn of ['fn create_workbench', 'fn rename_workbench', 'fn delete_workbench', 'fn toggle_pin', 'fn pin_item', 'fn get_items_by_date_range']) {
+    assert.equal(managerRs.includes(deadMgrFn), false, `clipboard_manager.rs should not retain ${deadMgrFn}`);
+  }
+  const generalCfgRs = read('src-tauri/src/config/general_config.rs');
+  assert.equal(generalCfgRs.includes('max_pinned_items'), false);
 });

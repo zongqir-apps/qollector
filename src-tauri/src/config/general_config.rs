@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
-    /// 最大置顶数量（默认3，最大10）
-    pub max_pinned_items: usize,
     /// 界面语言（zh-CN 或 en-US）
     #[serde(default = "default_language")]
     pub language: String,
@@ -170,7 +168,6 @@ fn default_autostart_enabled() -> bool {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            max_pinned_items: 10,
             language: crate::tray::get_system_language(),
             theme_mode: "system".to_string(),
             lock_password_hash: None,
@@ -205,12 +202,6 @@ impl Default for GeneralConfig {
 impl GeneralConfig {
     /// 验证并修正配置值
     pub fn validate(&mut self) {
-        if self.max_pinned_items > 100 {
-            self.max_pinned_items = 100;
-        }
-        if self.max_pinned_items < 1 {
-            self.max_pinned_items = 1;
-        }
         // 验证主题模式
         if !["light", "dark", "system"].contains(&self.theme_mode.as_str()) {
             self.theme_mode = "system".to_string();

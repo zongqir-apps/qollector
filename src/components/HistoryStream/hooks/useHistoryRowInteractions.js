@@ -47,7 +47,6 @@ export default function useHistoryRowInteractions({
   toggleSelectItem,
   clearSelection,
   handleCopyAndAutoPaste,
-  closeRightPanel,
 }) {
   const filteredItemsRef = useRef(filteredItems);
   useEffect(() => {
@@ -180,15 +179,12 @@ export default function useHistoryRowInteractions({
     const { selectedItemIds, panelMode, backFromPreview } = useAppStore.getState();
     if (selectedItemIds.length > 0) {
       clearSelection();
-      if (panelMode === 'compare') {
-        closeRightPanel();
-      }
       return;
     }
     if (panelMode === 'preview') {
       backFromPreview();
     }
-  }, [clearSelection, closeRightPanel]);
+  }, [clearSelection]);
 
   return {
     handleCardClick,

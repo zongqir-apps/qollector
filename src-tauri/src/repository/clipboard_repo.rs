@@ -1255,36 +1255,6 @@ impl ClipboardRepository {
         Ok(items)
     }
 
-    /// Count items by history groups based on `updated_at`.
-    pub async fn get_history_group_counts(
-        &self,
-        start_today: i64,
-        start_yesterday: i64,
-        start_last7: i64,
-    ) -> Result<(i64, i64, i64, i64), sqlx::Error> {
-        let (today, yesterday, last7, older) = sqlx::query_as::<_, (i64, i64, i64, i64)>(
-            r#"
-            SELECT
-                COALESCE(SUM(CASE WHEN updated_at >= ? THEN 1 ELSE 0 END), 0) AS today_count,
-                COALESCE(SUM(CASE WHEN updated_at >= ? AND updated_at < ? THEN 1 ELSE 0 END), 0) AS yesterday_count,
-                COALESCE(SUM(CASE WHEN updated_at >= ? AND updated_at < ? THEN 1 ELSE 0 END), 0) AS last7_count,
-                COALESCE(SUM(CASE WHEN updated_at < ? THEN 1 ELSE 0 END), 0) AS older_count
-            FROM clipboard_items
-            WHERE is_deleted = 0
-            "#,
-        )
-        .bind(start_today)
-        .bind(start_yesterday)
-        .bind(start_today)
-        .bind(start_last7)
-        .bind(start_yesterday)
-        .bind(start_last7)
-        .fetch_one(&self.pool)
-        .await?;
-
-        Ok((today, yesterday, last7, older))
-    }
-
     pub async fn get_user_tags(
         &self,
         query: Option<&str>,
@@ -1356,13 +1326,6 @@ impl ClipboardRepository {
         .await?;
 
         Ok(tags)
-    }
-
-    pub async fn clear_user_tag_index(&self) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM user_tag_index")
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 
     fn rank_search_results(items: &mut [ClipboardItem], query: &str) {
@@ -2086,23 +2049,6 @@ impl ClipboardRepository {
         .await
     }
 
-    pub async fn get_default_workbench(&self) -> Result<Workbench, sqlx::Error> {
-        let default_id = self.ensure_default_workbench().await?;
-        self.find_workbench_by_id(&default_id)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)
-    }
-
-    pub async fn find_workbench_by_id(&self, id: &str) -> Result<Option<Workbench>, sqlx::Error> {
-        let workbench =
-            sqlx::query_as::<_, Workbench>("SELECT * FROM workbenches WHERE id = ? LIMIT 1")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
-
-        Ok(workbench)
-    }
-
     pub async fn list_workbenches(&self) -> Result<Vec<Workbench>, sqlx::Error> {
         self.ensure_default_workbench().await?;
         let workbenches = sqlx::query_as::<_, Workbench>(
@@ -2113,190 +2059,6 @@ impl ClipboardRepository {
         .await?;
 
         Ok(workbenches)
-    }
-
-    pub async fn create_workbench(&self, name: &str) -> Result<Workbench, sqlx::Error> {
-        let trimmed_name = name.trim();
-        let now = chrono::Utc::now().timestamp();
-        let workbench_id = uuid::Uuid::new_v4().to_string();
-        let next_sort_order =
-            sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(sort_order) FROM workbenches")
-                .fetch_one(&self.pool)
-                .await?
-                .unwrap_or(0)
-                + 1;
-
-        sqlx::query(
-            "INSERT INTO workbenches (id, name, is_default, sort_order, created_at, updated_at)
-             VALUES (?, ?, 0, ?, ?, ?)",
-        )
-        .bind(&workbench_id)
-        .bind(trimmed_name)
-        .bind(next_sort_order)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(Workbench {
-            id: workbench_id,
-            name: trimmed_name.to_string(),
-            is_default: false,
-            sort_order: next_sort_order,
-            created_at: now,
-            updated_at: now,
-        })
-    }
-
-    pub async fn rename_workbench(&self, id: &str, name: &str) -> Result<(), sqlx::Error> {
-        let now = chrono::Utc::now().timestamp();
-        sqlx::query(
-            "UPDATE workbenches
-             SET name = ?, updated_at = ?
-             WHERE id = ? AND is_default = 0",
-        )
-        .bind(name.trim())
-        .bind(now)
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn delete_workbench(&self, id: &str) -> Result<String, sqlx::Error> {
-        let default_workbench_id = self.ensure_default_workbench().await?;
-        if id == default_workbench_id {
-            return Err(sqlx::Error::RowNotFound);
-        }
-
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-
-        let source_exists = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM workbenches WHERE id = ? AND is_default = 0",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if source_exists == 0 {
-            return Err(sqlx::Error::RowNotFound);
-        }
-
-        // Normalize legacy default workbench rows alongside migrated items so pin_order stays contiguous.
-        sqlx::query(
-            "UPDATE clipboard_items
-             SET workbench_id = ?
-             WHERE is_deleted = 0 AND (
-               workbench_id = ?
-               OR (is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default'))
-             )",
-        )
-        .bind(&default_workbench_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
-        let merged_ids = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM clipboard_items
-             WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ?
-             ORDER BY
-               CASE WHEN pin_order IS NULL OR pin_order <= 0 THEN 1 ELSE 0 END ASC,
-               pin_order ASC,
-               pinned_at DESC,
-               created_at DESC,
-               id DESC",
-        )
-        .bind(&default_workbench_id)
-        .fetch_all(&mut *tx)
-        .await?;
-
-        for (idx, item_id) in merged_ids.iter().enumerate() {
-            sqlx::query("UPDATE clipboard_items SET pin_order = ? WHERE id = ?")
-                .bind((idx as i64) + 1)
-                .bind(item_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-
-        sqlx::query("DELETE FROM workbenches WHERE id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-
-        tx.commit().await?;
-        Ok(default_workbench_id)
-    }
-
-    /// 获取所有置顶项,按置顶时间排序(最早的在前)
-    pub async fn get_pinned_items(&self) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let items = sqlx::query_as::<_, ClipboardItem>(
-            "SELECT * FROM clipboard_items WHERE is_deleted = 0 AND is_pinned = 1 ORDER BY pinned_at ASC"
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(items)
-    }
-
-    pub async fn get_pinned_items_in_workbench(
-        &self,
-        workbench_id: &str,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let default_workbench_id = self.ensure_default_workbench().await?;
-        let is_default = workbench_id == default_workbench_id || workbench_id == "default";
-
-        let items = sqlx::query_as::<_, ClipboardItem>(
-            "SELECT * FROM clipboard_items
-             WHERE is_deleted = 0 AND is_pinned = 1 AND (
-               workbench_id = ? OR (? = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default'))
-             )
-             ORDER BY pinned_at ASC, created_at ASC, id ASC",
-        )
-        .bind(if is_default { &default_workbench_id } else { workbench_id })
-        .bind(if is_default { 1 } else { 0 })
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(items)
-    }
-
-    /// Return pinned items in persisted workbench order.
-    pub async fn get_workbench_pinned_items(
-        &self,
-        workbench_id: &str,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let default_workbench_id = self.ensure_default_workbench().await?;
-        let is_default = workbench_id == default_workbench_id || workbench_id == "default";
-
-        if is_default {
-            // Self-healing backfill for any legacy or unassigned pinned items
-            let _ = sqlx::query(
-                "UPDATE clipboard_items
-                 SET workbench_id = ?
-                 WHERE is_deleted = 0 AND is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default')",
-            )
-            .bind(&default_workbench_id)
-            .execute(&self.pool)
-            .await;
-        }
-
-        let items = sqlx::query_as::<_, ClipboardItem>(
-            "SELECT * FROM clipboard_items
-             WHERE is_deleted = 0 AND is_pinned = 1 AND (
-               workbench_id = ? OR (? = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default'))
-             )
-             ORDER BY
-               CASE WHEN pin_order IS NULL OR pin_order <= 0 THEN 1 ELSE 0 END ASC,
-               pin_order ASC,
-               pinned_at DESC,
-               created_at DESC,
-               id DESC",
-        )
-        .bind(if is_default { &default_workbench_id } else { workbench_id })
-        .bind(if is_default { 1 } else { 0 })
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(items)
     }
 
     /// Return favorite items in persisted collection order.
@@ -2315,223 +2077,6 @@ impl ClipboardRepository {
         .await?;
 
         Ok(items)
-    }
-
-    /// 取消指定项的置顶状态
-    pub async fn unpin(&self, id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "UPDATE clipboard_items
-             SET is_pinned = 0, pinned_at = NULL, pin_order = NULL, workbench_id = NULL
-             WHERE id = ?",
-        )
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn set_pinned(
-        &self,
-        id: &str,
-        pinned: bool,
-        workbench_id: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
-        if pinned {
-            let target_workbench_id = workbench_id.ok_or(sqlx::Error::RowNotFound)?;
-            let default_workbench_id = self.ensure_default_workbench().await?;
-            let is_default = target_workbench_id == default_workbench_id || target_workbench_id == "default";
-            let resolved_wb = if is_default {
-                default_workbench_id.as_str()
-            } else {
-                target_workbench_id
-            };
-            let pinned_at = chrono::Utc::now().timestamp();
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-            if is_default {
-                sqlx::query(
-                    "UPDATE clipboard_items
-                     SET workbench_id = ?
-                     WHERE is_deleted = 0 AND is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default')",
-                )
-                .bind(resolved_wb)
-                .execute(&mut *tx)
-                .await?;
-            }
-            sqlx::query(
-                "UPDATE clipboard_items
-                 SET pin_order = CASE
-                   WHEN pin_order IS NULL OR pin_order <= 0 THEN 2
-                   ELSE pin_order + 1
-                 END
-                 WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?",
-            )
-            .bind(resolved_wb)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE clipboard_items
-                 SET is_pinned = 1,
-                     pinned_at = ?,
-                     pin_order = 1,
-                     workbench_id = ?
-                 WHERE id = ?",
-            )
-            .bind(pinned_at)
-            .bind(resolved_wb)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            return Ok(());
-        }
-
-        sqlx::query(
-            "UPDATE clipboard_items
-             SET is_pinned = 0, pinned_at = NULL, pin_order = NULL, workbench_id = NULL
-             WHERE id = ?",
-        )
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
-    /// Atomically evict oldest pinned item(s) beyond `max_pinned` and pin `id` in `workbench_id`
-    /// within a single SQLite transaction so crashes or errors never leave an evicted item unpinned
-    /// without pinning the new one.
-    pub async fn set_pinned_with_limit(
-        &self,
-        id: &str,
-        workbench_id: &str,
-        max_pinned: usize,
-    ) -> Result<(), sqlx::Error> {
-        let default_workbench_id = self.ensure_default_workbench().await?;
-        let is_default = workbench_id == default_workbench_id || workbench_id == "default";
-        let resolved_wb = if is_default {
-            default_workbench_id.as_str()
-        } else {
-            workbench_id
-        };
-        let pinned_at = chrono::Utc::now().timestamp();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-
-        if is_default {
-            sqlx::query(
-                "UPDATE clipboard_items
-                 SET workbench_id = ?
-                 WHERE is_deleted = 0 AND is_pinned = 1 AND (workbench_id IS NULL OR TRIM(workbench_id) = '' OR workbench_id = 'default')",
-            )
-            .bind(resolved_wb)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        if max_pinned > 0 {
-            let existing_ids: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM clipboard_items
-                 WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?
-                 ORDER BY pinned_at ASC, created_at ASC, id ASC",
-            )
-            .bind(resolved_wb)
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-
-            if existing_ids.len() >= max_pinned {
-                let evict_count = existing_ids.len() - max_pinned + 1;
-                for evict_id in existing_ids.iter().take(evict_count) {
-                    sqlx::query(
-                        "UPDATE clipboard_items
-                         SET is_pinned = 0, pinned_at = NULL, pin_order = NULL, workbench_id = NULL
-                         WHERE id = ?",
-                    )
-                    .bind(evict_id)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-        }
-
-        sqlx::query(
-            "UPDATE clipboard_items
-             SET pin_order = CASE
-               WHEN pin_order IS NULL OR pin_order <= 0 THEN 2
-               ELSE pin_order + 1
-             END
-             WHERE is_deleted = 0 AND is_pinned = 1 AND workbench_id = ? AND id != ?",
-        )
-        .bind(resolved_wb)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            "UPDATE clipboard_items
-             SET is_pinned = 1,
-                 pinned_at = ?,
-                 pin_order = 1,
-                 workbench_id = ?
-             WHERE id = ?",
-        )
-        .bind(pinned_at)
-        .bind(resolved_wb)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        Ok(())
-    }
-
-    pub async fn reorder_workbench_pinned_items(
-        &self,
-        workbench_id: &str,
-        ordered_ids: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let existing_ids = self
-            .get_workbench_pinned_items(workbench_id)
-            .await?
-            .into_iter()
-            .map(|item| item.id)
-            .collect::<Vec<String>>();
-
-        if existing_ids.is_empty() {
-            return Ok(());
-        }
-
-        let existing_set = existing_ids.iter().cloned().collect::<HashSet<String>>();
-
-        let mut normalized = Vec::with_capacity(existing_ids.len());
-        let mut seen = HashSet::new();
-
-        for id in ordered_ids {
-            if !existing_set.contains(id) {
-                continue;
-            }
-            if seen.insert(id.clone()) {
-                normalized.push(id.clone());
-            }
-        }
-
-        for id in existing_ids {
-            if seen.insert(id.clone()) {
-                normalized.push(id);
-            }
-        }
-
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for (idx, id) in normalized.iter().enumerate() {
-            sqlx::query("UPDATE clipboard_items SET pin_order = ? WHERE id = ?")
-                .bind((idx as i64) + 1)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-
-        Ok(())
     }
 
     pub async fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), sqlx::Error> {
@@ -2740,14 +2285,6 @@ impl ClipboardRepository {
     pub async fn delete_raw_formats(&self, item_id: &str) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM clipboard_raw_formats WHERE item_id = ?")
             .bind(item_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Delete all raw format data (for clear_all_items).
-    pub async fn delete_all_raw_formats(&self) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM clipboard_raw_formats")
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -3201,57 +2738,6 @@ impl ClipboardRepository {
         Ok((items, true))
     }
 
-    // ========== Timeline Query ==========
-
-    /// Get items by date range (for timeline mode)
-    pub async fn get_items_by_date_range(
-        &self,
-        start: i64,
-        end: i64,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let sql = format!(
-            "SELECT id, type,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN SUBSTR(content, 1, {content_limit})
-                        ELSE content
-                    END as content,
-                    '' as original_content, content_hash,
-                    image_paths,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN SUBSTR(ocr_text, 1, {ocr_limit})
-                        ELSE ocr_text
-                    END as ocr_text,
-                    code_language, NULL as embedding, tags, user_note,
-                    metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
-                    EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN 1 ELSE 0
-                    END as content_truncated,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN 1 ELSE 0
-                    END as ocr_truncated
-             FROM clipboard_items WHERE is_deleted = 0
-             AND updated_at >= ? AND updated_at < ?
-             ORDER BY updated_at ASC, id ASC
-             LIMIT 5000",
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
-        );
-
-        let items = sqlx::query_as::<_, ClipboardItem>(&sql)
-            .bind(start)
-            .bind(end)
-            .fetch_all(&self.pool)
-            .await?;
-
-        Ok(items)
-    }
-
     // ========== Auto Cleanup ==========
 
     async fn hard_delete_cleanup_rows_in_tx(
@@ -3601,12 +3087,10 @@ mod tests {
 
         // Regression test: default workbench filter matches both "default" and resolved UUID
         let wb_id = repo.ensure_default_workbench().await.unwrap();
-        repo.set_pinned_with_limit(&wildcard_item.id, &wb_id, 1)
-            .await
-            .unwrap();
-        repo.set_pinned_with_limit(&distractor_item.id, &wb_id, 1)
-            .await
-            .unwrap();
+        let mut pinned_distractor = distractor_item.clone();
+        pinned_distractor.is_pinned = true;
+        pinned_distractor.workbench_id = Some(wb_id.clone());
+        repo.update(&pinned_distractor).await.unwrap();
         assert!(!repo.find_by_id(&wildcard_item.id).await.unwrap().unwrap().is_pinned);
         assert!(repo.find_by_id(&distractor_item.id).await.unwrap().unwrap().is_pinned);
         let default_wb_hits_by_alias = repo

@@ -1,5 +1,4 @@
-import { Braces, FileJson, FileCode } from 'lucide-react';
-import YAML from 'yaml';
+import { Braces, FileJson } from 'lucide-react';
 import { TRANSFORM_CATEGORIES } from '../types.js';
 
 const MAX_JSON_PARSE_LENGTH = 500000;
@@ -81,31 +80,6 @@ export const jsonCompactRule = {
     if (parsed === null) return text;
     try {
       return JSON.stringify(parsed);
-    } catch {
-      return text;
-    }
-  },
-};
-
-export const jsonToYamlRule = {
-  id: 'json_to_yaml',
-  category: TRANSFORM_CATEGORIES.CONVERT,
-  icon: FileCode,
-  labelKey: 'transforms.jsonToYaml',
-  titleKey: 'transforms.jsonToYamlTitle',
-  priority: 64,
-  previewable: false,
-
-  match: (text, meta) => {
-    const parsed = safeParseJson(text, meta);
-    return parsed !== null;
-  },
-
-  apply: (text, meta) => {
-    const parsed = safeParseJson(text, meta);
-    if (parsed === null) return text;
-    try {
-      return YAML.stringify(parsed, { indent: 2 });
     } catch {
       return text;
     }

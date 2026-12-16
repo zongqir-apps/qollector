@@ -6,11 +6,8 @@ import { createItemActions } from '../src/store/modules/itemActions.js';
 import { createNoteActions } from '../src/store/modules/noteActions.js';
 import { createTagActions } from '../src/store/modules/tagActions.js';
 import { createDataLoadingActions } from '../src/store/modules/dataLoadingActions.js';
-import {
-  buildFavoriteItemIds,
-  buildItemDerivations,
-  buildPinnedItemIdsByWorkbench,
-} from '../src/store/modules/itemsIndex.js';
+import * as itemsIndex from '../src/store/modules/itemsIndex.js';
+const { buildFavoriteItemIds, buildItemDerivations } = itemsIndex;
 import { clearHistorySnapshot } from '../src/store/modules/historySnapshot.js';
 import { isEditableElement } from '../src/utils/domHelpers.js';
 import { clampGlassOpacity, GLASS_MAX, GLASS_MIN } from '../src/utils/glassOpacity.js';
@@ -235,7 +232,7 @@ test('syncItemsIfStale skips full reload when top item is unchanged and refreshe
   });
 });
 
-test('buildItemDerivations drops unused pinnedItemIdsByWorkbench while preserving compatibility export', () => {
+test('buildItemDerivations drops retired workbench pin indexing exports', () => {
   const items = [
     { id: '1', is_favorite: true, favorite_order: 2, is_pinned: true, workbench_id: 'wb-1' },
     { id: '2', is_favorite: true, favorite_order: 1, is_pinned: false },
@@ -243,11 +240,9 @@ test('buildItemDerivations drops unused pinnedItemIdsByWorkbench while preservin
   const derived = buildItemDerivations(items);
   assert.equal('pinnedItemIdsByWorkbench' in derived, false);
   assert.equal('favoriteItemIds' in derived, false);
+  assert.equal('buildPinnedItemIdsByWorkbench' in itemsIndex, false);
   assert.equal(derived.itemsById.get('1')?.id, '1');
   assert.deepEqual(buildFavoriteItemIds(items), ['2', '1']);
-
-  const legacyMap = buildPinnedItemIdsByWorkbench(items);
-  assert.deepEqual(legacyMap.get('wb-1'), ['1']);
   assert.equal(typeof clearHistorySnapshot, 'function');
 });
 
@@ -401,7 +396,7 @@ test('applyItemPatchToState atomically updates all views without redundant loadI
     ...buildItemDerivations([itemB, itemA]),
     previewItem: itemA,
     editingItem: itemA,
-    compareSourceItems: [itemB, itemA],
+    compareModalItems: [itemB, itemA],
     isOrderLocked: false,
     itemsRevision: 5,
   };
@@ -412,7 +407,7 @@ test('applyItemPatchToState atomically updates all views without redundant loadI
   assert.equal(nextUnlocked.items[0].user_note, 'pinned note');
   assert.equal(nextUnlocked.previewItem.user_note, 'pinned note');
   assert.equal(nextUnlocked.editingItem.user_note, 'pinned note');
-  assert.equal(nextUnlocked.compareSourceItems[1].user_note, 'pinned note');
+  assert.equal(nextUnlocked.compareModalItems[1].user_note, 'pinned note');
   assert.equal(nextUnlocked.itemsRevision, 6);
 
   // Order locked: keeps original order while still syncing all projections
@@ -463,6 +458,7 @@ test('createSerializedGeneralConfigPatcher serializes rapid toggles and rolls ba
     auto_cleanup_enabled: true,
     cleanup_max_items: 50000,
     copy_on_select_enabled: false,
+    auto_paste_on_double_click: false,
     text_chunk_splitter_enabled: false,
   };
   const savedPayloads = [];
@@ -484,7 +480,7 @@ test('createSerializedGeneralConfigPatcher serializes rapid toggles and rolls ba
   const [r1, r2, r3] = await Promise.all([
     patch({ copy_on_select_enabled: true }),
     patch({ text_chunk_splitter_enabled: true }),
-    patch({ cleanup_max_items: 1000 }),
+    patch({ cleanup_max_items: 1000, auto_paste_on_double_click: true }),
   ]);
 
   assert.equal(r1.ok, true);
@@ -499,7 +495,11 @@ test('createSerializedGeneralConfigPatcher serializes rapid toggles and rolls ba
   assert.equal(savedPayloads[2].copy_on_select_enabled, true);
   assert.equal(savedPayloads[2].text_chunk_splitter_enabled, false);
   assert.equal(savedPayloads[2].cleanup_max_items, 1000);
-  assert.equal(storePatches.some((p) => p.cleanupMaxItems === 1000), true);
+  assert.equal(storePatches.some((p) => p.autoPasteOnDoubleClick === true), true);
+  assert.equal(
+    fs.existsSync(path.join(process.cwd(), 'src/components/HistoryStream/HistoryCleanupFooter.jsx')),
+    false,
+  );
 });
 
 test('Escape hierarchy, unified QuickNote entry, and card single-click child guard invariants', async () => {

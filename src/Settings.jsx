@@ -88,7 +88,6 @@ function Settings({ onClose, themeMode, onThemeModeChange, onConfigChange }) {
     patchGeneralConfig,
     flushGeneralConfigWrites,
   } = useGeneralConfigPatcher(() => ({
-    max_pinned_items: 10,
     language: 'zh-CN',
     theme_mode: themeMode || 'system',
     toggle_window_shortcut_enabled: true,

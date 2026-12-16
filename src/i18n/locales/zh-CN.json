@@ -159,7 +159,6 @@
     "cancelNote": "取消 (Esc)",
     "favorite": "收藏",
     "unfavorite": "取消收藏",
-    "favorited": "已收藏",
     "open": "打开",
     "opened": "已打开",
     "saveAs": "另存为",
@@ -309,10 +308,7 @@
         "Native": "系统内置 OCR — 免费，无需安装",
         "Local": "本地识别（Tesseract）— 免费，需安装",
         "SiliconFlow": "硅基流动 — 云端识别",
-        "DeepSeek": "DeepSeek — 云端识别",
-        "Aliyun": "阿里云 — 云端识别",
-        "Tencent": "腾讯云 — 云端识别",
-        "Baidu": "百度 — 云端识别"
+        "DeepSeek": "DeepSeek — 云端识别"
       },
       "nativeInfo": "使用系统内置 OCR 引擎，无需安装任何软件。识别准确度取决于系统语言包，如果效果不理想，可以切换到其他识别服务。"
     },
@@ -521,7 +517,7 @@
     }
   },
   "dragDrop": {
-    "dropHere": "拖放到这里添加到工作台"
+    "dropHere": "拖放到这里添加到 Qollect"
   },
   "quickInput": {
     "title": "快速输入",
@@ -646,7 +642,7 @@
     "dbOk": "完整",
     "dbWarn": "异常",
     "itemCounts": "记录分布",
-    "itemCountsValue": "共 {{total}} 条 · 收藏 {{collection}} · 工作区 {{workbench}}",
+    "itemCountsValue": "共 {{total}} 条 · 收藏 {{collection}}",
     "memoryUsage": "内存占用",
     "trippedBreakersTitle": "有 {{count}} 个后台模块已触发熔断降级",
     "refresh": "重新检查",
@@ -697,6 +693,7 @@
     "mergeToNoteTooltip": "合并保存为新便签（生成独立卡片）",
     "mergeToNoteFeedback": "已将 {{count}} 项合并为新便签",
     "compare": "对比",
+    "compareTextOnlyHint": "仅支持对比至少 2 条纯文本记录",
     "batchFavorite": "批量收藏",
     "batchUnfavorite": "批量取消收藏",
     "batchSummarize": "批量总结",
@@ -711,7 +708,6 @@
     "confirmDeletePressAgain": "再次按 Delete 确认删除已选的 {{count}} 项"
   },
   "collection": {
-    "longTermStorageHint": "收藏区用于长期保存重要内容，便于后续随时回看和复用。",
     "title": "收藏流",
     "allTags": "全部",
     "activeCardHint": "当前可快速加标签",
@@ -791,31 +787,26 @@
     "storageSaveFailed": "保存动作配置失败，本地存储空间可能已满"
   },
   "panel": {
-    "preview": "预览详情",
     "editContent": "编辑内容",
     "saveContent": "保存",
-    "cancelEdit": "取消",
-    "compareView": "对比视图",
-    "compareNeedTwoItems": "请选择至少两条记录再进行对比。",
-    "compareSwap": "左右互换",
-    "compareChooseLeft": "A 侧",
-    "compareChooseRight": "B 侧",
-    "compareFocusOn": "进入专注对比",
-    "compareFocusOff": "退出专注对比",
-    "compareFocusOnFeedback": "已进入专注对比，历史流已收起。",
-    "compareFocusOffFeedback": "已退出专注对比，历史流已恢复。",
-    "compareShowDiffOnly": "只看差异",
-    "compareShowFull": "查看完整内容",
-    "compareDiffOnlyUnavailable": "当前类型暂不支持差异高亮",
-    "compareActionKeepA": "保留 A",
-    "compareActionKeepB": "保留 B",
-    "compareActionCopyA": "复制 A",
-    "compareActionCopyB": "复制 B",
-    "compareActionCopyBoth": "复制合并",
-    "compareCopiedFeedback": "已复制 {{side}}",
-    "compareMergedCopiedFeedback": "已复制 A + B 合并内容",
-    "comparePanelAutoOpened": "侧边面板已自动打开，可查看对比详情。",
-    "compareTruncatedHint": "内容较长，差异高亮仅基于前 1600 字预览（复制仍为全文）"
+    "cancelEdit": "取消"
+  },
+  "compare": {
+    "title": "文本对比",
+    "identical": "内容完全一致",
+    "hunkCounter": "{{current}} / {{total}} 处差异",
+    "prevDiff": "上一处差异 (Alt+↑)",
+    "nextDiff": "下一处差异 (Alt+↓)",
+    "diffOnly": "仅看差异行",
+    "showFull": "显示全部行",
+    "switchUnified": "切换为统一单栏",
+    "switchSplit": "切换为左右并排",
+    "swap": "对调 A / B",
+    "copyA": "复制 A 原文",
+    "copyB": "复制 B 原文",
+    "emptyText": "(空文本)",
+    "truncatedHint": "文本超过 50KB / 2,000 行，差异仅对比前半段（复制仍为全文）",
+    "foldedLines": "⋯ 已折叠 {{count}} 行相同内容，点击展开 ⋯"
   },
   "filePreview": {
     "loading": "检测中...",
@@ -903,13 +894,11 @@
     "unlockNow": "点击解除",
     "orderLockedToast": "已锁定物理列表顺序 (Alt+L 解除)",
     "orderUnlockedToast": "已恢复列表常规排序",
-    "autoCleanupNoticeEnabled": "当前自动清理：保留 {{days}} 天或 {{items}} 条",
-    "autoCleanupNoticeDisabled": "当前未开启自动清理，可在设置中启用短周期保留",
-    "autoCleanupAdjust": "去设置调整",
     "contextMenu": {
       "ariaLabel": "历史条目操作菜单",
       "quickPaste": "复制并尝试快速粘贴",
-      "multiSelect": "进入多选模式"
+      "multiSelect": "进入多选模式",
+      "compareWithLatest": "与最新文本对比"
     }
   },
   "feedback": {
@@ -917,7 +906,6 @@
       "history": "历史流",
       "preview": "预览区",
       "hover": "悬浮预览",
-      "workbench": "工作区",
       "collection": "收藏区",
       "global": "全局",
       "compare": "对比"
@@ -947,7 +935,7 @@
       "focusSearch": "聚焦搜索输入框",
       "moveCards": "上下移动焦点卡片",
       "copyFocused": "复制当前焦点项",
-      "quickCompare": "快速对比可见前两条",
+      "quickCompare": "快速对比最近两条纯文本",
       "lockOrder": "锁定/解除物理列表顺序",
       "jumpGroups": "跳转到时间分组",
       "selectAllVisible": "全选历史流可见项",
@@ -999,14 +987,6 @@
     "jsonPrettyTitle": "美化展开 JSON 缩进排版",
     "jsonCompact": "压缩单行 JSON",
     "jsonCompactTitle": "压缩 JSON 为纯单行，供命令行或环境变量使用",
-    "yamlToJson": "转为 JSON",
-    "yamlToJsonTitle": "将 YAML 数据解析并转换为格式化 JSON",
-    "yamlPretty": "美化 YAML",
-    "yamlPrettyTitle": "规范化 YAML 缩进与排版结构",
-    "jsonToYaml": "转为 YAML",
-    "jsonToYamlTitle": "将 JSON 数据转换为规范的 YAML 结构",
-    "sqlPretty": "美化 SQL",
-    "sqlPrettyTitle": "规范化排版 SQL 关键字与查询结构",
     "envStripExport": "转纯 .env",
     "envStripExportTitle": "剥离 export 前缀转为纯配置键值对",
     "gitShortHash": "复制短 Hash",

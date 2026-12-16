@@ -33,15 +33,15 @@ export const applyItemPatchesToState = (state, patchesById, options = {}) => {
     })()
     : {};
 
-  let compareSourceChanged = false;
-  const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-    ? state.compareSourceItems.map((candidate) => {
+  let compareModalChanged = false;
+  const nextCompareModalItems = Array.isArray(state.compareModalItems)
+    ? state.compareModalItems.map((candidate) => {
       const patch = candidate?.id ? patchesById.get(candidate.id) : null;
       if (!patch) return candidate;
-      compareSourceChanged = true;
+      compareModalChanged = true;
       return { ...candidate, ...patch };
     })
-    : state.compareSourceItems;
+    : state.compareModalItems;
 
   const previewPatch = state.previewItem?.id ? patchesById.get(state.previewItem.id) : null;
   const nextPreviewItem = previewPatch
@@ -60,7 +60,7 @@ export const applyItemPatchesToState = (state, patchesById, options = {}) => {
 
   return {
     ...listUpdates,
-    ...(compareSourceChanged ? { compareSourceItems: nextCompareSourceItems } : {}),
+    ...(compareModalChanged ? { compareModalItems: nextCompareModalItems } : {}),
     ...(previewPatch ? { previewItem: nextPreviewItem } : {}),
     ...(editingPatch ? { editingItem: nextEditingItem } : {}),
     ...(sharePatch ? { shareModalItem: nextShareModalItem } : {}),
@@ -84,29 +84,9 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
   const existingItems = Array.isArray(state.items) ? state.items : [];
   const nextItems = existingItems.filter((candidate) => !deletedIdSet.has(candidate.id));
   const deletedActivePreview = Boolean(state.previewItem?.id && deletedIdSet.has(state.previewItem.id));
-  const nextCompareCandidates = (state.compareCandidateIds || []).filter((id) => !deletedIdSet.has(id));
-  let nextCompareItems = (state.compareItemIds || []).filter((id) => !deletedIdSet.has(id));
-  const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-    ? state.compareSourceItems.filter((candidate) => !deletedIdSet.has(candidate?.id))
-    : state.compareSourceItems;
-
-  // If a compared item was deleted while >= 2 candidates remain, promote the remaining candidates
-  // instead of abruptly kicking the user out of Compare view.
-  if (nextCompareItems.length < 2 && nextCompareCandidates.length >= 2) {
-    nextCompareItems = nextCompareCandidates.slice(0, 2);
-  }
-
-  const compareInvalidated = nextCompareItems.length < 2;
-  const shouldReturnToCompare = (
-    deletedActivePreview
-    && state.panelMode === 'preview'
-    && state.previewReturnMode === 'compare'
-    && !compareInvalidated
-  );
-  const shouldClearToIdle = (
-    (deletedActivePreview && !shouldReturnToCompare)
-    || (state.panelMode === 'compare' && compareInvalidated)
-  );
+  const deletedCompareModalItem = Array.isArray(state.compareModalItems)
+    && state.compareModalItems.some((candidate) => candidate?.id && deletedIdSet.has(candidate.id));
+  const shouldClearToIdle = deletedActivePreview;
 
   const deletedEditingItem = Boolean(state.editingItem?.id && deletedIdSet.has(state.editingItem.id));
   const deletedShareItem = Boolean(state.shareModalItem?.id && deletedIdSet.has(state.shareModalItem.id));
@@ -130,34 +110,17 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
     persistHistoryStreamEnabled(true);
   }
 
-  const panelUpdates = shouldReturnToCompare
+  const panelUpdates = shouldClearToIdle
     ? {
-      panelMode: 'compare',
+      panelMode: 'idle',
       previewItem: null,
-      previewReturnMode: 'preview',
-      compareCandidateIds: nextCompareCandidates,
-      compareItemIds: nextCompareItems,
-      compareSourceItems: nextCompareSourceItems,
+      historyStreamEnabled: true,
+      ...(state.previewReturnViewMode === 'left' ? { rightPanelEnabled: false } : {}),
     }
-    : shouldClearToIdle
-      ? {
-        panelMode: 'idle',
-        previewItem: null,
-        previewReturnMode: 'preview',
-        historyStreamEnabled: true,
-        ...(state.previewReturnViewMode === 'left' ? { rightPanelEnabled: false } : {}),
-        compareCandidateIds: [],
-        compareItemIds: [],
-        compareSourceItems: [],
-      }
-      : {
-        panelMode: state.panelMode,
-        previewItem: state.previewItem,
-        previewReturnMode: compareInvalidated ? 'preview' : state.previewReturnMode,
-        compareCandidateIds: compareInvalidated ? [] : nextCompareCandidates,
-        compareItemIds: compareInvalidated ? [] : nextCompareItems,
-        compareSourceItems: compareInvalidated ? [] : nextCompareSourceItems,
-      };
+    : {
+      panelMode: state.panelMode,
+      previewItem: state.previewItem,
+    };
 
   const mergedDeletedIds = Array.from(new Set([...(state.deletedItemIds || []), ...deletedIds]));
   const cappedDeletedIds = mergedDeletedIds.length > 500
@@ -176,6 +139,7 @@ export const applyItemDeletionToState = (state, deletedIdsInput) => {
     deletedItemIds: cappedDeletedIds,
     focusedIndex: nextFocusedIndex,
     ...panelUpdates,
+    ...(deletedCompareModalItem ? { compareModalItems: null } : {}),
     ...(deletedEditingItem ? {
       showEditModal: false,
       editingItem: null,

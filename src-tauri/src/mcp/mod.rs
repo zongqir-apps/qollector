@@ -3,7 +3,6 @@
 
 pub mod config;
 pub mod lock_file;
-pub mod port_manager;
 pub mod protocol;
 pub mod server;
 pub mod tools;

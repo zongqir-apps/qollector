@@ -47,6 +47,21 @@ test('CurlBox distillation removes HTTP runner, http_commands.rs, and Fetch/Pyth
   assert.doesNotMatch(curlParser, /generateFetchCode|generatePythonCode|toPythonLiteral/);
 });
 
+test('TextCompareModal replaces legacy ComparePanel with zero panelMode compare coupling', () => {
+  assert.equal(fs.existsSync(path.resolve('src/components/Panel/ComparePanel.jsx')), false);
+  assert.equal(fs.existsSync(path.resolve('src/components/Panel/CompareCandidateSelector.jsx')), false);
+  assert.equal(fs.existsSync(path.resolve('src/store/modules/compareSelection.js')), false);
+
+  const panelIndex = fs.readFileSync(path.resolve('src/components/Panel/index.jsx'), 'utf8');
+  assert.doesNotMatch(panelIndex, /ComparePanel|panelMode === 'compare'/);
+
+  const workspaceCss = fs.readFileSync(path.resolve('src/styles/workspace.css'), 'utf8');
+  assert.doesNotMatch(workspaceCss, /\.compare-panel/);
+
+  const ctxMenu = fs.readFileSync(path.resolve('src/components/HistoryStream/HistoryContextMenu.jsx'), 'utf8');
+  assert.match(ctxMenu, /compareWithLatest/);
+});
+
 test('QuickNotePopover and popover backdrop have full-screen non-collapsed dimensions', () => {
   const noteCss = fs.readFileSync(
     path.resolve('src/styles/quick-note-popover.css'),
@@ -198,7 +213,7 @@ test('itemActions aborts toggleFavorite store mutation across lockEpoch transiti
     items: [item],
     itemsById: new Map([[item.id, item]]),
     previewItem: null,
-    compareSourceItems: [],
+    compareModalItems: null,
     editingItem: null,
     shareModalItem: null,
     itemsRevision: 0,

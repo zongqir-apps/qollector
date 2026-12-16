@@ -9,9 +9,6 @@ import { safeSetStorageItem } from '../../utils/safeStorage.js';
 import { TOUR_COMPLETED_STORAGE_KEY } from '../../constants/storageKeys.js';
 
 const GENERAL_SETTING_KEYS = new Set([
-  'autoCleanupEnabled',
-  'cleanupMaxAgeDays',
-  'cleanupMaxItems',
   'autoPasteOnDoubleClick',
   'copyQollectSourceItems',
   'historyTagShortcutEnabled',

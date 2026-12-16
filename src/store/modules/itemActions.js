@@ -272,15 +272,11 @@ export const createItemActions = (set, get) => {
 
             const nextItems = state.items.map(updateFavoriteCandidate);
             const nextPreviewItem = updateFavoriteCandidate(state.previewItem);
-            const nextCompareSourceItems = Array.isArray(state.compareSourceItems)
-              ? state.compareSourceItems.map(updateFavoriteCandidate)
-              : state.compareSourceItems;
 
             return {
               items: nextItems,
               ...buildItemDerivations(nextItems),
               previewItem: nextPreviewItem,
-              compareSourceItems: nextCompareSourceItems,
               editingItem: state.editingItem?.id === item.id
                 ? {
                   ...state.editingItem,

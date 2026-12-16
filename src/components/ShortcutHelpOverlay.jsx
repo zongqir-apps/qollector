@@ -37,16 +37,17 @@ function ShortcutHelpOverlay({ isOpen, onClose }) {
   const dialogRef = useRef(null);
   const isMiniMode = useAppStore((s) => s.isMiniMode);
   const panelMode = useAppStore((s) => s.panelMode);
+  const hasCompareModal = useAppStore((s) => Array.isArray(s.compareModalItems) && s.compareModalItems.length === 2);
   const selectedCount = useAppStore((s) => s.selectedItemIds.length);
   const historyTagShortcutEnabled = useAppStore((s) => s.historyTagShortcutEnabled);
 
   const modifiers = useMemo(() => getPlatformModifiers(), []);
   const contextLabel = useMemo(() => {
+    if (hasCompareModal) return t('shortcutHelp.context.compare');
     if (isMiniMode) return t('shortcutHelp.context.mini');
     if (panelMode === 'preview') return t('shortcutHelp.context.preview');
-    if (panelMode === 'compare') return t('shortcutHelp.context.compare');
     return t('shortcutHelp.sections.history');
-  }, [isMiniMode, panelMode, t]);
+  }, [hasCompareModal, isMiniMode, panelMode, t]);
 
   const sections = useMemo(() => {
     const globalItems = [

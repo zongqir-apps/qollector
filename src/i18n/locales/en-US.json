@@ -159,7 +159,6 @@
     "cancelNote": "Cancel (Esc)",
     "favorite": "Favorite",
     "unfavorite": "Unfavorite",
-    "favorited": "Favorited",
     "open": "Open",
     "opened": "Opened",
     "saveAs": "Save As",
@@ -220,7 +219,6 @@
       "history": "History",
       "preview": "Preview",
       "hover": "Hover Preview",
-      "workbench": "Workbench",
       "collection": "Collection",
       "global": "Global",
       "compare": "Compare"
@@ -324,10 +322,7 @@
         "Native": "Built-in OCR — free, no install needed",
         "Local": "Local (Tesseract) — free, requires install",
         "SiliconFlow": "SiliconFlow — cloud-based",
-        "DeepSeek": "DeepSeek — cloud-based",
-        "Aliyun": "Aliyun — cloud-based",
-        "Tencent": "Tencent Cloud — cloud-based",
-        "Baidu": "Baidu — cloud-based"
+        "DeepSeek": "DeepSeek — cloud-based"
       },
       "nativeInfo": "Uses your system's built-in OCR engine — no extra software needed. Accuracy depends on installed language packs. If results aren't great, try switching to another provider."
     },
@@ -661,7 +656,7 @@
     "dbOk": "OK",
     "dbWarn": "Warning",
     "itemCounts": "Items Breakdown",
-    "itemCountsValue": "{{total}} total · {{collection}} collection · {{workbench}} workbench",
+    "itemCountsValue": "{{total}} total · {{collection}} collection",
     "memoryUsage": "Memory Usage",
     "trippedBreakersTitle": "{{count}} background module(s) currently circuit-broken",
     "refresh": "Run Health Check",
@@ -712,6 +707,7 @@
     "mergeToNoteTooltip": "Merge and save as a new note (creates standalone card)",
     "mergeToNoteFeedback": "Merged {{count}} items into a new note",
     "compare": "Compare",
+    "compareTextOnlyHint": "Requires at least 2 plain-text items",
     "batchFavorite": "Batch Favorite",
     "batchUnfavorite": "Batch Unfavorite",
     "batchSummarize": "Batch Summarize",
@@ -726,7 +722,6 @@
     "confirmDeletePressAgain": "Press Delete again to confirm deleting {{count}} selected items"
   },
   "collection": {
-    "longTermStorageHint": "Collection is for long-term storage, so important items stay easy to revisit and reuse.",
     "title": "Collection",
     "allTags": "All",
     "activeCardHint": "Quick tag target ready",
@@ -806,31 +801,26 @@
     "storageSaveFailed": "Failed to save action configuration (local storage may be full)"
   },
   "panel": {
-    "preview": "Preview Detail",
     "editContent": "Edit Content",
     "saveContent": "Save",
-    "cancelEdit": "Cancel",
-    "compareView": "Compare View",
-    "compareNeedTwoItems": "Select at least two records to compare.",
-    "compareSwap": "Swap Left/Right",
-    "compareChooseLeft": "Left (A)",
-    "compareChooseRight": "Right (B)",
-    "compareFocusOn": "Enter focus compare",
-    "compareFocusOff": "Exit focus compare",
-    "compareFocusOnFeedback": "Focus compare enabled. History stream is hidden.",
-    "compareFocusOffFeedback": "Focus compare disabled. History stream restored.",
-    "compareShowDiffOnly": "Show diff only",
-    "compareShowFull": "Show full content",
-    "compareDiffOnlyUnavailable": "Diff highlight is unavailable for current item types",
-    "compareActionKeepA": "Keep A",
-    "compareActionKeepB": "Keep B",
-    "compareActionCopyA": "Copy A",
-    "compareActionCopyB": "Copy B",
-    "compareActionCopyBoth": "Copy merged",
-    "compareCopiedFeedback": "{{side}} copied",
-    "compareMergedCopiedFeedback": "Merged A + B content copied",
-    "comparePanelAutoOpened": "Side panel opened automatically for compare details.",
-    "compareTruncatedHint": "Long content truncated to first 1,600 chars for diff preview (copy still uses full text)."
+    "cancelEdit": "Cancel"
+  },
+  "compare": {
+    "title": "Text Diff",
+    "identical": "Identical",
+    "hunkCounter": "{{current}} / {{total}} changes",
+    "prevDiff": "Previous change (Alt+↑)",
+    "nextDiff": "Next change (Alt+↓)",
+    "diffOnly": "Changes only",
+    "showFull": "Show all lines",
+    "switchUnified": "Switch to unified view",
+    "switchSplit": "Switch to split view",
+    "swap": "Swap A / B",
+    "copyA": "Copy A full text",
+    "copyB": "Copy B full text",
+    "emptyText": "(Empty text)",
+    "truncatedHint": "Text exceeds 50KB / 2,000 lines; diff covers leading slice (copy still uses full text)",
+    "foldedLines": "⋯ {{count}} unchanged lines hidden — click to expand ⋯"
   },
   "filePreview": {
     "loading": "Checking...",
@@ -918,13 +908,11 @@
     "unlockNow": "Unlock now",
     "orderLockedToast": "List physical order locked (Alt+L to unlock)",
     "orderUnlockedToast": "List regular sorting restored",
-    "autoCleanupNoticeEnabled": "Auto-clean active: keep {{days}} days or {{items}} items",
-    "autoCleanupNoticeDisabled": "Auto-clean is off. You can enable a short retention window in Settings.",
-    "autoCleanupAdjust": "Adjust in Settings",
     "contextMenu": {
       "ariaLabel": "History item actions menu",
       "quickPaste": "Copy and quick paste",
-      "multiSelect": "Enter multi-select mode"
+      "multiSelect": "Enter multi-select mode",
+      "compareWithLatest": "Compare with latest text"
     }
   },
   "shortcutHelp": {
@@ -947,7 +935,7 @@
       "focusSearch": "Focus search input",
       "moveCards": "Move focused card",
       "copyFocused": "Copy focused item",
-      "quickCompare": "Quick compare top 2 visible",
+      "quickCompare": "Quick compare latest 2 text items",
       "lockOrder": "Lock/Unlock physical list order",
       "jumpGroups": "Jump to day groups",
       "selectAllVisible": "Select all visible history items",
@@ -999,14 +987,6 @@
     "jsonPrettyTitle": "Format JSON with indentation",
     "jsonCompact": "Compact JSON",
     "jsonCompactTitle": "Compact JSON into a single line for CLI or env vars",
-    "yamlToJson": "Convert to JSON",
-    "yamlToJsonTitle": "Parse and convert YAML data to formatted JSON",
-    "yamlPretty": "Beautify YAML",
-    "yamlPrettyTitle": "Standardize YAML indentation and structure",
-    "jsonToYaml": "Convert to YAML",
-    "jsonToYamlTitle": "Convert JSON data to standard YAML structure",
-    "sqlPretty": "Format SQL",
-    "sqlPrettyTitle": "Standardize and format SQL keywords and query structure",
     "envStripExport": "Strip Export",
     "envStripExportTitle": "Strip export prefixes into plain .env key-value pairs",
     "gitShortHash": "Copy Short SHA",

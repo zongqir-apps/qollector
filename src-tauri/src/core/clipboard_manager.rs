@@ -1732,83 +1732,6 @@ impl ClipboardManager {
         repo.list_workbenches().await.map_err(|e| e.to_string())
     }
 
-    pub async fn create_workbench(&self, name: &str) -> Result<Workbench, String> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err("工作台名称不能为空".to_string());
-        }
-
-        let repo = &self.repository;
-        let workbenches = repo.list_workbenches().await.map_err(|e| e.to_string())?;
-        if workbenches.len() >= 5 {
-            return Err("工作台数量已达上限".to_string());
-        }
-
-        repo.create_workbench(trimmed)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    pub async fn rename_workbench(&self, id: &str, name: &str) -> Result<(), String> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err("工作台名称不能为空".to_string());
-        }
-
-        let repo = &self.repository;
-        let Some(workbench) = repo
-            .find_workbench_by_id(id)
-            .await
-            .map_err(|e| e.to_string())?
-        else {
-            return Err("工作台不存在".to_string());
-        };
-        if workbench.is_default {
-            return Err("默认工作台不支持重命名".to_string());
-        }
-
-        repo.rename_workbench(id, trimmed)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    pub async fn delete_workbench(&self, id: &str) -> Result<String, String> {
-        let repo = &self.repository;
-        let Some(workbench) = repo
-            .find_workbench_by_id(id)
-            .await
-            .map_err(|e| e.to_string())?
-        else {
-            return Err("工作台不存在".to_string());
-        };
-        if workbench.is_default {
-            return Err("默认工作台不可删除".to_string());
-        }
-
-        repo.delete_workbench(id).await.map_err(|e| e.to_string())
-    }
-
-    pub async fn get_workbench_pinned_items(
-        &self,
-        workbench_id: Option<&str>,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = &self.repository;
-        let resolved_workbench_id = self.resolve_workbench_id(&repo, workbench_id).await?;
-        repo.get_workbench_pinned_items(&resolved_workbench_id)
-            .await
-    }
-
-    pub async fn reorder_workbench_pinned_items(
-        &self,
-        workbench_id: Option<&str>,
-        ordered_ids: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let repo = &self.repository;
-        let resolved_workbench_id = self.resolve_workbench_id(&repo, workbench_id).await?;
-        repo.reorder_workbench_pinned_items(&resolved_workbench_id, ordered_ids)
-            .await
-    }
-
     pub async fn get_collection_favorite_items(&self) -> Result<Vec<ClipboardItem>, sqlx::Error> {
         let repo = &self.repository;
         repo.get_collection_favorite_items().await
@@ -1822,26 +1745,6 @@ impl ClipboardManager {
         repo.reorder_collection_favorite_items(ordered_ids).await
     }
 
-    pub async fn get_items_by_date_range(
-        &self,
-        start: i64,
-        end: i64,
-    ) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let repo = &self.repository;
-        repo.get_items_by_date_range(start, end).await
-    }
-
-    pub async fn get_history_group_counts(
-        &self,
-        start_today: i64,
-        start_yesterday: i64,
-        start_last7: i64,
-    ) -> Result<(i64, i64, i64, i64), sqlx::Error> {
-        let repo = &self.repository;
-        repo.get_history_group_counts(start_today, start_yesterday, start_last7)
-            .await
-    }
-
     pub async fn get_user_tags(
         &self,
         query: Option<&str>,
@@ -1852,10 +1755,6 @@ impl ClipboardManager {
         let repo = &self.repository;
         repo.get_user_tags(query, limit, only_favorite, only_pinned)
             .await
-    }
-
-    pub async fn copy_to_clipboard(&self, item: &ClipboardItem) -> Result<(), ClipboardError> {
-        self.copy_to_clipboard_ext(item, false).await
     }
 
     pub async fn copy_to_clipboard_ext(
@@ -2111,60 +2010,6 @@ impl ClipboardManager {
         repo.update_ocr_text(id, ocr_text).await
     }
 
-    pub async fn toggle_pin(
-        &self,
-        id: &str,
-        max_pinned: usize,
-        workbench_id: Option<&str>,
-    ) -> Result<bool, sqlx::Error> {
-        let repo = &self.repository;
-
-        if let Some(item) = repo.find_by_id(id).await? {
-            let new_pinned_state = !item.is_pinned;
-
-            if new_pinned_state {
-                let resolved_workbench_id = self
-                    .resolve_item_target_workbench_id(&repo, &item, workbench_id)
-                    .await?;
-                repo.set_pinned_with_limit(id, &resolved_workbench_id, max_pinned)
-                    .await?;
-                return Ok(true);
-            }
-
-            repo.set_pinned(id, false, None).await?;
-            Ok(new_pinned_state)
-        } else {
-            Err(sqlx::Error::RowNotFound)
-        }
-    }
-
-    pub async fn pin_item(
-        &self,
-        id: &str,
-        max_pinned: usize,
-        workbench_id: Option<&str>,
-    ) -> Result<bool, sqlx::Error> {
-        let repo = &self.repository;
-
-        if let Some(item) = repo.find_by_id(id).await? {
-            let resolved_workbench_id = self
-                .resolve_item_target_workbench_id(&repo, &item, workbench_id)
-                .await?;
-
-            if item.is_pinned
-                && item.workbench_id.as_deref() == Some(resolved_workbench_id.as_str())
-            {
-                return Ok(true);
-            }
-
-            repo.set_pinned_with_limit(id, &resolved_workbench_id, max_pinned)
-                .await?;
-            Ok(true)
-        } else {
-            Err(sqlx::Error::RowNotFound)
-        }
-    }
-
     pub async fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), sqlx::Error> {
         self.repository.set_favorite(id, favorite).await
     }
@@ -2180,56 +2025,6 @@ impl ClipboardManager {
         } else {
             Err(sqlx::Error::RowNotFound)
         }
-    }
-
-    async fn resolve_workbench_id(
-        &self,
-        repo: &ClipboardRepository,
-        requested_workbench_id: Option<&str>,
-    ) -> Result<String, sqlx::Error> {
-        if let Some(workbench_id) = requested_workbench_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            if repo.find_workbench_by_id(workbench_id).await?.is_some() {
-                return Ok(workbench_id.to_string());
-            }
-        }
-
-        repo.ensure_default_workbench().await
-    }
-
-    async fn resolve_item_target_workbench_id(
-        &self,
-        repo: &ClipboardRepository,
-        item: &ClipboardItem,
-        requested_workbench_id: Option<&str>,
-    ) -> Result<String, sqlx::Error> {
-        if let Some(workbench_id) = requested_workbench_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            if repo.find_workbench_by_id(workbench_id).await?.is_some() {
-                return Ok(workbench_id.to_string());
-            }
-        }
-
-        if let Some(existing_workbench_id) = item
-            .workbench_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            if repo
-                .find_workbench_by_id(existing_workbench_id)
-                .await?
-                .is_some()
-            {
-                return Ok(existing_workbench_id.to_string());
-            }
-        }
-
-        repo.ensure_default_workbench().await
     }
 
     pub fn update_ai_config(&self, config: AIConfig) {
@@ -2318,14 +2113,6 @@ impl ClipboardManager {
         repo.find_by_id(id).await
     }
 
-    /// Update an item's metadata and emit clipboard-changed
-    pub async fn update_metadata(&self, id: &str, metadata: &str) -> Result<(), sqlx::Error> {
-        let repo = &self.repository;
-        repo.update_metadata_only(id, metadata).await?;
-        let _ = self.app_handle.emit("clipboard-changed", ());
-        Ok(())
-    }
-
     /// Add a text item (used by MCP; always attributed to MCP and notifies the UI).
     pub async fn add_text_item(
         &self,
@@ -2394,11 +2181,6 @@ impl ClipboardManager {
             "pinned": pinned_count,
             "favorite": favorite_count
         }))
-    }
-
-    /// Clear all clipboard data (delegates to unified transactional `clear_all_data`).
-    pub async fn clear_all_items(&self) -> Result<(), String> {
-        self.clear_all_data().await
     }
 
     /// Get all non-deleted items (for export).

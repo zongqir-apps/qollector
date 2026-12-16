@@ -80,6 +80,8 @@ test('buildDiagnosticReportText renders redacted report including circuit breake
   assert.ok(text.includes('# Qollect Diagnostic Report (Redacted)'));
   assert.ok(text.includes('Version: 0.7.14 (windows/x86_64)'));
   assert.ok(text.includes('Integrity (quick_check): OK (ok)'));
+  assert.ok(text.includes('Items: total=120, collection=15'));
+  assert.equal(text.includes('workbench='), false);
   assert.ok(text.includes('collector_sync: state=open'));
   assert.ok(text.includes('(empty)'));
 });

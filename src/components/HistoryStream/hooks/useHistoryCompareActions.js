@@ -1,36 +1,20 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { hasActiveModalOverlay, isEditableElement } from '../../../utils/domHelpers';
-
-const sameStringArray = (a, b) => {
-  const arrA = Array.isArray(a) ? a : [];
-  const arrB = Array.isArray(b) ? b : [];
-  if (arrA.length !== arrB.length) return false;
-  for (let i = 0; i < arrA.length; i += 1) {
-    if (arrA[i] !== arrB[i]) return false;
-  }
-  return true;
-};
+import { isTextComparableItem } from '../../../utils/textDiff';
 
 export default function useHistoryCompareActions({
   selectedItemIds,
   contextMenuItems,
   itemsById,
-  panelMode,
-  compareCandidateIds,
-  setPanelMode,
+  openCompareModal,
   containerRef = null,
 }) {
-  const effectiveCompareFeedback = null;
-
-  const selectedItemsForCompare = useMemo(() => {
+  const comparableSelectedItems = useMemo(() => {
     if (selectedItemIds.length < 2) return [];
     const selectedIdSet = new Set(selectedItemIds);
     const visibleById = new Map(contextMenuItems.map((item) => [item.id, item]));
     const fallbackById = itemsById instanceof Map ? itemsById : null;
     const orderedByVisible = contextMenuItems.filter((item) => selectedIdSet.has(item.id));
-    if (orderedByVisible.length === selectedItemIds.length) {
-      return orderedByVisible;
-    }
     const merged = [...orderedByVisible];
     const includedIds = new Set(orderedByVisible.map((item) => item.id));
     selectedItemIds.forEach((id) => {
@@ -41,30 +25,13 @@ export default function useHistoryCompareActions({
         includedIds.add(id);
       }
     });
-    return merged;
+    return merged.filter(isTextComparableItem);
   }, [selectedItemIds, contextMenuItems, itemsById]);
 
-  const selectedCompareCandidateIds = useMemo(
-    () => selectedItemsForCompare.map((item) => item.id),
-    [selectedItemsForCompare],
-  );
-
   const handleCompareSelected = useCallback(() => {
-    if (selectedItemsForCompare.length < 2) return;
-    setPanelMode('compare', selectedItemsForCompare);
-  }, [selectedItemsForCompare, setPanelMode]);
-
-  useEffect(() => {
-    if (panelMode !== 'compare') return;
-    if (selectedItemsForCompare.length < 2) return;
-    if (sameStringArray(selectedCompareCandidateIds, compareCandidateIds)) return;
-    setPanelMode('compare', selectedItemsForCompare);
-  }, [panelMode, selectedItemsForCompare, selectedCompareCandidateIds, compareCandidateIds, setPanelMode]);
-
-  const handleQuickCompareTopVisible = useCallback((targetItems) => {
-    if (!Array.isArray(targetItems) || targetItems.length < 2) return;
-    setPanelMode('compare', targetItems.slice(0, 2));
-  }, [setPanelMode]);
+    if (comparableSelectedItems.length < 2) return;
+    openCompareModal(comparableSelectedItems.slice(0, 2));
+  }, [comparableSelectedItems, openCompareModal]);
 
   useEffect(() => {
     const handleQuickCompareShortcut = (event) => {
@@ -78,18 +45,27 @@ export default function useHistoryCompareActions({
       const isDigitTwo = event.code === 'Digit2' || event.key === '2' || event.key === '@';
       if (!isDigitTwo) return;
       if (selectedItemIds.length > 0) return;
-      if (contextMenuItems.length < 2) return;
+
+      const topTwoText = [];
+      for (const candidate of contextMenuItems) {
+        if (isTextComparableItem(candidate)) {
+          topTwoText.push(candidate);
+          if (topTwoText.length === 2) break;
+        }
+      }
+      if (topTwoText.length < 2) return;
+
       event.preventDefault();
-      handleQuickCompareTopVisible(contextMenuItems.slice(0, 2));
+      // Place older item on left (A) and latest item on right (B) for natural old -> new diff.
+      openCompareModal([topTwoText[1], topTwoText[0]]);
     };
 
     window.addEventListener('keydown', handleQuickCompareShortcut);
     return () => window.removeEventListener('keydown', handleQuickCompareShortcut);
-  }, [containerRef, selectedItemIds.length, contextMenuItems, handleQuickCompareTopVisible]);
+  }, [containerRef, selectedItemIds.length, contextMenuItems, openCompareModal]);
 
   return {
-    effectiveCompareFeedback,
-    canCompareSelected: selectedItemsForCompare.length >= 2,
+    canCompareSelected: comparableSelectedItems.length >= 2,
     handleCompareSelected,
   };
 }

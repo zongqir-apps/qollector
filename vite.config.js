@@ -56,14 +56,11 @@ export default defineConfig({
             if (id.includes('highlight.js')) {
               return 'vendor-syntax';
             }
-            if (id.includes('sql-formatter')) {
-              return 'vendor-sql';
-            }
             if (id.includes('pinyin-match')) {
               return 'vendor-pinyin';
             }
-            if (id.includes('marked') || id.includes('dompurify') || id.includes('/yaml/')) {
-              return 'vendor-markdown-yaml';
+            if (id.includes('marked') || id.includes('dompurify')) {
+              return 'vendor-markdown';
             }
             if (id.includes('linkifyjs')) {
               return 'vendor-linkify';

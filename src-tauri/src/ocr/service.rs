@@ -47,25 +47,6 @@ impl OcrService {
                     config.get_current_model(),
                 )?))
             }
-            OcrProviderType::Aliyun => {
-                // TODO: 实现阿里云 OCR
-                Err(OcrError::ConfigError("阿里云 OCR 尚未实现".to_string()))
-            }
-            OcrProviderType::Tencent => {
-                // TODO: 实现腾讯云 OCR
-                Err(OcrError::ConfigError("腾讯云 OCR 尚未实现".to_string()))
-            }
-            OcrProviderType::Baidu => {
-                // TODO: 实现百度 OCR
-                Err(OcrError::ConfigError("百度 OCR 尚未实现".to_string()))
-            }
-            OcrProviderType::Custom { name, base_url: _ } => {
-                // TODO: 实现自定义 OCR
-                Err(OcrError::ConfigError(format!(
-                    "自定义 OCR ({}) 尚未实现",
-                    name
-                )))
-            }
         }
     }
 
@@ -99,14 +80,6 @@ impl OcrService {
         }
 
         self.provider.recognize_bytes(image_data).await
-    }
-
-    /// 更新配置
-    pub fn update_config(&mut self, config: OcrConfig) -> Result<(), OcrError> {
-        let provider = Self::create_provider(&config)?;
-        self.config = config;
-        self.provider = provider;
-        Ok(())
     }
 
     /// 获取当前配置

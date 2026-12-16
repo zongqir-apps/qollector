@@ -42,7 +42,7 @@ export function buildDiagnosticReportText(report) {
     `- Integrity (quick_check): ${db.quick_check_ok ? 'OK' : 'WARN'} (${db.quick_check_message || 'unknown'})`,
     `- Schema Version: v${db.schema_version ?? 0}`,
     `- Size: DB ${formatDiagnosticBytes(db.db_size_bytes)}, WAL ${formatDiagnosticBytes(db.wal_size_bytes)}, SHM ${formatDiagnosticBytes(db.shm_size_bytes)}`,
-    `- Items: total=${db.total_items ?? 0}, collection=${db.favorite_items ?? 0}, workbench=${db.pinned_items ?? 0}`,
+    `- Items: total=${db.total_items ?? 0}, collection=${db.favorite_items ?? 0}`,
     '',
     '## Memory',
     `- App Process: ${formatDiagnosticBytes(mem.app_memory_bytes)}`,

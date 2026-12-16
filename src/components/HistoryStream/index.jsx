@@ -4,7 +4,6 @@ import { ArrowUp } from 'lucide-react';
 import useAppStore from '../../store/useAppStore';
 import SearchBar from '../SearchBar';
 import HistoryEmptyState from './HistoryEmptyState';
-import HistoryCleanupFooter from './HistoryCleanupFooter';
 import HistoryVirtualList from './HistoryVirtualList';
 import HistoryOverlayHost from './HistoryOverlayHost';
 import MultiSelectBar from './MultiSelectBar';
@@ -18,6 +17,7 @@ import useHistoryCompareActions from './hooks/useHistoryCompareActions';
 import useHistoryKeyboardNavigation from './hooks/useHistoryKeyboardNavigation';
 import useHistoryRowInteractions from './hooks/useHistoryRowInteractions';
 import { openItemPreview } from '../../utils/previewInteractionPolicy';
+import { isTextComparableItem } from '../../utils/textDiff';
 import { detectClientPlatform } from '../../store/modules/platformSupport';
 import { createSearchExplainCache, tokenizeSearchQuery } from '../../utils/searchExplain.js';
 
@@ -71,13 +71,9 @@ function HistoryStream({ style }) {
   const isMiniMode = useAppStore((s) => s.isMiniMode);
   const panelMode = useAppStore((s) => s.panelMode);
   const selectedItemIds = useAppStore((s) => s.selectedItemIds);
-  const compareCandidateIds = useAppStore((s) => s.compareCandidateIds);
   const historyTagShortcutEnabled = useAppStore((s) => s.historyTagShortcutEnabled);
   const aiEnabled = useAppStore((s) => s.aiEnabled);
   const emailRelayEnabled = useAppStore((s) => s.emailRelayEnabled);
-  const autoCleanupEnabled = useAppStore((s) => s.autoCleanupEnabled);
-  const cleanupMaxItems = useAppStore((s) => s.cleanupMaxItems);
-  const cleanupMaxAgeDays = useAppStore((s) => s.cleanupMaxAgeDays);
   const itemsRevision = useAppStore((s) => s.itemsRevision);
   const itemsById = useAppStore((s) => s.itemsById);
   const isOrderLocked = useAppStore((s) => s.isOrderLocked);
@@ -102,10 +98,10 @@ function HistoryStream({ style }) {
   const setShowSettings = useAppStore((s) => s.setShowSettings);
   const toggleTagFilter = useAppStore((s) => s.toggleTagFilter);
   const setPanelMode = useAppStore((s) => s.setPanelMode);
+  const openCompareModal = useAppStore((s) => s.openCompareModal);
   const handleCopyAndAutoPaste = useAppStore((s) => s.handleCopyAndAutoPaste);
   const handleCopy = useAppStore((s) => s.handleCopy);
   const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
-  const closeRightPanel = useAppStore((s) => s.closeRightPanel);
   const loadMore = useAppStore((s) => s.loadMore);
   const loadItems = useAppStore((s) => s.loadItems);
   const toggleFavorite = useAppStore((s) => s.toggleFavorite);
@@ -357,6 +353,18 @@ function HistoryStream({ style }) {
     }, KEYBOARD_BULK_DELETE_ARM_MS);
   }, [deleteSelectedItems, selectedItemIds.length, showQuickAddFeedback, t]);
 
+  const latestComparableTextItem = useMemo(
+    () => (Array.isArray(items) ? items.find(isTextComparableItem) : null) || null,
+    [items],
+  );
+
+  const canCompareContextMenuItemWithLatest = Boolean(
+    !contextMenuState?.isMulti
+    && isTextComparableItem(contextMenuState?.item)
+    && latestComparableTextItem
+    && latestComparableTextItem.id !== contextMenuState.item.id,
+  );
+
   const {
     handleMergeCopySelected,
     handleMergeToNote,
@@ -384,6 +392,8 @@ function HistoryStream({ style }) {
     handleOpenQuickTag,
     handleOpenQuickNote,
     openEditModal,
+    openCompareModal,
+    latestComparableTextItem,
     handleOpenItem,
     handleRevealInFolder,
     openShareModal,
@@ -487,7 +497,6 @@ function HistoryStream({ style }) {
     toggleSelectItem,
     clearSelection,
     handleCopyAndAutoPaste,
-    closeRightPanel,
   });
 
   const { handleSearchInputKeyDown } = useHistoryKeyboardNavigation({
@@ -591,10 +600,6 @@ function HistoryStream({ style }) {
   const handleToggleTagFilterVisible = useCallback(() => setShowTagFilter(!showTagFilter), [setShowTagFilter, showTagFilter]);
   const handleCloseTagFilter = useCallback(() => setShowTagFilter(false), [setShowTagFilter]);
   const handleOpenSettingsPanel = useCallback(() => setShowSettings(true), [setShowSettings]);
-  const handleOpenCleanupSettings = useCallback((event) => {
-    event.stopPropagation();
-    setShowSettings(true, 'dataSecurity');
-  }, [setShowSettings]);
   const handleOpenCollectionPreview = useCallback((item) => {
     if (!item) return;
     const returnViewMode = rightPanelEnabled ? 'all' : 'left';
@@ -690,16 +695,13 @@ function HistoryStream({ style }) {
   }, [setCollectionSearchQuery, setCollectionSelectedType]);
 
   const {
-    effectiveCompareFeedback,
     canCompareSelected,
     handleCompareSelected,
   } = useHistoryCompareActions({
     selectedItemIds,
     contextMenuItems,
     itemsById,
-    panelMode,
-    compareCandidateIds,
-    setPanelMode,
+    openCompareModal,
     containerRef: historyRootRef,
   });
 
@@ -732,7 +734,6 @@ function HistoryStream({ style }) {
     batchTagSuggestionsRef,
     batchTagActiveSuggestionIndex,
     setBatchTagActiveSuggestionIndex,
-    compareFeedback: effectiveCompareFeedback,
     batchTagFeedback,
     batchAiFeedback,
   }), [
@@ -764,7 +765,6 @@ function HistoryStream({ style }) {
     batchTagSuggestionsRef,
     batchTagActiveSuggestionIndex,
     setBatchTagActiveSuggestionIndex,
-    effectiveCompareFeedback,
     batchTagFeedback,
     batchAiFeedback,
   ]);
@@ -932,6 +932,7 @@ function HistoryStream({ style }) {
         contextMenuRef={contextMenuRef}
         autoPasteOnDoubleClick={autoPasteOnDoubleClick}
         emailRelayEnabled={emailRelayEnabled}
+        canCompareWithLatest={canCompareContextMenuItemWithLatest}
         onContextMenuAction={handleContextMenuAction}
         quickTagPopoverState={quickTagPopoverState}
         quickTagUserTags={pureUserTags}
@@ -945,17 +946,7 @@ function HistoryStream({ style }) {
         onSaveQuickNote={handleSaveQuickNote}
       />
 
-      <HistoryCleanupFooter
-        t={t}
-        language={i18n.language}
-        showFavoritesOnly={showFavoritesOnly}
-        autoCleanupEnabled={autoCleanupEnabled}
-        cleanupMaxItems={cleanupMaxItems}
-        cleanupMaxAgeDays={cleanupMaxAgeDays}
-        onOpenCleanupSettings={handleOpenCleanupSettings}
-      />
-
-      {selectedCount > 0 && panelMode !== 'compare' && (
+      {selectedCount > 0 && (
         <MultiSelectBar {...multiSelectBarProps} />
       )}
     </div>

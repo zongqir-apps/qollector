@@ -15,6 +15,7 @@ import { ModalErrorBoundary } from './components/shared/ModalShell';
 const Settings = lazy(() => import('./Settings'));
 const LockScreen = lazy(() => import('./LockScreen'));
 const EditModal = lazy(() => import('./EditModal'));
+const TextCompareModal = lazy(() => import('./components/TextCompareModal/TextCompareModal'));
 const ShareModal = lazy(() => import('./components/ShareModal/ShareModal'));
 const QuickNoteOverlay = lazy(() => import('./components/QuickNoteOverlay'));
 const GuidedTour = lazy(() => import('./components/GuidedTour/GuidedTour'));
@@ -99,6 +100,7 @@ function AppUiOverlayHost({
   const showEditModal = useAppStore((s) => s.showEditModal);
   const editingItem = useAppStore((s) => s.editingItem);
   const editModalInitialFocus = useAppStore((s) => s.editModalInitialFocus);
+  const compareModalItems = useAppStore((s) => s.compareModalItems);
   const isMiniMode = useAppStore((s) => s.isMiniMode);
   const themeMode = useAppStore((s) => s.themeMode);
   const tourActive = useAppStore((s) => s.tourActive);
@@ -113,6 +115,8 @@ function AppUiOverlayHost({
   const setThemeMode = useAppStore((s) => s.setThemeMode);
   const handleEditModalSave = useAppStore((s) => s.handleEditModalSave);
   const handleEditModalCancel = useAppStore((s) => s.handleEditModalCancel);
+  const closeCompareModal = useAppStore((s) => s.closeCompareModal);
+  const swapCompareModalItems = useAppStore((s) => s.swapCompareModalItems);
   const closeShareModal = useAppStore((s) => s.closeShareModal);
   const retryShare = useAppStore((s) => s.retryShare);
   const confirmShareUpload = useAppStore((s) => s.confirmShareUpload);
@@ -154,6 +158,19 @@ function AppUiOverlayHost({
               isMiniMode={isMiniMode}
               onSave={handleEditModalSave}
               onCancel={handleEditModalCancel}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
+      )}
+
+      {Array.isArray(compareModalItems) && compareModalItems.length === 2 && (
+        <ModalErrorBoundary onClose={closeCompareModal} closeLabel={closeLabel}>
+          <Suspense fallback={null}>
+            <TextCompareModal
+              items={compareModalItems}
+              isMiniMode={isMiniMode}
+              onSwap={swapCompareModalItems}
+              onClose={closeCompareModal}
             />
           </Suspense>
         </ModalErrorBoundary>

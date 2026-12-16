@@ -18,14 +18,10 @@ export const createBaseState = ({
     deletedItemIds: [],
 
     // ========== 右栏面板状态机 ==========
-    // 'idle' | 'preview' | 'compare'
+    // 'idle' | 'preview'
     panelMode: 'idle',
     previewItem: null,
-    previewReturnMode: 'preview',
     previewReturnViewMode: 'left',
-    compareCandidateIds: [],
-    compareItemIds: [],
-    compareSourceItems: [],
 
     // ========== 搜索/筛选 ==========
     searchQuery: '',
@@ -77,9 +73,6 @@ export const createBaseState = ({
     copyQollectSourceItems: false,
     lastCopyWasAutoPaste: false,
     historyTagShortcutEnabled: true,
-    autoCleanupEnabled: true,
-    cleanupMaxItems: 50000,
-    cleanupMaxAgeDays: 90,
     textChunkSplitterEnabled: false,
 
     // ========== 备注编辑 ==========
@@ -90,11 +83,12 @@ export const createBaseState = ({
     addingTagItemId: null,
     newTagInput: '',
 
-    // ========== 编辑弹窗与快速便签 ==========
+    // ========== 编辑弹窗、文本对比弹窗与快速便签 ==========
     isQuickInputOpen: false,
     showEditModal: false,
     editingItem: null,
     editModalInitialFocus: null,
+    compareModalItems: null,
 
     // ========== Guided Tour ==========
     tourActive: false,

@@ -1,4 +1,3 @@
-use chrono::{Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -7,13 +6,11 @@ use thiserror::Error;
 
 // System prompts configuration (embedded in EXE)
 const SYSTEM_PROMPTS_JSON: &str = include_str!("../../prompts/ai_tag_generation.json");
-const TIMELINE_PROMPTS_JSON: &str = include_str!("../../prompts/timeline_summary.json");
 const MAX_AI_TAGS: usize = 20;
 const MAX_AI_TAG_RESPONSE_TOKENS: u32 = 280;
 const AI_REQUEST_MAX_ATTEMPTS: u32 = 3;
 const MAX_AI_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TRANSLATE_INPUT_CHARS: usize = 12_000;
-const MAX_TIMELINE_SUMMARY_ITEMS: usize = 200;
 
 /// Validate an AI/OCR OpenAI-compatible base URL:
 /// - Rejects control chars, fragments (`#`), query strings (`?`), and embedded credentials.
@@ -243,25 +240,12 @@ static SYSTEM_PROMPTS: LazyLock<SystemPrompts> = LazyLock::new(|| {
     serde_json::from_str(SYSTEM_PROMPTS_JSON).expect("Failed to parse system prompts JSON")
 });
 
-static TIMELINE_PROMPTS: LazyLock<SystemPrompts> = LazyLock::new(|| {
-    serde_json::from_str(TIMELINE_PROMPTS_JSON).expect("Failed to parse timeline prompts JSON")
-});
-
 /// Get system prompt (by language)
 pub fn get_system_prompt(language: &str) -> &'static str {
     match language {
         "zh-CN" | "zh" => &SYSTEM_PROMPTS.zh_cn.system_prompt,
         "en-US" | "en" => &SYSTEM_PROMPTS.en_us.system_prompt,
         _ => &SYSTEM_PROMPTS.zh_cn.system_prompt, // Default to Chinese
-    }
-}
-
-/// Get timeline summary prompt (by language)
-pub fn get_timeline_prompt(language: &str) -> &'static str {
-    match language {
-        "zh-CN" | "zh" => &TIMELINE_PROMPTS.zh_cn.system_prompt,
-        "en-US" | "en" => &TIMELINE_PROMPTS.en_us.system_prompt,
-        _ => &TIMELINE_PROMPTS.zh_cn.system_prompt, // Default to Chinese
     }
 }
 
@@ -988,145 +972,6 @@ impl AIService {
         }
 
         Ok(output)
-    }
-
-    pub async fn generate_timeline_summary(
-        &self,
-        items: &[crate::core::models::ClipboardItem],
-        language: &str,
-    ) -> Result<String, AIError> {
-        if !self.config.enabled {
-            return Err(AIError::ConfigError("AI feature is disabled".to_string()));
-        }
-
-        println!(
-            "[Timeline AI] Starting summary generation for {} items",
-            items.len()
-        );
-
-        let api_key = self.config.get_current_api_key();
-
-        if api_key.is_empty() {
-            println!("[Timeline AI] Error: API key is empty");
-            return Err(AIError::ConfigError("API key is empty".to_string()));
-        }
-
-        // Build timeline data summary (bounded & credential-filtered)
-        let mut timeline_data = String::new();
-        for item in items.iter().take(MAX_TIMELINE_SUMMARY_ITEMS) {
-            let timestamp = item.updated_at;
-            let hour = Local
-                .timestamp_opt(timestamp, 0)
-                .single()
-                .map(|dt| dt.hour())
-                .unwrap_or(0);
-
-            let content = if item.type_ == "image" {
-                item.ocr_text.as_deref().unwrap_or("").trim()
-            } else {
-                item.content.as_deref().unwrap_or("").trim()
-            };
-            if content.is_empty()
-                || crate::core::content_policy::is_sensitive_credential_candidate(content)
-            {
-                continue;
-            }
-
-            // Safely truncate content at char boundary
-            let content_preview = if content.chars().count() > 100 {
-                let truncated: String = content.chars().take(100).collect();
-                format!("{}...", truncated)
-            } else {
-                content.to_string()
-            };
-
-            timeline_data.push_str(&format!("{}:00 - {}\n", hour, content_preview));
-        }
-
-        if timeline_data.is_empty() {
-            println!("[Timeline AI] No data to summarize");
-            return Ok(match language {
-                "en-US" | "en" => "No clipboard activity for this period.".to_string(),
-                _ => "这段时间没有剪贴板活动。".to_string(),
-            });
-        }
-
-        // Get timeline prompt
-        let system_prompt = get_timeline_prompt(language);
-        let prompt = format!("{}\n\n{}", system_prompt, timeline_data);
-
-        println!("[Timeline AI] Prompt length: {} chars", prompt.len());
-
-        let model = self.config.get_current_model();
-        let request = ChatRequest {
-            model: model.clone(),
-            messages: vec![ChatMessage {
-                role: "user".to_string(),
-                content: prompt,
-            }],
-            max_tokens: 500,
-            temperature: 0.7,
-        };
-
-        let validated_base = validate_ai_base_url(self.config.current_provider.base_url())?;
-        let url = format!("{}/chat/completions", validated_base);
-        let client = crate::http_client::build_pinned_client_for_url(
-            &url,
-            Duration::from_secs(120),
-            Duration::from_secs(15),
-            true,
-        )
-        .await
-        .map_err(AIError::ConfigError)?;
-
-        println!("[Timeline AI] Sending request to: {}", url);
-
-        let response = client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", api_key))
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
-            .await?;
-
-        let status = response.status();
-        println!("[Timeline AI] Response status: {}", status);
-
-        if !status.is_success() {
-            let error_text =
-                crate::http_client::read_response_text_bounded(response, 64 * 1024).await?;
-            eprintln!("[Timeline AI] request failed with status {}", status);
-            let formatted =
-                extract_api_error_from_body(&error_text, true).unwrap_or(error_text);
-            return Err(AIError::ApiError(formatted));
-        }
-
-        let response_text =
-            crate::http_client::read_response_text_bounded(response, MAX_AI_RESPONSE_BYTES)
-                .await?;
-        println!(
-            "[Timeline AI] Response received, length: {} chars",
-            response_text.len()
-        );
-
-        let chat_response = parse_chat_response(&response_text)?;
-
-        if let Some(choice) = chat_response.choices.first() {
-            let summary = choice
-                .message
-                .content
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if summary.is_empty() {
-                return Err(AIError::ApiError("AI returned an empty timeline summary".to_string()));
-            }
-            println!("[Timeline AI] summary done");
-            Ok(summary)
-        } else {
-            Err(AIError::ApiError("AI returned no choices for timeline summary".to_string()))
-        }
     }
 
     pub async fn translate_text(

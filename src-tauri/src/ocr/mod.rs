@@ -32,10 +32,6 @@ pub enum OcrProviderType {
     Local,
     SiliconFlow,
     DeepSeek,
-    Aliyun,
-    Tencent,
-    Baidu,
-    Custom { name: String, base_url: String },
 }
 
 impl OcrProviderType {
@@ -45,10 +41,6 @@ impl OcrProviderType {
             OcrProviderType::Local => "本地 Tesseract",
             OcrProviderType::SiliconFlow => "硅基流动 OCR",
             OcrProviderType::DeepSeek => "DeepSeek OCR",
-            OcrProviderType::Aliyun => "阿里云 OCR",
-            OcrProviderType::Tencent => "腾讯云 OCR",
-            OcrProviderType::Baidu => "百度 OCR",
-            OcrProviderType::Custom { name, .. } => name,
         }
     }
 
@@ -58,10 +50,6 @@ impl OcrProviderType {
             OcrProviderType::Local => None,
             OcrProviderType::SiliconFlow => Some("https://api.siliconflow.cn/v1"),
             OcrProviderType::DeepSeek => Some("https://api.deepseek.com/v1"),
-            OcrProviderType::Aliyun => Some("https://ocr-api.cn-shanghai.aliyuncs.com"),
-            OcrProviderType::Tencent => Some("https://ocr.tencentcloudapi.com"),
-            OcrProviderType::Baidu => Some("https://aip.baidubce.com/rest/2.0/ocr/v1"),
-            OcrProviderType::Custom { base_url, .. } => Some(base_url),
         }
     }
 }
@@ -107,12 +95,6 @@ impl OcrConfig {
             .and_then(|c| c.api_key.clone())
     }
 
-    /// 获取当前供应商的 API Secret
-    pub fn get_current_api_secret(&self) -> Option<String> {
-        self.get_current_credentials()
-            .and_then(|c| c.api_secret.clone())
-    }
-
     /// 获取当前供应商的 Model
     pub fn get_current_model(&self) -> Option<String> {
         self.get_current_credentials()
@@ -134,10 +116,6 @@ impl OcrConfig {
             OcrProviderType::Local => "local".to_string(),
             OcrProviderType::SiliconFlow => "siliconflow".to_string(),
             OcrProviderType::DeepSeek => "deepseek".to_string(),
-            OcrProviderType::Aliyun => "aliyun".to_string(),
-            OcrProviderType::Tencent => "tencent".to_string(),
-            OcrProviderType::Baidu => "baidu".to_string(),
-            OcrProviderType::Custom { name, .. } => format!("custom_{}", name),
         }
     }
 }
@@ -209,16 +187,6 @@ impl OcrResult {
             language: None,
             provider,
         }
-    }
-
-    pub fn with_confidence(mut self, confidence: f32) -> Self {
-        self.confidence = Some(confidence);
-        self
-    }
-
-    pub fn with_language(mut self, language: String) -> Self {
-        self.language = Some(language);
-        self
     }
 }
 

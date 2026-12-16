@@ -244,11 +244,11 @@ function GeneralSection({
                       if (st.previewItem?.id && !st.itemsById?.has(st.previewItem.id)) {
                         st.backFromPreview?.();
                       }
-                      if (Array.isArray(st.compareItemIds) && st.compareItemIds.length > 0) {
-                        const surviving = st.compareItemIds.filter((id) => st.itemsById?.has(id));
-                        if (surviving.length < 2) {
-                          st.closeRightPanel?.();
-                        }
+                      if (
+                        Array.isArray(st.compareModalItems)
+                        && st.compareModalItems.some((entry) => entry?.id && !st.itemsById?.has(entry.id))
+                      ) {
+                        st.closeCompareModal?.();
                       }
                     }
                     showStartupViewFeedback({

@@ -11,9 +11,7 @@ import { unescapeRule } from './rules/unescapeRule.js';
 import { base64Rule } from './rules/base64Rule.js';
 import { urlRule } from './rules/urlRule.js';
 import { urlParamsRule } from './rules/urlParamsRule.js';
-import { jsonPrettyRule, jsonCompactRule, jsonToYamlRule } from './rules/jsonRule.js';
-import { yamlToJsonRule, yamlPrettyRule } from './rules/yamlRule.js';
-import { sqlRule } from './rules/sqlRule.js';
+import { jsonPrettyRule, jsonCompactRule } from './rules/jsonRule.js';
 import { envRule } from './rules/envRule.js';
 import { gitRule } from './rules/gitRule.js';
 import { timestampRule } from './rules/timestampRule.js';
@@ -37,10 +35,6 @@ export const TRANSFORM_REGISTRY = [
   urlParamsRule,
   jsonPrettyRule,
   jsonCompactRule,
-  yamlToJsonRule,
-  yamlPrettyRule,
-  jsonToYamlRule,
-  sqlRule,
   envRule,
   gitRule,
   timestampRule,
@@ -101,10 +95,6 @@ export {
   urlParamsRule,
   jsonPrettyRule,
   jsonCompactRule,
-  yamlToJsonRule,
-  yamlPrettyRule,
-  jsonToYamlRule,
-  sqlRule,
   envRule,
   gitRule,
   timestampRule,

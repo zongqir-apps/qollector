@@ -10,6 +10,7 @@ function HistoryOverlayHost({
   contextMenuRef,
   autoPasteOnDoubleClick,
   emailRelayEnabled,
+  canCompareWithLatest = false,
   onContextMenuAction,
   quickTagPopoverState,
   quickTagUserTags,
@@ -32,6 +33,7 @@ function HistoryOverlayHost({
             t={t}
             enableQuickPaste={autoPasteOnDoubleClick}
             emailRelayEnabled={emailRelayEnabled}
+            canCompareWithLatest={canCompareWithLatest}
             onAction={onContextMenuAction}
           />
         </Suspense>

@@ -91,15 +91,12 @@ export default function useWindowLayoutController({ t, showAppFeedback }) {
   }, []);
 
   const isPreviewingItem = panelMode === 'preview' && hasPreviewItem;
-  const hasActivePanelContent = isPreviewingItem || panelMode === 'compare';
+  const hasActivePanelContent = isPreviewingItem;
   const showMiniPanel = isMiniMode && hasActivePanelContent;
   const showStandalonePanel = !isMiniMode && !rightPanelEnabled && hasActivePanelContent;
   const showHistoryStream = isMiniMode
     ? !showMiniPanel
-    : (!hasActivePanelContent || (
-      !(panelMode === 'compare' && !rightPanelEnabled)
-      && (historyStreamEnabled || !rightPanelEnabled)
-    ));
+    : (!hasActivePanelContent || historyStreamEnabled || !rightPanelEnabled);
   const showPanelPane = isMiniMode
     ? showMiniPanel
     : (hasActivePanelContent && (rightPanelEnabled || showStandalonePanel));

@@ -220,10 +220,21 @@ export default function useAppRuntimeEvents({
   }, [showShortcutHelp]);
 
   useEffect(() => {
-    const handleShortcutHelpHotkey = (event) => {
+    const handleGlobalAppHotkeys = (event) => {
       if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return;
       const state = useAppStore.getState();
       if (!state.lockStatusLoaded || (state.isLocked && state.hasPassword)) return;
+
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+        if (hasActiveModalOverlay()) return;
+        event.preventDefault();
+        if (state.isQuickInputOpen) {
+          state.closeQuickInput?.();
+        }
+        setShowSettings(true);
+        return;
+      }
+
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       if (isEditableElement(event.target)) return;
       const isQuestionMark = event.key === '?' || (event.key === '/' && event.shiftKey);
@@ -234,9 +245,9 @@ export default function useAppRuntimeEvents({
       setShowShortcutHelp(!isCurrentlyOpen);
     };
 
-    window.addEventListener('keydown', handleShortcutHelpHotkey);
-    return () => window.removeEventListener('keydown', handleShortcutHelpHotkey);
-  }, [setShowShortcutHelp]);
+    window.addEventListener('keydown', handleGlobalAppHotkeys);
+    return () => window.removeEventListener('keydown', handleGlobalAppHotkeys);
+  }, [setShowSettings, setShowShortcutHelp]);
 
   const prevOrderLockedRef = useRef(isOrderLocked);
   useEffect(() => {

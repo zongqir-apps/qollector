@@ -1,13 +1,11 @@
 import {
-  normalizeCompareCandidateIds,
-  normalizeCompareItemIds,
-} from './compareSelection.js';
-import {
   hydrateItemIfNeeded,
+  hydrateItemsIfNeeded,
   itemNeedsHydration,
   mergeHydratedItemPayload,
 } from './itemHydration.js';
 import { persistHistoryStreamEnabled } from './historyStreamVisibility.js';
+import { isTextComparableItem } from '../../utils/textDiff.js';
 
 const inferPreviewReturnViewMode = (state) => {
   if (!state.rightPanelEnabled) return 'left';
@@ -20,10 +18,6 @@ const buildIdlePanelUpdates = (state) => {
   const updates = {
     panelMode: 'idle',
     previewItem: null,
-    previewReturnMode: 'preview',
-    compareCandidateIds: [],
-    compareItemIds: [],
-    compareSourceItems: [],
     editingNoteId: null,
     editNote: '',
     addingTagItemId: null,
@@ -46,6 +40,7 @@ const buildIdlePanelUpdates = (state) => {
 
 export const createPanelActions = (set, get) => {
   let previewHydrateSeq = 0;
+  let compareHydrateSeq = 0;
 
   return {
     setPanelMode: (mode, item = null, options = {}) => {
@@ -61,25 +56,15 @@ export const createPanelActions = (set, get) => {
           }
           return;
         }
-        set((state) => {
-          const keepCompareContext = state.panelMode === 'compare' && state.compareItemIds.length >= 2;
-          return {
-            panelMode: 'preview',
-            previewItem: item,
-            previewReturnMode: keepCompareContext ? 'compare' : 'preview',
-            // Preserve the outer desktop return mode when diving from Compare -> Preview
-            previewReturnViewMode: keepCompareContext
-              ? state.previewReturnViewMode
-              : (explicitReturnViewMode || inferPreviewReturnViewMode(state)),
-            compareCandidateIds: keepCompareContext ? state.compareCandidateIds : [],
-            compareItemIds: keepCompareContext ? state.compareItemIds : [],
-            compareSourceItems: keepCompareContext ? state.compareSourceItems : [],
-            editingNoteId: null,
-            editNote: '',
-            addingTagItemId: null,
-            newTagInput: '',
-          };
-        });
+        set((state) => ({
+          panelMode: 'preview',
+          previewItem: item,
+          previewReturnViewMode: explicitReturnViewMode || inferPreviewReturnViewMode(state),
+          editingNoteId: null,
+          editNote: '',
+          addingTagItemId: null,
+          newTagInput: '',
+        }));
         if (itemNeedsHydration(item)) {
           const targetId = item.id;
           const reqSeq = ++previewHydrateSeq;
@@ -98,92 +83,75 @@ export const createPanelActions = (set, get) => {
               console.warn('[ItemHydration] preview hydration failed:', error);
             });
         }
-      } else if (mode === 'compare') {
-        const compareCandidateIds = normalizeCompareCandidateIds(item);
-        const fallbackCompareItemIds = normalizeCompareItemIds(compareCandidateIds);
-        const incomingSourceItems = Array.isArray(item)
-          ? item.filter((cand) => cand && typeof cand === 'object' && cand.id)
-          : [];
-        if (fallbackCompareItemIds.length < 2) {
-          set((state) => buildIdlePanelUpdates(state));
-          return;
-        }
-        set((state) => {
-          const candidateSet = new Set(compareCandidateIds);
-          const canKeepCurrentPair = (
-            state.panelMode === 'compare'
-            && state.compareItemIds.length >= 2
-            && state.compareItemIds.every((id) => candidateSet.has(id))
-          );
-          const nextSourceItems = incomingSourceItems.length > 0
-            ? incomingSourceItems
-            : (Array.isArray(state.compareSourceItems)
-              ? state.compareSourceItems.filter((cand) => cand?.id && candidateSet.has(cand.id))
-              : []);
-          return {
-            panelMode: 'compare',
-            previewItem: null,
-            previewReturnMode: 'preview',
-            previewReturnViewMode: state.panelMode === 'compare'
-              ? state.previewReturnViewMode
-              : inferPreviewReturnViewMode(state),
-            rightPanelEnabled: state.isMiniMode ? state.rightPanelEnabled : true,
-            compareCandidateIds,
-            compareItemIds: canKeepCurrentPair ? state.compareItemIds : fallbackCompareItemIds,
-            compareSourceItems: nextSourceItems,
-            editingNoteId: null,
-            editNote: '',
-            addingTagItemId: null,
-            newTagInput: '',
-          };
-        });
       } else {
         set((state) => buildIdlePanelUpdates(state));
       }
     },
 
-    setCompareItemIds: (itemsOrIds) => {
-      const compareItemIds = normalizeCompareItemIds(itemsOrIds);
-      if (compareItemIds.length < 2) return;
-      set((state) => {
-        const fallbackCandidateIds = normalizeCompareCandidateIds(itemsOrIds);
-        const candidateIds = state.compareCandidateIds.length >= 2
-          ? state.compareCandidateIds
-          : fallbackCandidateIds;
-        const candidateSet = new Set(candidateIds);
-        if (!compareItemIds.every((id) => candidateSet.has(id))) {
-          return {};
-        }
-        return {
-          compareCandidateIds: candidateIds,
-          compareItemIds,
-        };
-      });
-    },
-
     backFromPreview: () => {
-      set((state) => {
-        if (
-          state.panelMode === 'preview'
-          && state.previewReturnMode === 'compare'
-          && state.compareItemIds.length >= 2
-        ) {
-          return {
-            panelMode: 'compare',
-            previewItem: null,
-            previewReturnMode: 'preview',
-            editingNoteId: null,
-            editNote: '',
-            addingTagItemId: null,
-            newTagInput: '',
-          };
-        }
-        return buildIdlePanelUpdates(state);
-      });
+      set((state) => buildIdlePanelUpdates(state));
     },
 
     closeRightPanel: () => {
       set((state) => buildIdlePanelUpdates(state));
+    },
+
+    openCompareModal: (itemsInput) => {
+      const candidates = Array.isArray(itemsInput)
+        ? itemsInput.filter(isTextComparableItem)
+        : [];
+      if (candidates.length < 2 || candidates[0].id === candidates[1].id) {
+        return false;
+      }
+      const pair = [candidates[0], candidates[1]];
+      const reqSeq = ++compareHydrateSeq;
+      const startLockEpoch = get().lockEpoch;
+
+      set({ compareModalItems: pair });
+
+      const targetsToHydrate = pair.filter((entry) => itemNeedsHydration(entry));
+      if (targetsToHydrate.length > 0) {
+        hydrateItemsIfNeeded(targetsToHydrate)
+          .then((hydratedList) => {
+            if (reqSeq !== compareHydrateSeq || get().lockEpoch !== startLockEpoch) return;
+            if (!Array.isArray(hydratedList) || hydratedList.length === 0) return;
+            const byId = new Map(hydratedList.filter((h) => h?.id).map((h) => [h.id, h]));
+            set((state) => {
+              if (!Array.isArray(state.compareModalItems) || state.compareModalItems.length !== 2) {
+                return {};
+              }
+              let changed = false;
+              const nextPair = state.compareModalItems.map((existing) => {
+                const full = existing?.id ? byId.get(existing.id) : null;
+                if (!full) return existing;
+                const merged = mergeHydratedItemPayload(existing, full);
+                if (merged !== existing) changed = true;
+                return merged;
+              });
+              return changed ? { compareModalItems: nextPair } : {};
+            });
+          })
+          .catch((error) => {
+            console.warn('[ItemHydration] compare modal hydration failed:', error);
+          });
+      }
+      return true;
+    },
+
+    closeCompareModal: () => {
+      compareHydrateSeq += 1;
+      set({ compareModalItems: null });
+    },
+
+    swapCompareModalItems: () => {
+      set((state) => {
+        if (!Array.isArray(state.compareModalItems) || state.compareModalItems.length !== 2) {
+          return {};
+        }
+        return {
+          compareModalItems: [state.compareModalItems[1], state.compareModalItems[0]],
+        };
+      });
     },
   };
 };

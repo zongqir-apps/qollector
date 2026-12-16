@@ -24,6 +24,8 @@ export async function runNormalSuite({ browser, baseUrl, appVersion, outputDir, 
     await runCheck(results, 'normal(800x600): history stream layout & zero overflow', async () => {
       const cardCount = await page.locator('.compact-card').count();
       if (cardCount < 4) throw new Error(`Expected >=4 history cards, got ${cardCount}`);
+      const helperCount = await page.locator('.history-stream-helper-text').count();
+      if (helperCount !== 0) throw new Error(`Expected persistent auto-cleanup footer removed in Normal mode, got ${helperCount}`);
       const metrics = await measureViewportOverflow(page);
       assertNoOverflow(metrics, viewport, 'normal-history');
       const shot = path.join(outputDir, '01-normal-800x600-history.png');
@@ -270,9 +272,21 @@ export async function runNormalSuite({ browser, baseUrl, appVersion, outputDir, 
       }
     });
 
-    await runCheck(results, 'normal(800x600): MultiSelectBar & ComparePanel scrollable layout', async () => {
+    await runCheck(results, 'normal(800x600): MultiSelectBar & TextCompareModal split/unified diff & context menu compareWithLatest', async () => {
       await dismissActiveOverlays(page);
-      // Enter multi-select via context menu on card 1, then Ctrl+click card 2
+      // 1) Test right-click "与最新文本对比" directly on card 2 (pure text vs card 1 latest text)
+      await page.locator('.compact-card').nth(1).click({ button: 'right' });
+      await page.waitForSelector('.history-context-menu', { timeout: 5000 });
+      const compareLatestBtn = page.locator('.history-context-menu-item').filter({ hasText: /与最新文本对比|Compare with latest/i }).first();
+      await compareLatestBtn.click();
+      await page.waitForSelector('.text-compare-modal', { timeout: 8000 });
+      await page.waitForTimeout(220);
+
+      assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-text-compare-modal-latest');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(180);
+
+      // 2) Enter multi-select via context menu on card 1, select card 2, open TextCompareModal
       await page.locator('.compact-card').nth(0).click({ button: 'right' });
       await page.waitForSelector('.history-context-menu', { timeout: 5000 });
       await page.locator('.history-context-menu-item').filter({ hasText: /进入多选|multi-select/i }).first().click();
@@ -283,13 +297,13 @@ export async function runNormalSuite({ browser, baseUrl, appVersion, outputDir, 
       const barBox = await page.locator('.multi-select-bar').boundingBox();
       assertBoxInsideViewport(barBox, viewport, 'normal-multi-select-bar', 200, 32);
 
-      // Click Compare button in MultiSelectBar
+      // Click Compare button in MultiSelectBar -> opens TextCompareModal in Split mode on 800x600
       const compareBtn = page.locator('.multi-select-bar .multi-select-btn').filter({ hasText: /对比|Compare/i }).first();
       await compareBtn.click();
-      await page.waitForSelector('.compare-panel', { timeout: 8000 });
+      await page.waitForSelector('.text-compare-modal.is-split', { timeout: 8000 });
       await page.waitForTimeout(240);
 
-      assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-compare-panel');
+      assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-text-compare-modal');
       const compareShot = path.join(outputDir, '05b-normal-800x600-compare.png');
       await page.screenshot({ path: compareShot });
 

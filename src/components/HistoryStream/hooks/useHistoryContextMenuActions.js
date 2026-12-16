@@ -28,6 +28,8 @@ export default function useHistoryContextMenuActions({
   handleOpenQuickTag,
   handleOpenQuickNote,
   openEditModal,
+  openCompareModal,
+  latestComparableTextItem,
   handleOpenItem,
   handleRevealInFolder,
   openShareModal,
@@ -170,6 +172,12 @@ export default function useHistoryContextMenuActions({
           openEditModal(currentItem, { initialFocus: 'content' });
           closeContextMenu();
           return;
+        case 'compareWithLatest':
+          if (latestComparableTextItem && latestComparableTextItem.id !== currentItem.id) {
+            openCompareModal?.([currentItem, latestComparableTextItem]);
+          }
+          closeContextMenu();
+          return;
         case 'preview':
           openItemPreview(setPanelMode, currentItem);
           closeContextMenu();
@@ -246,6 +254,8 @@ export default function useHistoryContextMenuActions({
     toggleFavorite,
     showQuickAddFeedback,
     openEditModal,
+    openCompareModal,
+    latestComparableTextItem,
     t,
     language,
     handleOpenItem,

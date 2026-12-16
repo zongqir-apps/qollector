@@ -141,9 +141,6 @@ export const createLoadConfigsAction = ({
               && Boolean(generalConfig.auto_paste_on_double_click),
             copyQollectSourceItems: Boolean(generalConfig.copy_qollect_source_items),
             historyTagShortcutEnabled: generalConfig.history_tag_shortcut_enabled !== false,
-            autoCleanupEnabled: generalConfig.auto_cleanup_enabled !== false,
-            cleanupMaxItems: Math.max(100, Number(generalConfig.cleanup_max_items || 50000)),
-            cleanupMaxAgeDays: Math.max(1, Number(generalConfig.cleanup_max_age_days || 90)),
             textChunkSplitterEnabled: Boolean(generalConfig.text_chunk_splitter_enabled),
             showFavoritesOnly: (
               applyStartupView

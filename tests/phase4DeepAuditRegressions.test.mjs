@@ -191,12 +191,9 @@ test('applyItemDeletionToState and applyItemPatchToState reconcile preview, comp
     items: [itemA, itemB],
     ...buildItemDerivations([itemA, itemB]),
     itemsRevision: 1,
-    panelMode: 'compare',
+    panelMode: 'preview',
     previewItem: itemA,
-    previewReturnMode: 'compare',
-    compareItemIds: ['a', 'b'],
-    compareCandidateIds: ['a', 'b'],
-    compareSourceItems: [itemA, itemB],
+    compareModalItems: [itemA, itemB],
     selectedItemIds: ['a', 'b'],
     editingItem: itemA,
     showEditModal: true,
@@ -212,18 +209,17 @@ test('applyItemDeletionToState and applyItemPatchToState reconcile preview, comp
     deletedItemIds: [],
   };
 
-  // Patch updates shareModalItem atomically too
+  // Patch updates shareModalItem and compareModalItems atomically too
   const patchedState = { ...state, ...applyItemPatchToState(state, 'a', { content: 'A2' }) };
   assert.equal(patchedState.shareModalItem.content, 'A2');
+  assert.equal(patchedState.compareModalItems[0].content, 'A2');
 
-  // Deleting itemA clears every modal, editor, selection, and exits broken compare pair
+  // Deleting itemA clears every modal, editor, selection, and closes broken compare modal
   const deletedPatch = applyItemDeletionToState(patchedState, ['a']);
   assert.deepEqual(deletedPatch.items.map((i) => i.id), ['b']);
   assert.equal(deletedPatch.previewItem, null);
   assert.equal(deletedPatch.panelMode, 'idle');
-  assert.deepEqual(deletedPatch.compareItemIds, []);
-  assert.deepEqual(deletedPatch.compareCandidateIds, []);
-  assert.deepEqual(deletedPatch.compareSourceItems, []);
+  assert.equal(deletedPatch.compareModalItems, null);
   assert.deepEqual(deletedPatch.selectedItemIds, ['b']);
   assert.equal(deletedPatch.editingItem, null);
   assert.equal(deletedPatch.showEditModal, false);
@@ -418,7 +414,7 @@ test('P0/P1 structural regression guards: ImageLightbox portal, modal Escape, Di
   const compareActionsSrc = fs.readFileSync(path.join(root, 'src/components/HistoryStream/hooks/useHistoryCompareActions.js'), 'utf8');
   assert.equal(compareActionsSrc.includes("event.code === 'Digit2'"), true);
 
-  const comparePanelSrc = fs.readFileSync(path.join(root, 'src/components/Panel/ComparePanel.jsx'), 'utf8');
-  assert.equal(comparePanelSrc.includes('useEscapeDismiss'), true);
-  assert.equal(comparePanelSrc.includes('workbench.backToWorkbench'), false);
+  const compareModalSrc = fs.readFileSync(path.join(root, 'src/components/TextCompareModal/TextCompareModal.jsx'), 'utf8');
+  assert.equal(compareModalSrc.includes('useModalLayer'), true);
+  assert.equal(compareModalSrc.includes('workbench.backToWorkbench'), false);
 });

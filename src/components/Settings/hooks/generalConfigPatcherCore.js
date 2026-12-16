@@ -1,15 +1,6 @@
 export const mapGeneralConfigToStorePatch = (config) => {
   if (!config || typeof config !== 'object') return {};
   const patch = {};
-  if ('auto_cleanup_enabled' in config) {
-    patch.autoCleanupEnabled = config.auto_cleanup_enabled !== false;
-  }
-  if ('cleanup_max_age_days' in config) {
-    patch.cleanupMaxAgeDays = Math.max(1, Number(config.cleanup_max_age_days || 90));
-  }
-  if ('cleanup_max_items' in config) {
-    patch.cleanupMaxItems = Math.max(100, Number(config.cleanup_max_items || 50000));
-  }
   if ('auto_paste_on_double_click' in config) {
     patch.autoPasteOnDoubleClick = Boolean(config.auto_paste_on_double_click);
   }

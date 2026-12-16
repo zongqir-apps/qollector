@@ -182,6 +182,17 @@ export async function runMiniSuite({ browser, baseUrl, appVersion, outputDir, re
       const shot = path.join(outputDir, '11b-mini-320x450-multiselect.png');
       await page.screenshot({ path: shot });
 
+      // Open standalone TextCompareModal in Mini 320x450 -> must render Unified mode cleanly
+      const compareBtn = page.locator('.multi-select-bar .multi-select-btn').filter({ hasText: /对比|Compare/i }).first();
+      await compareBtn.click();
+      await page.waitForSelector('.text-compare-modal.is-unified', { timeout: 8000 });
+      await page.waitForTimeout(220);
+      assertNoOverflow(await measureViewportOverflow(page), viewport, 'mini-text-compare-modal');
+      const compareShot = path.join(outputDir, '11c-mini-320x450-compare.png');
+      await page.screenshot({ path: compareShot });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(180);
+
       await page.locator('.multi-select-clear-btn').first().click();
       await page.waitForTimeout(240);
       // Reset virtual list scroll to top so subsequent tests click a settled visible card
@@ -249,12 +260,11 @@ export async function runMiniSuite({ browser, baseUrl, appVersion, outputDir, re
 
     await runCheck(results, 'mini(320x450): Settings modal responsive layout, footer & stacked toggles', async () => {
       await dismissActiveOverlays(page);
-      const bottomSettingsBtn = page.locator('.history-stream-helper-link').first();
-      if (await bottomSettingsBtn.count() > 0 && await bottomSettingsBtn.isVisible()) {
-        await bottomSettingsBtn.click();
-      } else {
-        await page.keyboard.press('Control+,');
+      const cleanupFooterCount = await page.locator('.history-stream-helper-text').count();
+      if (cleanupFooterCount !== 0) {
+        throw new Error(`Expected persistent auto-cleanup footer removed in Mini mode, got count=${cleanupFooterCount}`);
       }
+      await page.keyboard.press('Control+,');
       await page.waitForSelector('.settings-modal', { timeout: 8000 });
       await page.waitForTimeout(240);
 
@@ -398,8 +408,12 @@ export async function runThemeAndLocaleMatrix({ browser, baseUrl, appVersion, ou
           throw new Error(`Expected English search placeholder in en-US mode, got: ${placeholder}`);
         }
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'en-mini-history');
+        const enFooterCount = await page.locator('.history-stream-helper-text').count();
+        if (enFooterCount !== 0) {
+          throw new Error(`Expected no persistent auto-cleanup footer in en-US Mini mode, got ${enFooterCount}`);
+        }
 
-        await page.locator('.history-stream-helper-link').first().click();
+        await page.keyboard.press('Control+,');
         await page.waitForSelector('.settings-modal', { timeout: 6000 });
         await page.waitForTimeout(220);
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'en-mini-settings');
