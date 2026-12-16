@@ -2,6 +2,31 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.8.2",
+      "publishedAt": "2026-12-16",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-2",
+      "summary": {
+        "zh-CN": "0.8.2 架构做减法与聚焦提纯：去除文件管理器化预览、cURL 发包器与重型 SQL/YAML 依赖使前端产物减半至 1.8 MB，重构零依赖纯文本对比弹窗并新增右键「与最新文本对比」，同步清理主面板底部常驻栏与千行底层死代码。",
+        "en-US": "Qollect 0.8.2 architecture slimming & distillation focus: removed file-manager previews, the cURL HTTP runner/codegen, and heavy SQL/YAML dependencies to halve frontend assets to 1.8 MB, rebuilt pure-text diff into a standalone modal with context-menu compare-with-latest, and cleaned up the persistent cleanup footer and ~1,000 lines of dead backend code."
+      },
+      "highlights": {
+        "zh-CN": [
+          "文件预览去文件管理器化：移除 pdfjs-dist 与 react-file-icon、目录钻取与资产协议授权，统一改为轻量文件元信息清单（一键打开/定位/复制路径），单个纯文本文件保留 4 KB 轻量摘录，前端资源体积直降约 1.5 MB。",
+          "cURL 卡片回归纯粹提纯：移除内置 HTTP 发包引擎与 Fetch/Python 代码生成，保留请求方法/路径/Host 解析与一键提取 URL、Token、Cookie、Body 与干净 cURL 快捷操作。",
+          "纯文本对比独立重构与右键直达：彻底解耦旧侧栏对比与图片/文件对比分支，新增零依赖独立纯文本对比弹窗（常规分栏 / Mini 统一视图、行内精准高亮、变更块跳转与仅看差异），并支持右键「与最新文本对比」及 Ctrl+Shift+2 快捷触发。",
+          "重型转换依赖与死代码清理：移除 sql-formatter 与 yaml 重依赖（-388 KB），保留 18 条零依赖纯原生文本提纯规则；清理 OCR 未实现占位分支与工作区/时间线底层零调用 Rust 死代码，前端构建产物总计瘦身至 1.8 MB（-51%）。",
+          "主面板减噪与快捷键补齐：移除历史流与收藏区底部常驻自动清理状态条以释放常规及 Mini 窗口阅读空间（保留设置中的自动清理配置），并新增全局 Ctrl+, / Cmd+, 快捷键随时打开设置。"
+        ],
+        "en-US": [
+          "Lightweight File Preview: Removed pdfjs-dist, react-file-icon, directory browsing, and asset-protocol scope expansion in favor of a uniform file metadata list (Open / Reveal / Copy Path) with a 4 KB plain-text peek for single text files, cutting ~1.5 MB from frontend assets.",
+          "Distilled cURL Action Bar: Removed the built-in HTTP request runner and Fetch/Python code generators, focusing CurlBox on fast extraction (Copy URL, Copy Token, Extract Cookie, Copy Body, and Clean cURL).",
+          "Standalone Pure-Text Diff Modal: Replaced the coupled sidebar compare mode with a zero-dependency pure-text diff modal featuring split/unified views (auto-unified in Mini mode), inline highlights, hunk navigation, diff-only folding, Ctrl+Shift+2, and a new right-click 'Compare with latest text' action.",
+          "Heavy Transform & Dead-Code Pruning: Uninstalled sql-formatter and yaml (-388 KB) while retaining 18 zero-dependency native text transforms; pruned unimplemented OCR provider stubs and ~1,000 lines of unreachable retired workbench/timeline Rust code, bringing total frontend assets down to 1.8 MB (-51%).",
+          "Cleaner Workspace & Settings Shortcut: Removed the persistent bottom auto-cleanup banner across History and Collection views (auto-cleanup remains configurable in Settings) to reclaim vertical space in Normal and Mini modes, and added a global Ctrl+, / Cmd+, shortcut to open Settings anywhere."
+        ]
+      }
+    },
+    {
       "version": "0.8.1",
       "publishedAt": "2026-12-13",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-1",

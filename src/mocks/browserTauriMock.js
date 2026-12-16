@@ -491,7 +491,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'get_health_report':
         return {
           generated_at_utc: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC',
-          app_version: '0.8.1',
+          app_version: '0.8.2',
           os: 'windows',
           arch: 'x86_64',
           pid: 12345,
@@ -642,7 +642,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
         return false;
 
       case 'plugin:app|version':
-        return '0.8.1';
+        return '0.8.2';
 
       case 'plugin:event|listen': {
         const eventName = args.event;
