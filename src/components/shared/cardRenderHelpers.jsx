@@ -1,8 +1,17 @@
-import { lazy, memo } from 'react';
+import { memo } from 'react';
 import {
   Clock3,
   Code,
+  File,
+  FileArchive,
+  FileAudio,
+  FileCode,
+  FileImage,
+  FileJson,
+  FileSpreadsheet,
   FileText,
+  FileVideo,
+  Folder,
   Image,
   Languages,
   Link,
@@ -15,14 +24,49 @@ import {
   CARD_BACKGROUND_PRESETS,
 } from '../../utils/cardBackgrounds';
 
-export const FileIconLazy = lazy(() =>
-  import('react-file-icon').then((module) => ({
-    default: ({ extension, ...props }) => {
-      const { FileIcon, defaultStyles } = module;
-      return <FileIcon extension={extension} {...(defaultStyles[extension] || {})} {...props} />;
-    },
-  }))
-);
+const IMAGE_FILE_EXTS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'heic', 'avif', 'tiff',
+]);
+const AUDIO_FILE_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'wma', 'opus']);
+const VIDEO_FILE_EXTS = new Set(['mp4', 'webm', 'mkv', 'avi', 'mov', 'm4v', 'flv', 'wmv']);
+const ARCHIVE_FILE_EXTS = new Set([
+  'zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'dmg', 'iso',
+]);
+const SHEET_FILE_EXTS = new Set(['csv', 'tsv', 'xls', 'xlsx', 'numbers', 'ods']);
+const JSON_FILE_EXTS = new Set(['json', 'jsonc']);
+const CODE_FILE_EXTS = new Set([
+  'js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'py', 'rs', 'go', 'java', 'kt',
+  'c', 'cpp', 'h', 'hpp', 'cs', 'php', 'rb', 'swift', 'sh', 'zsh', 'bash',
+  'bat', 'ps1', 'html', 'css', 'scss', 'sql', 'xml', 'yaml', 'yml', 'toml',
+  'ini', 'conf', 'cfg', 'env',
+]);
+const TEXT_DOC_EXTS = new Set([
+  'txt', 'md', 'markdown', 'log', 'pdf', 'doc', 'docx', 'rtf', 'ppt', 'pptx', 'epub',
+]);
+
+/** @param {any} props */
+function FileTypeIconImpl({
+  extension = '',
+  isDirectory = false,
+  size = 14,
+  className = '',
+}) {
+  if (isDirectory) {
+    return <Folder size={size} className={`${className} file-icon-folder`.trim()} />;
+  }
+  const ext = String(extension || '').trim().toLowerCase();
+  if (IMAGE_FILE_EXTS.has(ext)) return <FileImage size={size} className={className} />;
+  if (AUDIO_FILE_EXTS.has(ext)) return <FileAudio size={size} className={className} />;
+  if (VIDEO_FILE_EXTS.has(ext)) return <FileVideo size={size} className={className} />;
+  if (ARCHIVE_FILE_EXTS.has(ext)) return <FileArchive size={size} className={className} />;
+  if (SHEET_FILE_EXTS.has(ext)) return <FileSpreadsheet size={size} className={className} />;
+  if (JSON_FILE_EXTS.has(ext)) return <FileJson size={size} className={className} />;
+  if (CODE_FILE_EXTS.has(ext)) return <FileCode size={size} className={className} />;
+  if (TEXT_DOC_EXTS.has(ext)) return <FileText size={size} className={className} />;
+  return <File size={size} className={className} />;
+}
+
+export const FileTypeIcon = memo(FileTypeIconImpl);
 
 export const getFileExtension = (filename) => {
   const parts = String(filename || '').split('.');

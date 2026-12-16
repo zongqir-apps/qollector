@@ -8,8 +8,6 @@ import {
 import {
   parseCurl,
   formatAsCleanCurl,
-  generateFetchCode,
-  generatePythonCode,
 } from '../src/utils/curlParser.js';
 import { safeFormatSql } from '../src/utils/transforms/rules/sqlRule.js';
 import { parseQueryToJson } from '../src/utils/transforms/rules/urlParamsRule.js';
@@ -48,7 +46,7 @@ test('itemsIndex places null/0 favorite_order and pin_order AFTER positive order
   assert.deepEqual(byWb.get('default'), ['p-1', 'p-2', 'p-null']);
 });
 
-test('curlParser preserves -b cookies in headers, escapes single quotes, and emits valid Python literals', () => {
+test('curlParser preserves -b cookies in headers and escapes single quotes in clean cURL', () => {
   const cmd = String.raw`curl -X POST "https://api.example.com/v1/test" -b "sid=abc; theme=dark" -H "X-Note: it's ok" -d '{"ok":true,"fail":false,"empty":null,"note":"it'\''s"}'`;
   const parsed = parseCurl(cmd);
   assert.ok(parsed);
@@ -58,17 +56,6 @@ test('curlParser preserves -b cookies in headers, escapes single quotes, and emi
   const cleanCurl = formatAsCleanCurl(parsed);
   assert.ok(cleanCurl.includes(`-H 'Cookie: sid=abc; theme=dark'`));
   assert.ok(cleanCurl.includes(`it'\\''s`));
-
-  const fetchCode = generateFetchCode(parsed);
-  assert.ok(fetchCode.includes('"Cookie": "sid=abc; theme=dark"'));
-
-  const pyCode = generatePythonCode(parsed);
-  assert.ok(pyCode.includes('"ok": True'));
-  assert.ok(pyCode.includes('"fail": False'));
-  assert.ok(pyCode.includes('"empty": None'));
-  assert.ok(!pyCode.includes(': true'));
-  assert.ok(!pyCode.includes(': false'));
-  assert.ok(!pyCode.includes(': null'));
 });
 
 test('sqlRule avoids English prose false positives while formatting real SQL', () => {

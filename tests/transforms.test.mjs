@@ -11,7 +11,7 @@ import { urlRule } from '../src/utils/transforms/rules/urlRule.js';
 import {
   isCurlCommand,
   parseCurl,
-  generateFetchCode,
+  formatAsCleanCurl,
 } from '../src/utils/curlParser.js';
 
 test('terminal rule cleans shell prompts without corrupting Markdown headings', () => {
@@ -51,7 +51,7 @@ test('resolveMatchingTransforms returns prioritized matches and handles empty in
   }
 });
 
-test('curlParser parses POST JSON request with headers and generates fetch code', () => {
+test('curlParser parses POST JSON request with headers and formats clean cURL', () => {
   const cmd = `curl -X POST 'https://api.example.com/v1/items' -H 'Authorization: Bearer tok123' -H 'Content-Type: application/json' -d '{"title":"demo"}'`;
   assert.equal(isCurlCommand(cmd), true);
 
@@ -63,7 +63,7 @@ test('curlParser parses POST JSON request with headers and generates fetch code'
   assert.equal(parsed.bearerToken, 'tok123');
   assert.ok(parsed.headers.some((h) => h.name.toLowerCase() === 'authorization'));
 
-  const fetchCode = generateFetchCode(parsed);
-  assert.ok(fetchCode.includes('https://api.example.com/v1/items'));
-  assert.ok(fetchCode.includes('POST'));
+  const cleanCurl = formatAsCleanCurl(parsed);
+  assert.ok(cleanCurl.includes('https://api.example.com/v1/items'));
+  assert.ok(cleanCurl.includes('curl -X POST'));
 });

@@ -187,7 +187,7 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         return { screenshot: shot };
       });
 
-      await runCheck(results, 'content(800x600): copied cURL -> CurlBox parser, POST badge & runner toggle', async () => {
+      await runCheck(results, 'content(800x600): copied cURL -> distilled CurlBox (no runner/codegen, one-click Token copy)', async () => {
         await pushClipboardItem(page, {
           id: 'live_copy_curl_1',
           type_: 'text',
@@ -198,20 +198,36 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         await openTopCardPreview(page);
         await page.waitForSelector('.curl-box', { timeout: 8000 });
         await page.waitForTimeout(200);
-        const methodText = (await page.locator('.curl-method-badge').first().innerText()).trim();
-        if (methodText !== 'POST') throw new Error(`Expected CurlBox POST badge, got ${methodText}`);
+        const curlSummary = await page.evaluate(() => ({
+          methodText: document.querySelector('.curl-method-badge')?.textContent?.trim() || '',
+          actionCount: document.querySelectorAll('.curl-action-btn').length,
+          hasRunner: Boolean(document.querySelector('.curl-runner')),
+          actionTexts: Array.from(document.querySelectorAll('.curl-action-btn')).map((b) => b.textContent?.trim()),
+        }));
+        if (
+          curlSummary.methodText !== 'POST'
+          || curlSummary.hasRunner
+          || curlSummary.actionCount !== 4
+          || curlSummary.actionTexts.some((t) => /Fetch|Python/i.test(t || ''))
+        ) {
+          throw new Error(`Unexpected distilled CurlBox state: ${JSON.stringify(curlSummary)}`);
+        }
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-curl-preview');
 
-        // Toggle inline cURL runner
-        await page.locator('.curl-action-btn.primary').first().click();
-        await page.waitForSelector('.curl-runner', { timeout: 5000 });
+        // Verify one-click Bearer Token extraction works cleanly
+        const beforeCopied = (await getCopiedRecords(page)).length;
+        await page.locator('.curl-action-btn').nth(1).click();
         await page.waitForTimeout(180);
-        assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-curl-runner');
+        const afterCopied = await getCopiedRecords(page);
+        const lastCopied = afterCopied[afterCopied.length - 1];
+        if (afterCopied.length <= beforeCopied || lastCopied?.text !== 'smoke-tok') {
+          throw new Error(`Expected Token extract to copy "smoke-tok", got: ${JSON.stringify(lastCopied)}`);
+        }
 
         const shot = path.join(outputDir, '19-normal-800x600-curl-preview.png');
         await page.screenshot({ path: shot });
         await dismissActiveOverlays(page);
-        return { methodText, screenshot: shot };
+        return { curlSummary, screenshot: shot };
       });
 
       await runCheck(results, 'content(800x600): copied Markdown -> rendered MarkdownView heading & table', async () => {
@@ -234,7 +250,7 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         return { hasTable, screenshot: shot };
       });
 
-      await runCheck(results, 'content(800x600): copied Folder -> FilePreview directory listing, drill-down & Back', async () => {
+      await runCheck(results, 'content(800x600): copied Folder -> lightweight FilePreview row (no directory explorer)', async () => {
         await pushClipboardItem(page, {
           id: 'live_copy_folder_1',
           type_: 'file',
@@ -243,33 +259,25 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         });
 
         await openTopCardPreview(page);
-        await page.waitForSelector('.directory-items .directory-item', { timeout: 6000 });
-        assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-folder-preview');
-
-        // Drill into "src" subfolder (FilePreview uses 220ms click debounce to distinguish double-click open)
-        await page.locator('.directory-item-folder').first().click();
-        await page.waitForTimeout(420);
-        const pathAfterDrill = (await page.locator('.directory-nav-path-value').innerText()).trim();
-        if (!pathAfterDrill.endsWith('/src')) {
-          throw new Error(`Expected subfolder drill-down to /src, got: ${pathAfterDrill}`);
+        await page.waitForSelector('.file-preview-item .file-preview-row', { timeout: 6000 });
+        await page.waitForTimeout(200);
+        const folderSummary = await page.evaluate(() => ({
+          name: document.querySelector('.file-preview-name')?.textContent?.trim() || '',
+          hasDirListing: Boolean(document.querySelector('.directory-items')),
+          actionCount: document.querySelectorAll('.file-preview-action-btn').length,
+        }));
+        if (folderSummary.name !== 'workspace' || folderSummary.hasDirListing || folderSummary.actionCount !== 3) {
+          throw new Error(`Unexpected folder list preview: ${JSON.stringify(folderSummary)}`);
         }
+        assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-folder-preview');
 
         const shot = path.join(outputDir, '21-normal-800x600-folder-preview.png');
         await page.screenshot({ path: shot });
-
-        // Navigate back to parent directory
-        await page.locator('.directory-nav-back').click();
-        await page.waitForTimeout(260);
-        const pathAfterBack = (await page.locator('.directory-nav-path-value').innerText()).trim();
-        if (!pathAfterBack.endsWith('/workspace')) {
-          throw new Error(`Expected directory Back to /workspace, got: ${pathAfterBack}`);
-        }
-
         await dismissActiveOverlays(page);
-        return { pathAfterDrill, pathAfterBack, screenshot: shot };
+        return { folderSummary, screenshot: shot };
       });
 
-      await runCheck(results, 'content(800x600): copied PDF -> real pdfjs-dist + pdf.worker.min.mjs canvas render', async () => {
+      await runCheck(results, 'content(800x600): copied PDF & Single Text File -> no PDF canvas, auto-expanded 4KB text peek', async () => {
         await pushClipboardItem(page, {
           id: 'live_copy_pdf_1',
           type_: 'file',
@@ -278,27 +286,44 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         });
 
         await openTopCardPreview(page);
-        await page.waitForSelector('.pdf-preview canvas, .file-preview-body canvas', { timeout: 10000 });
-        // Wait for pdf.js async page render to populate canvas dimensions
-        await page.waitForFunction(() => {
-          const c = document.querySelector('.pdf-preview canvas, .file-preview-body canvas');
-          return Boolean(c && c.width > 50 && c.height > 50);
-        }, { timeout: 10000 });
+        await page.waitForSelector('.file-preview-item .file-preview-row', { timeout: 6000 });
         await page.waitForTimeout(200);
-
-        const canvasSize = await page.evaluate(() => {
-          const c = document.querySelector('.pdf-preview canvas, .file-preview-body canvas');
-          return c ? { width: c.width, height: c.height } : null;
-        });
+        const pdfSummary = await page.evaluate(() => ({
+          name: document.querySelector('.file-preview-name')?.textContent?.trim() || '',
+          ext: document.querySelector('.file-preview-ext')?.textContent?.trim()?.toLowerCase() || '',
+          hasCanvas: Boolean(document.querySelector('.file-preview-item canvas')),
+          hasTextPeek: Boolean(document.querySelector('.file-preview-text')),
+        }));
+        if (pdfSummary.name !== 'report.pdf' || pdfSummary.ext !== 'pdf' || pdfSummary.hasCanvas || pdfSummary.hasTextPeek) {
+          throw new Error(`Unexpected PDF file preview: ${JSON.stringify(pdfSummary)}`);
+        }
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-pdf-preview');
 
         const shot = path.join(outputDir, '22-normal-800x600-pdf-preview.png');
         await page.screenshot({ path: shot });
         await dismissActiveOverlays(page);
-        return { canvasSize, screenshot: shot };
+
+        await pushClipboardItem(page, {
+          id: 'live_copy_textfile_1',
+          type_: 'file',
+          content: '/mock/files/config.json',
+          source_app: 'explorer.exe',
+        });
+        await openTopCardPreview(page);
+        await page.waitForSelector('.file-preview-text', { timeout: 6000 });
+        const textPeekSummary = await page.evaluate(() => ({
+          text: document.querySelector('.file-preview-text')?.textContent || '',
+          hasTruncatedBadge: Boolean(document.querySelector('.file-preview-text-truncated')),
+        }));
+        if (!textPeekSummary.text.includes('"qollect"') || !textPeekSummary.hasTruncatedBadge) {
+          throw new Error(`Unexpected single text-file peek: ${JSON.stringify(textPeekSummary)}`);
+        }
+        assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-textfile-preview');
+        await dismissActiveOverlays(page);
+        return { pdfSummary, textPeekSummary, screenshot: shot };
       });
 
-      await runCheck(results, 'content(800x600): copied Multi-File bundle (MD + truncated JSON + IMG + Audio + Video + Binary + Missing)', async () => {
+      await runCheck(results, 'content(800x600): copied Multi-File bundle -> uniform lightweight rows, no inline media/text dumps, missing badge', async () => {
         const multiFiles = [
           '/mock/files/README.md',
           '/mock/files/config.json',
@@ -318,29 +343,25 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
 
         await openTopCardPreview(page);
         await page.waitForSelector('.file-preview-item', { timeout: 6000 });
-        await page.waitForTimeout(350);
+        await page.waitForTimeout(300);
 
         const summary = await page.evaluate(() => ({
           itemCount: document.querySelectorAll('.file-preview-item').length,
-          hasMarkdown: Boolean(document.querySelector('.file-preview-markdown-wrapper')),
-          hasTruncatedNotice: Boolean(document.querySelector('.file-preview-text-truncated')),
-          hasImage: Boolean(document.querySelector('.file-preview-body img')),
-          hasAudio: Boolean(document.querySelector('.file-preview-body audio')),
-          hasVideo: Boolean(document.querySelector('.file-preview-body video')),
-          hasBinary: Boolean(document.querySelector('.file-preview-binary')),
-          hasError: Boolean(document.querySelector('.file-preview-error')),
+          missingCount: document.querySelectorAll('.file-preview-item.is-missing').length,
+          hasTextPeek: Boolean(document.querySelector('.file-preview-text')),
+          hasImage: Boolean(document.querySelector('.file-preview-item img')),
+          hasAudio: Boolean(document.querySelector('.file-preview-item audio')),
+          hasVideo: Boolean(document.querySelector('.file-preview-item video')),
         }));
         if (
           summary.itemCount !== 7
-          || !summary.hasMarkdown
-          || !summary.hasTruncatedNotice
-          || !summary.hasImage
-          || !summary.hasAudio
-          || !summary.hasVideo
-          || !summary.hasBinary
-          || !summary.hasError
+          || summary.missingCount !== 1
+          || summary.hasTextPeek
+          || summary.hasImage
+          || summary.hasAudio
+          || summary.hasVideo
         ) {
-          throw new Error(`Multi-file preview incomplete: ${JSON.stringify(summary)}`);
+          throw new Error(`Multi-file preview mismatch: ${JSON.stringify(summary)}`);
         }
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'normal-multifile-preview');
 
@@ -488,8 +509,8 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         return { curlShot };
       });
 
-      await runCheck(results, 'content(320x450): Mini Folder drill-down, PDF canvas & Multi-File bundle fit 320px', async () => {
-        // 1) Folder + drill-down
+      await runCheck(results, 'content(320x450): Mini Folder, single text peek (collapsed by default) & Multi-File bundle fit 320px', async () => {
+        // 1) Folder lightweight row
         await pushClipboardItem(page, {
           id: 'mini_copy_folder_1',
           type_: 'file',
@@ -497,27 +518,28 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
           source_app: 'explorer.exe',
         });
         await openTopCardPreview(page);
-        await page.waitForSelector('.directory-items .directory-item', { timeout: 6000 });
+        await page.waitForSelector('.file-preview-item .file-preview-row', { timeout: 6000 });
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'mini-folder-preview');
-        await page.locator('.directory-item-folder').first().click();
-        await page.waitForTimeout(420);
         const folderShot = path.join(outputDir, '26-mini-320x450-folder-preview.png');
         await page.screenshot({ path: folderShot });
         await dismissActiveOverlays(page);
 
-        // 2) PDF canvas in Mini 320x450
+        // 2) Single text file in Mini 320x450 -> collapsed by default, expandable on click
         await pushClipboardItem(page, {
-          id: 'mini_copy_pdf_1',
+          id: 'mini_copy_textfile_1',
           type_: 'file',
-          content: '/mock/files/report.pdf',
+          content: '/mock/files/config.json',
           source_app: 'explorer.exe',
         });
         await openTopCardPreview(page);
-        await page.waitForFunction(() => {
-          const c = document.querySelector('.pdf-preview canvas, .file-preview-body canvas');
-          return Boolean(c && c.width > 50 && c.height > 50);
-        }, { timeout: 10000 });
-        assertNoOverflow(await measureViewportOverflow(page), viewport, 'mini-pdf-preview');
+        await page.waitForSelector('.file-preview-text-toggle', { timeout: 6000 });
+        const collapsedBeforeClick = (await page.locator('.file-preview-text').count()) === 0;
+        if (!collapsedBeforeClick) {
+          throw new Error('Expected Mini single-text-file 4KB peek to be collapsed by default');
+        }
+        await page.locator('.file-preview-text-toggle').click();
+        await page.waitForSelector('.file-preview-text', { timeout: 4000 });
+        assertNoOverflow(await measureViewportOverflow(page), viewport, 'mini-textfile-preview');
         await dismissActiveOverlays(page);
 
         // 3) Multi-file bundle in Mini 320x450
@@ -529,14 +551,14 @@ export async function runContentTypesAndCopySuite({ browser, baseUrl, appVersion
         });
         await openTopCardPreview(page);
         await page.waitForSelector('.file-preview-item', { timeout: 6000 });
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(250);
         const fileCount = await page.locator('.file-preview-item').count();
         if (fileCount !== 5) throw new Error(`Expected 5 file preview items in Mini, got ${fileCount}`);
         assertNoOverflow(await measureViewportOverflow(page), viewport, 'mini-multifile-preview');
         const multiShot = path.join(outputDir, '27-mini-320x450-multifile-preview.png');
         await page.screenshot({ path: multiShot });
         await dismissActiveOverlays(page);
-        return { fileCount, folderShot, multiShot };
+        return { fileCount, collapsedBeforeClick, folderShot, multiShot };
       });
 
       await runCheck(results, 'content(320x450): Mini double-click copy IPC, keyboard F2 & zero runtime errors', async () => {

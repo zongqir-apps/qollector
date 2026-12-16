@@ -1,11 +1,11 @@
 import { lazy, memo, Suspense } from 'react';
-import { FileText, Folder, Link } from 'lucide-react';
+import { Link } from 'lucide-react';
 import { getFileName } from '../../utils/formatters';
 import { getImageThumbnail } from '../../utils/imageHelpers';
 import {
   CardTranslatedBadge,
   CardTruncationBanner,
-  FileIconLazy,
+  FileTypeIcon,
   getFileExtension,
   isFolderPath,
   preventActionDrag,
@@ -74,15 +74,9 @@ function CardContentBody({
           const ext = getFileExtension(name);
           return (
             <div key={`${filePath}-${idx}`} className={`${prefix}-file-item panel-card-file-item`}>
-              {isFolder ? (
-                <Folder size={14} className={`${fileIconClass} file-icon-folder`} />
-              ) : (
-                <Suspense fallback={<FileText size={14} className={fileIconClass} />}>
-                  <span className={fileIconClass}>
-                    <FileIconLazy extension={ext} />
-                  </span>
-                </Suspense>
-              )}
+              <span className={fileIconClass}>
+                <FileTypeIcon extension={ext} isDirectory={isFolder} size={14} />
+              </span>
               <span className={fileNameClass} title={name}>{name}</span>
               {!isFolder && ext && <span className={fileExtClass}>{ext}</span>}
             </div>

@@ -1,8 +1,6 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 
-const MARKDOWN_EXT_REGEX = /\.(?:md|markdown|mdown|mkdn)$/i;
-
 // Circuit breaker limit: 80KB max to avoid UI freeze on monstrous clipboard text
 export const MAX_MARKDOWN_RENDER_LENGTH = 80 * 1024;
 
@@ -76,16 +74,6 @@ const PURIFY_CONFIG = {
   FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', 'audio', 'video', 'source', 'picture', 'link', 'meta'],
   FORBID_ATTR: ['style', 'srcset', 'poster', 'background', 'ping'],
 };
-
-/**
- * Checks whether a given file path or file name corresponds to a Markdown document.
- */
-export function isMarkdownFile(filePathOrName) {
-  if (typeof filePathOrName !== 'string' || !filePathOrName.trim()) {
-    return false;
-  }
-  return MARKDOWN_EXT_REGEX.test(filePathOrName.trim());
-}
 
 /**
  * Checks whether text content is likely structured Markdown formatting.

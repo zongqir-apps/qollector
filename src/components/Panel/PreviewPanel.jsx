@@ -119,6 +119,7 @@ function PreviewPanelContent({ item }) {
   const itemsRevision = useAppStore((s) => s.itemsRevision);
   const openShareModal = useAppStore((s) => s.openShareModal);
   const historyStreamEnabled = useAppStore((s) => s.historyStreamEnabled);
+  const isMiniMode = useAppStore((s) => s.isMiniMode);
   const historyTagShortcutEnabled = useAppStore((s) => s.historyTagShortcutEnabled);
   const selectedItemCount = useAppStore((s) => s.selectedItemIds.length);
   const emailRelayConfig = useAppStore((s) => s.emailRelayConfig);
@@ -680,6 +681,7 @@ function PreviewPanelContent({ item }) {
             t={t}
             language={i18n.language}
             item={item}
+            isMiniMode={isMiniMode}
             previewBodyRef={previewBodyRef}
             noteSectionRef={noteSectionRef}
             contentSelectableRef={contentSelectableRef}

@@ -7,7 +7,6 @@ use crate::commands::drag_drop_commands::*;
 use crate::commands::email_commands::*;
 use crate::commands::export_commands::*;
 use crate::commands::general_commands::*;
-use crate::commands::http_commands::*;
 use crate::commands::input_access_probe_commands::*;
 use crate::commands::lock_commands::*;
 use crate::commands::mcp_commands::*;
@@ -888,7 +887,6 @@ pub fn run() {
             get_health_report,
             toggle_devtools,
             open_external_url,
-            send_http_request,
             has_lock_password,
             get_lock_status,
             lock_app,

@@ -1,5 +1,5 @@
 /**
- * cURL command detection, parsing, formatting, and code generation utilities.
+ * cURL command detection, parsing, and clean formatting utilities.
  */
 
 /**
@@ -505,7 +505,7 @@ export function parseCurl(curlText) {
   }
 
   // Extract Cookie and ensure -b/--cookie flags are materialized into headers
-  // so the runner, clean cURL, fetch(), and Python code all forward cookies.
+  // so clean cURL formatting and Cookie extraction both include them.
   const cookieStr = cookieParts.join('; ').trim();
   const existingCookieHeader = headers.find(h => h.name.toLowerCase() === 'cookie');
   if (cookieStr) {
@@ -541,34 +541,6 @@ const shellSingleQuote = (value) => (
   `'${String(value ?? '').replace(/'/g, "'\\''")}'`
 );
 
-const toPythonLiteral = (value, indent = 0) => {
-  if (value === null || value === undefined) return 'None';
-  if (value === true) return 'True';
-  if (value === false) return 'False';
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : 'None';
-  }
-  if (typeof value === 'string') {
-    return JSON.stringify(value);
-  }
-  const pad = ' '.repeat(indent);
-  const childPad = ' '.repeat(indent + 2);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    const items = value.map((item) => `${childPad}${toPythonLiteral(item, indent + 2)}`);
-    return `[\n${items.join(',\n')}\n${pad}]`;
-  }
-  if (typeof value === 'object') {
-    const entries = Object.entries(value);
-    if (entries.length === 0) return '{}';
-    const props = entries.map(
-      ([k, v]) => `${childPad}${JSON.stringify(k)}: ${toPythonLiteral(v, indent + 2)}`,
-    );
-    return `{\n${props.join(',\n')}\n${pad}}`;
-  }
-  return JSON.stringify(String(value));
-};
-
 /**
  * Formats a parsed cURL object into a clean, multi-line cURL command.
  * @param {object} parsed
@@ -596,105 +568,4 @@ export function formatAsCleanCurl(parsed) {
   }
 
   return lines.join(' \\\n');
-}
-
-/**
- * Generates JavaScript fetch() code from parsed cURL.
- * @param {object} parsed
- * @returns {string}
- */
-export function generateFetchCode(parsed) {
-  if (!parsed || !parsed.url) return '';
-
-  const options = {
-    method: parsed.method || 'GET',
-  };
-
-  if (parsed.headers && parsed.headers.length > 0) {
-    options.headers = {};
-    parsed.headers.forEach(h => {
-      if (Object.prototype.hasOwnProperty.call(options.headers, h.name)) {
-        const sep = h.name.toLowerCase() === 'cookie' ? '; ' : ', ';
-        options.headers[h.name] = `${options.headers[h.name]}${sep}${h.value}`;
-      } else {
-        options.headers[h.name] = h.value;
-      }
-    });
-  }
-
-  if (parsed.rawBody && !['GET', 'HEAD'].includes(parsed.method)) {
-    options.body = parsed.rawBody;
-  }
-
-  const optionsStr = JSON.stringify(options, null, 2);
-
-  return `fetch(${JSON.stringify(parsed.url)}, ${optionsStr})\n  .then(res => res.json())\n  .then(data => console.log(data))\n  .catch(err => console.error(err));`;
-}
-
-/**
- * Generates Python requests code from parsed cURL.
- * @param {object} parsed
- * @returns {string}
- */
-export function generatePythonCode(parsed) {
-  if (!parsed || !parsed.url) return '';
-
-  const lines = ['import requests'];
-  lines.push(`url = ${JSON.stringify(parsed.url)}`);
-
-  if (parsed.headers && parsed.headers.length > 0) {
-    const headersObj = {};
-    parsed.headers.forEach(h => {
-      if (Object.prototype.hasOwnProperty.call(headersObj, h.name)) {
-        const sep = h.name.toLowerCase() === 'cookie' ? '; ' : ', ';
-        headersObj[h.name] = `${headersObj[h.name]}${sep}${h.value}`;
-      } else {
-        headersObj[h.name] = h.value;
-      }
-    });
-    lines.push(`headers = ${toPythonLiteral(headersObj)}`);
-  } else {
-    lines.push('headers = {}');
-  }
-
-  const STANDARD_PY_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
-  const rawMethod = String(parsed.method || 'GET').trim().toUpperCase() || 'GET';
-  const method = rawMethod.toLowerCase();
-  const buildRequestsCall = (extraArgs = '') => {
-    const suffix = extraArgs ? `, ${extraArgs}` : '';
-    if (STANDARD_PY_METHODS.has(method)) {
-      return `response = requests.${method}(url, headers=headers${suffix})`;
-    }
-    return `response = requests.request(${JSON.stringify(rawMethod)}, url, headers=headers${suffix})`;
-  };
-
-  if (parsed.rawBody && !['get', 'head'].includes(method)) {
-    if (parsed.isJsonBody) {
-      let jsonVal = null;
-      let parsedOk = false;
-      try {
-        jsonVal = JSON.parse(parsed.rawBody);
-        parsedOk = true;
-      } catch {
-        parsedOk = false;
-      }
-      if (parsedOk) {
-        lines.push(`data = ${toPythonLiteral(jsonVal)}`);
-        lines.push(buildRequestsCall('json=data'));
-      } else {
-        lines.push(`data = ${JSON.stringify(parsed.rawBody)}`);
-        lines.push(buildRequestsCall('data=data'));
-      }
-    } else {
-      lines.push(`data = ${JSON.stringify(parsed.rawBody)}`);
-      lines.push(buildRequestsCall('data=data'));
-    }
-  } else {
-    lines.push(buildRequestsCall());
-  }
-
-  lines.push('print(response.status_code)');
-  lines.push('print(response.text)');
-
-  return lines.join('\n');
 }

@@ -14,13 +14,37 @@ test('vite.config.js never exposes bare TAURI_ envPrefix (prevents bundling sign
   assert.match(source, /['"]TAURI_ENV_['"]/);
 });
 
-test('PdfPreview uses minified pdf.worker.min.mjs asset', () => {
-  const source = fs.readFileSync(
-    path.resolve('src/components/Panel/PdfPreview.jsx'),
+test('FilePreview slimming removes PdfPreview, pdfjs-dist, react-file-icon, directory browsing, and dynamic asset scope expansion', () => {
+  assert.equal(fs.existsSync(path.resolve('src/components/Panel/PdfPreview.jsx')), false);
+
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+  assert.equal(pkg.dependencies?.['pdfjs-dist'], undefined);
+  assert.equal(pkg.dependencies?.['react-file-icon'], undefined);
+
+  const viteConfig = fs.readFileSync(path.resolve('vite.config.js'), 'utf8');
+  assert.doesNotMatch(viteConfig, /pdfjs-dist|vendor-pdf/);
+
+  const rustCommands = fs.readFileSync(
+    path.resolve('src-tauri/src/commands/clipboard_commands.rs'),
     'utf8',
   );
-  assert.match(source, /pdf\.worker\.min\.mjs/);
-  assert.doesNotMatch(source, /pdf\.worker\.mjs/);
+  assert.doesNotMatch(rustCommands, /asset_protocol_scope\(\)\.allow_file/);
+  assert.doesNotMatch(rustCommands, /std::fs::read_dir/);
+  assert.match(rustCommands, /const TEXT_PREVIEW_BYTES:\s*usize\s*=\s*4096;/);
+  assert.match(rustCommands, /const MAX_TEXT_READ:\s*u64\s*=\s*1024 \* 1024;/);
+});
+
+test('CurlBox distillation removes HTTP runner, http_commands.rs, and Fetch/Python codegen', () => {
+  assert.equal(fs.existsSync(path.resolve('src-tauri/src/commands/http_commands.rs')), false);
+
+  const bootstrap = fs.readFileSync(path.resolve('src-tauri/src/app_bootstrap.rs'), 'utf8');
+  assert.doesNotMatch(bootstrap, /http_commands|send_http_request/);
+
+  const curlBox = fs.readFileSync(path.resolve('src/components/CurlBox/CurlBox.jsx'), 'utf8');
+  assert.doesNotMatch(curlBox, /send_http_request|curl-runner|generateFetchCode|generatePythonCode/);
+
+  const curlParser = fs.readFileSync(path.resolve('src/utils/curlParser.js'), 'utf8');
+  assert.doesNotMatch(curlParser, /generateFetchCode|generatePythonCode|toPythonLiteral/);
 });
 
 test('QuickNotePopover and popover backdrop have full-screen non-collapsed dimensions', () => {
@@ -310,16 +334,12 @@ test('Playwright smoke discoveries: preview overlay above header, fit-content al
   );
 });
 
-test('PreviewPanel & FilePreview declutter: no compact radius brackets, borderless embedded markdown, no double footer lines, and directory item count instead of 0 B', () => {
+test('PreviewPanel & FilePreview declutter: no compact radius brackets, no double footer lines, and lightweight file list with 4KB text peek', () => {
   const previewCss = fs.readFileSync(path.resolve('src/styles/preview.css'), 'utf8');
-  const filePreviewCss = fs.readFileSync(path.resolve('src/components/Panel/FilePreview.css'), 'utf8');
   const filePreviewJsx = fs.readFileSync(path.resolve('src/components/Panel/FilePreview.jsx'), 'utf8');
   const headerNavJsx = fs.readFileSync(path.resolve('src/components/Panel/PreviewHeaderNav.jsx'), 'utf8');
 
-  assert.match(
-    previewCss,
-    /\.file-preview-markdown-wrapper\s*\{[^}]*border:\s*none;/s,
-  );
+  assert.doesNotMatch(previewCss, /\.file-preview-markdown-wrapper/);
   assert.doesNotMatch(
     previewCss,
     /\.density-compact\s+\.preview-tags-section,\s*\.density-compact\s+\.preview-note-section,\s*\.density-compact\s+\.preview-meta,\s*\.density-compact\s+\.preview-toolbar\s*\{[^}]*border-radius:/s,
@@ -332,10 +352,9 @@ test('PreviewPanel & FilePreview declutter: no compact radius brackets, borderle
     previewCss,
     /\.preview-meta,\s*\.density-compact\s+\.preview-meta\s*\{[^}]*border-top:/s,
   );
-  assert.match(
-    filePreviewCss,
-    /\.file-preview-header\s*\{[^}]*border-bottom:\s*none;/s,
-  );
-  assert.match(filePreviewJsx, /filePreview\.itemCount/);
+  assert.doesNotMatch(filePreviewJsx, /MarkdownView|PdfPreview|<audio|<video|directory_items/);
+  assert.match(filePreviewJsx, /includeTextPreview:\s*allowTextPeek/);
+  assert.match(filePreviewJsx, /filePreview\.folderLabel/);
+  assert.match(filePreviewJsx, /filePreview\.expandTextPeek/);
   assert.match(headerNavJsx, /preview-tags-section \$\{isTagsEmpty \? 'is-empty' : ''\}/);
 });

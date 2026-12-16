@@ -77,6 +77,7 @@ function PreviewContentBody({
   t,
   language,
   item,
+  isMiniMode = false,
   previewBodyRef,
   noteSectionRef,
   contentSelectableRef,
@@ -351,17 +352,23 @@ function PreviewContentBody({
 
     if (item.type_ === 'file') {
       const files = getFileList(item.content);
+      const allowTextPeek = files.length === 1;
       return (
         <div
           ref={contentSelectableRef}
           className="preview-file-content"
-          onDoubleClick={onContentDoubleClick}
           onKeyDown={onContentKeyDown}
           tabIndex={0}
-          title={t('item.doubleClickToOpen')}
         >
           {files.map((path, idx) => (
-            <FilePreviewItem key={`${path.trim()}-${idx}`} filePath={path.trim()} />
+            <FilePreviewItem
+              key={`${path.trim()}-${idx}`}
+              filePath={path.trim()}
+              allowTextPeek={allowTextPeek}
+              isMiniMode={isMiniMode}
+              onCopyPath={(pathText) => onCopyPlainText(pathText, 'preview')}
+              showToast={showPreviewToast}
+            />
           ))}
         </div>
       );

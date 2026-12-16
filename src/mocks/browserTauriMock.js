@@ -142,166 +142,117 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
     return defaultMockItems;
   };
 
-  const buildMinimalPdfDataUrl = () => {
-    const objs = [
-      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 220] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
-      '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-      '5 0 obj\n<< /Length 74 >>\nstream\nBT /F1 18 Tf 28 150 Td (Qollect PDF Preview Smoke) Tj 0 -30 Td (v0.8.0 OK) Tj ET\nendstream\nendobj\n',
-    ];
-    let pdf = '%PDF-1.4\n';
-    const offsets = [0];
-    for (const obj of objs) {
-      offsets.push(pdf.length);
-      pdf += obj;
-    }
-    const xrefPos = pdf.length;
-    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-    for (let i = 1; i < offsets.length; i += 1) {
-      pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-    }
-    pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
-    return `data:application/pdf;base64,${btoa(pdf)}`;
-  };
-
   const MOCK_SCREENSHOT_SVG = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#7C3AED"/></linearGradient></defs><rect width="640" height="360" rx="16" fill="url(#g)"/><rect x="32" y="32" width="576" height="296" rx="12" fill="#0F172A" fill-opacity="0.72"/><text x="64" y="128" fill="#FFFFFF" font-family="sans-serif" font-size="30" font-weight="700">Qollect Image &amp; OCR Preview</text><text x="64" y="182" fill="#CBD5E1" font-family="monospace" font-size="20">Screenshot 640x360 · OCR Verified</text><rect x="64" y="220" width="220" height="44" rx="8" fill="#38BDF8"/><text x="92" y="249" fill="#0F172A" font-family="sans-serif" font-size="18" font-weight="700">READY FOR COPY</text></svg>',
   )}`;
-  const MOCK_PDF_DATA_URL = buildMinimalPdfDataUrl();
-  // Tiny valid silent WAV (44-byte header + 4 samples) so <audio> loads with zero 404/media errors
-  const MOCK_AUDIO_DATA_URL = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-  const MOCK_VIDEO_DATA_URL = 'data:video/mp4;base64,';
 
   const mockConvertFileSrc = (rawPath) => {
     const p = String(rawPath || '');
     if (p.startsWith('data:') || p.startsWith('blob:') || p.startsWith('http')) return p;
-    if (p.endsWith('.pdf')) return MOCK_PDF_DATA_URL;
-    if (p.endsWith('.mp3') || p.endsWith('.wav')) return MOCK_AUDIO_DATA_URL;
-    if (p.endsWith('.mp4') || p.endsWith('.webm')) return MOCK_VIDEO_DATA_URL;
     if (p.includes('/mock/images/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(p)) {
       return MOCK_SCREENSHOT_SVG;
     }
     return p;
   };
 
-  const mockPreviewFile = (filePath) => {
+  const mockPreviewFile = (filePath, includeTextPreview = false) => {
     const p = String(filePath || '').trim();
+    const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/);
+    const fileName = parts[parts.length - 1] || p;
+    const parentDir = parts.slice(0, -1).join('/');
+    const dotIdx = fileName.lastIndexOf('.');
+    const ext = dotIdx > 0 ? fileName.slice(dotIdx + 1).toLowerCase() : '';
+
     if (p.endsWith('missing.txt')) {
-      throw new Error('File not found');
-    }
-    if (p === '/mock/folders/workspace') {
       return {
-        preview_type: 'directory',
+        exists: false,
         file_path: p,
-        file_name: 'workspace',
+        file_name: fileName,
+        parent_dir: parentDir,
+        extension: ext,
         file_size: 0,
+        is_directory: false,
+        is_text_file: false,
         text_content: null,
         text_truncated: false,
-        is_directory: true,
-        directory_items: [
-          { name: 'src', path: '/mock/folders/workspace/src', is_directory: true, size: 0, extension: '' },
-          { name: 'README.md', path: '/mock/files/README.md', is_directory: false, size: 1840, extension: 'md' },
-          { name: 'config.json', path: '/mock/files/config.json', is_directory: false, size: 71200, extension: 'json' },
-        ],
       };
     }
-    if (p === '/mock/folders/workspace/src') {
+    if (p.startsWith('/mock/folders/')) {
       return {
-        preview_type: 'directory',
+        exists: true,
         file_path: p,
-        file_name: 'src',
+        file_name: fileName,
+        parent_dir: parentDir,
+        extension: '',
         file_size: 0,
+        is_directory: true,
+        is_text_file: false,
         text_content: null,
         text_truncated: false,
-        is_directory: true,
-        directory_items: [
-          { name: 'App.jsx', path: '/mock/files/config.json', is_directory: false, size: 12480, extension: 'jsx' },
-          { name: 'main.jsx', path: '/mock/files/README.md', is_directory: false, size: 2380, extension: 'jsx' },
-        ],
       };
     }
-    if (p.endsWith('.pdf')) {
+    if (ext === 'pdf') {
       return {
-        preview_type: 'pdf',
+        exists: true,
         file_path: p,
-        file_name: p.split(/[\\/]/).pop() || 'report.pdf',
+        file_name: fileName,
+        parent_dir: parentDir,
+        extension: 'pdf',
         file_size: 24576,
+        is_directory: false,
+        is_text_file: false,
         text_content: null,
         text_truncated: false,
-        is_directory: false,
-        directory_items: null,
       };
     }
-    if (p.endsWith('.md')) {
+    if (ext === 'md') {
       return {
-        preview_type: 'text',
+        exists: true,
         file_path: p,
-        file_name: p.split(/[\\/]/).pop() || 'README.md',
+        file_name: fileName,
+        parent_dir: parentDir,
+        extension: 'md',
         file_size: 1840,
-        text_content: '# Qollect 文件预览\n\n支持 **Markdown 渲染**、代码片段与目录钻取。\n\n- 列表项 A\n- 列表项 B',
-        text_truncated: false,
         is_directory: false,
-        directory_items: null,
+        is_text_file: true,
+        text_content: includeTextPreview
+          ? '# Qollect 文件摘录\n\n轻量纯文本 4KB 速览，不再内嵌文件浏览器。\n\n- 列表项 A\n- 列表项 B'
+          : null,
+        text_truncated: false,
       };
     }
-    if (p.endsWith('.json') || p.endsWith('.txt')) {
+    if (ext === 'json' || ext === 'txt' || ext === 'log') {
       return {
-        preview_type: 'text',
+        exists: true,
         file_path: p,
-        file_name: p.split(/[\\/]/).pop() || 'config.json',
+        file_name: fileName,
+        parent_dir: parentDir,
+        extension: ext,
         file_size: 71200,
-        text_content: '{\n  "service": "qollect",\n  "version": "0.8.0",\n  "schema": 13\n}',
-        text_truncated: true,
         is_directory: false,
-        directory_items: null,
+        is_text_file: true,
+        text_content: includeTextPreview
+          ? '{\n  "service": "qollect",\n  "version": "0.8.1",\n  "schema": 13\n}'
+          : null,
+        text_truncated: Boolean(includeTextPreview),
       };
     }
-    if (/\.(png|jpe?g|webp|gif|svg)$/i.test(p)) {
-      return {
-        preview_type: 'image',
-        file_path: p,
-        file_name: p.split(/[\\/]/).pop() || 'photo.png',
-        file_size: 158400,
-        text_content: null,
-        text_truncated: false,
-        is_directory: false,
-        directory_items: null,
-      };
-    }
-    if (/\.(mp3|wav)$/i.test(p)) {
-      return {
-        preview_type: 'audio',
-        file_path: p,
-        file_name: p.split(/[\\/]/).pop() || 'demo.mp3',
-        file_size: 482000,
-        text_content: null,
-        text_truncated: false,
-        is_directory: false,
-        directory_items: null,
-      };
-    }
-    if (/\.(mp4|webm)$/i.test(p)) {
-      return {
-        preview_type: 'video',
-        file_path: p,
-        file_name: p.split(/[\\/]/).pop() || 'clip.mp4',
-        file_size: 2450000,
-        text_content: null,
-        text_truncated: false,
-        is_directory: false,
-        directory_items: null,
-      };
-    }
+    const sizeByExt = {
+      png: 158400,
+      mp3: 482000,
+      mp4: 2450000,
+    };
     return {
-      preview_type: 'binary',
+      exists: true,
       file_path: p,
-      file_name: p.split(/[\\/]/).pop() || 'archive.bin',
-      file_size: 1048576,
+      file_name: fileName,
+      parent_dir: parentDir,
+      extension: ext,
+      file_size: sizeByExt[ext] || 1048576,
+      is_directory: false,
+      is_text_file: false,
       text_content: null,
       text_truncated: false,
-      is_directory: false,
-      directory_items: null,
     };
   };
 
@@ -501,7 +452,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       }
 
       case 'preview_file':
-        return mockPreviewFile(args.filePath);
+        return mockPreviewFile(args.filePath, Boolean(args.includeTextPreview));
 
       case 'open_file_path':
       case 'reveal_file_path':
@@ -540,7 +491,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'get_health_report':
         return {
           generated_at_utc: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC',
-          app_version: '0.8.0',
+          app_version: '0.8.1',
           os: 'windows',
           arch: 'x86_64',
           pid: 12345,
@@ -691,7 +642,7 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
         return false;
 
       case 'plugin:app|version':
-        return '0.8.0';
+        return '0.8.1';
 
       case 'plugin:event|listen': {
         const eventName = args.event;

@@ -8,11 +8,6 @@ declare module 'pinyin-match' {
   };
   export default PinyinMatch;
 }
-declare module 'react-file-icon' {
-  import type { ComponentType } from 'react';
-  export const FileIcon: ComponentType<Record<string, any>>;
-  export const defaultStyles: Record<string, Record<string, any>>;
-}
 
 interface Navigator {
   userAgentData?: {

@@ -12,7 +12,6 @@ import {
   parseCurl,
   tokenizeShellCommand,
   formatAsCleanCurl,
-  generatePythonCode,
 } from '../src/utils/curlParser.js';
 import { pathRule } from '../src/utils/transforms/rules/pathRule.js';
 import { renderMarkdownToHtml } from '../src/utils/markdownRenderer.js';
@@ -215,15 +214,10 @@ test('curlParser preserves Bash literal ^ and \\d, parses attached short flags, 
   assert.equal(parsed.headers.find((h) => h.name === 'Referer')?.value, 'https://ref.test');
   assert.equal(parsed.rawBody, 'raw=1');
 
-  const pyCode = generatePythonCode(parsed);
-  assert.ok(pyCode.includes('requests.request("PROPFIND"'), `unexpected python output:\n${pyCode}`);
-
   const injected = parseCurl('curl -X "POST;rm -rf /" https://api.example.com/x');
   assert.ok(injected);
   const clean = formatAsCleanCurl(injected);
   assert.ok(clean.includes(`curl -X 'POST;RM -RF /'`), `expected quoted method, got: ${clean}`);
-  const injectedPy = generatePythonCode(injected);
-  assert.ok(injectedPy.includes('requests.request("POST;RM -RF /"'));
 });
 
 test('pathRule anchors drive boundaries without corrupting identifier prefixes', () => {

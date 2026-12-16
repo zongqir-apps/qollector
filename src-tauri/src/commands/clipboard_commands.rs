@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
 use tauri::Manager;
 use tauri::State;
 
@@ -811,61 +812,62 @@ fn reveal_path_in_explorer(path: &Path) -> Result<(), String> {
 }
 
 #[derive(Serialize)]
-pub struct DirectoryItem {
-    pub name: String,
-    pub path: String,
-    pub is_directory: bool,
-    pub size: u64,
-    pub extension: String,
-}
-
-#[derive(Serialize)]
 pub struct FilePreviewData {
-    pub preview_type: String,
+    pub exists: bool,
     pub file_path: String,
     pub file_name: String,
+    pub parent_dir: String,
+    pub extension: String,
     pub file_size: u64,
+    pub is_directory: bool,
+    pub is_text_file: bool,
     pub text_content: Option<String>,
     pub text_truncated: bool,
-    pub is_directory: bool,
-    pub directory_items: Option<Vec<DirectoryItem>>,
 }
 
-const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"];
 const TEXT_EXTS: &[&str] = &[
-    "txt", "md", "json", "csv", "log", "xml", "yaml", "yml", "toml", "ini", "conf", "js", "ts",
-    "jsx", "tsx", "py", "rs", "go", "java", "c", "cpp", "h", "hpp", "sh", "bat", "ps1", "html",
-    "css", "sql",
+    "txt", "md", "markdown", "json", "jsonc", "csv", "tsv", "log", "xml", "yaml", "yml", "toml",
+    "ini", "conf", "cfg", "env", "js", "mjs", "cjs", "ts", "jsx", "tsx", "py", "rs", "go", "java",
+    "c", "cpp", "h", "hpp", "sh", "zsh", "bash", "bat", "ps1", "html", "css", "scss", "sql",
 ];
-const AUDIO_EXTS: &[&str] = &["mp3", "wav", "ogg", "flac", "aac", "m4a", "wma"];
-const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "avi", "mov"];
-const PDF_EXTS: &[&str] = &["pdf"];
 
-fn classify_extension(ext: &str) -> &'static str {
+fn is_text_preview_extension(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
-    let lower = lower.as_str();
-    if IMAGE_EXTS.contains(&lower) {
-        "image"
-    } else if TEXT_EXTS.contains(&lower) {
-        "text"
-    } else if AUDIO_EXTS.contains(&lower) {
-        "audio"
-    } else if VIDEO_EXTS.contains(&lower) {
-        "video"
-    } else if PDF_EXTS.contains(&lower) {
-        "pdf"
-    } else {
-        "binary"
-    }
+    TEXT_EXTS.contains(&lower.as_str())
 }
 
-const MAX_TEXT_READ: u64 = 5 * 1024 * 1024; // 5MB
-const TEXT_PREVIEW_BYTES: usize = 10240; // 10KB
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    raw.strip_prefix(r"\\?\")
+        .filter(|s| !s.starts_with("UNC\\"))
+        .unwrap_or(raw)
+        .to_string()
+}
+
+fn extract_path_parts(path: &Path) -> (String, String, String) {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| strip_windows_verbatim_prefix(&path.to_string_lossy()));
+    let parent_dir = path
+        .parent()
+        .map(|p| strip_windows_verbatim_prefix(&p.to_string_lossy()))
+        .unwrap_or_default();
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    (file_name, parent_dir, extension)
+}
+
+const MAX_TEXT_READ: u64 = 1024 * 1024; // 1MB
+const TEXT_PREVIEW_BYTES: usize = 4096; // 4KB
 
 #[tauri::command]
 pub async fn preview_file(
-    app: tauri::AppHandle,
     file_path: String,
+    include_text_preview: Option<bool>,
 ) -> Result<FilePreviewData, String> {
     let trimmed = file_path.trim().to_string();
     if trimmed.is_empty() {
@@ -875,129 +877,115 @@ pub async fn preview_file(
         return Err("Previewing remote UNC/network paths is blocked for security".to_string());
     }
 
+    let allow_text_read = include_text_preview.unwrap_or(false);
     let path_for_io = trimmed.clone();
-    let (data, allow_asset_path) = tokio::task::spawn_blocking(move || -> Result<(FilePreviewData, Option<std::path::PathBuf>), String> {
-        let canonical = crate::core::safe_open::canonicalize_non_unc_path(&path_for_io)?;
+    tokio::task::spawn_blocking(move || -> Result<FilePreviewData, String> {
+        let canonical = match crate::core::safe_open::canonicalize_non_unc_path(&path_for_io) {
+            Ok(path) => path,
+            Err(err) => {
+                if err.contains("blocked for security") {
+                    return Err(err);
+                }
+                let (file_name, parent_dir, extension) = extract_path_parts(Path::new(&path_for_io));
+                return Ok(FilePreviewData {
+                    exists: false,
+                    file_path: path_for_io,
+                    file_name,
+                    parent_dir,
+                    extension,
+                    file_size: 0,
+                    is_directory: false,
+                    is_text_file: false,
+                    text_content: None,
+                    text_truncated: false,
+                });
+            }
+        };
+
         if crate::core::safe_open::is_sensitive_app_data_path(&canonical) {
-            return Err("Previewing internal application data files is blocked for security".to_string());
+            return Err(
+                "Previewing internal application data files is blocked for security".to_string(),
+            );
         }
 
-        let file_name = canonical
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
+        let metadata = match std::fs::metadata(&canonical) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let (file_name, parent_dir, extension) = extract_path_parts(Path::new(&path_for_io));
+                return Ok(FilePreviewData {
+                    exists: false,
+                    file_path: path_for_io,
+                    file_name,
+                    parent_dir,
+                    extension,
+                    file_size: 0,
+                    is_directory: false,
+                    is_text_file: false,
+                    text_content: None,
+                    text_truncated: false,
+                });
+            }
+            Err(err) => return Err(format!("Cannot read file: {}", err)),
+        };
 
-        let metadata = std::fs::metadata(&canonical)
-            .map_err(|e| format!("Cannot read file: {}", e))?;
         let file_size = metadata.len();
         let is_directory = metadata.is_dir();
         if !is_directory && !metadata.is_file() {
             return Err("Previewing special device or pipe files is not supported".to_string());
         }
 
-        let mut asset_path_to_allow: Option<std::path::PathBuf> = None;
+        let (file_name, parent_dir, extension) = extract_path_parts(&canonical);
+        let is_text_file = !is_directory && is_text_preview_extension(&extension);
 
-        let (preview_type, text_content, text_truncated, directory_items) = if is_directory {
-            let mut items = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&canonical) {
-                for entry in entries.flatten().take(500) {
-                    if let Ok(meta) = entry.metadata() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        let raw_entry_path = entry.path().to_string_lossy().to_string();
-                        let path_str = raw_entry_path
-                            .strip_prefix(r"\\?\")
-                            .filter(|s| !s.starts_with("UNC\\"))
-                            .unwrap_or(&raw_entry_path)
-                            .to_string();
-                        let is_dir = meta.is_dir();
-                        let size = meta.len();
-                        let extension = entry
-                            .path()
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .unwrap_or("")
-                            .to_string();
-
-                        items.push(DirectoryItem {
-                            name,
-                            path: path_str,
-                            is_directory: is_dir,
-                            size,
-                            extension,
-                        });
-                    }
-                }
-                items.sort_by(|a, b| match (a.is_directory, b.is_directory) {
-                    (true, false) => std::cmp::Ordering::Less,
-                    (false, true) => std::cmp::Ordering::Greater,
-                    _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                });
-            }
-            ("directory".to_string(), None, false, Some(items))
-        } else {
-            let ext = canonical.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let preview_type = classify_extension(ext).to_string();
-            if matches!(preview_type.as_str(), "image" | "audio" | "video" | "pdf") {
-                asset_path_to_allow = Some(canonical.clone());
-            }
-
-            let (text_content, text_truncated) =
-                if preview_type == "text" && file_size <= MAX_TEXT_READ {
-                    match std::fs::File::open(&canonical) {
-                        Ok(file) => {
-                            let mut buf = Vec::with_capacity(TEXT_PREVIEW_BYTES + 1);
-                            match file.take((TEXT_PREVIEW_BYTES + 1) as u64).read_to_end(&mut buf) {
-                                Ok(_) => {
-                                    let truncated = buf.len() > TEXT_PREVIEW_BYTES;
-                                    let safe_len = if truncated {
-                                        utf8_safe_prefix_len(&buf, TEXT_PREVIEW_BYTES)
-                                    } else {
-                                        buf.len()
-                                    };
-                                    (
-                                        Some(String::from_utf8_lossy(&buf[..safe_len]).to_string()),
-                                        truncated,
-                                    )
-                                }
-                                Err(_) => (None, false),
+        let (text_content, text_truncated) = if allow_text_read
+            && is_text_file
+            && file_size <= MAX_TEXT_READ
+        {
+            match std::fs::File::open(&canonical) {
+                Ok(file) => {
+                    let mut buf = Vec::with_capacity(TEXT_PREVIEW_BYTES + 1);
+                    match file
+                        .take((TEXT_PREVIEW_BYTES + 1) as u64)
+                        .read_to_end(&mut buf)
+                    {
+                        Ok(_) => {
+                            let truncated = buf.len() > TEXT_PREVIEW_BYTES;
+                            let safe_len = if truncated {
+                                utf8_safe_prefix_len(&buf, TEXT_PREVIEW_BYTES)
+                            } else {
+                                buf.len()
+                            };
+                            let slice = &buf[..safe_len];
+                            if slice.contains(&0) {
+                                (None, false)
+                            } else {
+                                (Some(String::from_utf8_lossy(slice).to_string()), truncated)
                             }
                         }
                         Err(_) => (None, false),
                     }
-                } else {
-                    (None, false)
-                };
-            (preview_type, text_content, text_truncated, None)
+                }
+                Err(_) => (None, false),
+            }
+        } else {
+            (None, false)
         };
 
-        Ok((
-            FilePreviewData {
-                preview_type,
-                file_path: path_for_io,
-                file_name,
-                file_size,
-                text_content,
-                text_truncated,
-                is_directory,
-                directory_items,
-            },
-            asset_path_to_allow,
-        ))
+        Ok(FilePreviewData {
+            exists: true,
+            file_path: path_for_io,
+            file_name,
+            parent_dir,
+            extension,
+            file_size,
+            is_directory,
+            is_text_file,
+            text_content,
+            text_truncated,
+        })
     })
     .await
-    .map_err(|e| format!("Preview task failed: {}", e))??;
-
-    if let Some(asset_path) = allow_asset_path {
-        let _ = app.asset_protocol_scope().allow_file(&asset_path);
-        // Also allow original string path form on Windows when `canonicalize` added `\\?\` prefix.
-        let raw_path = Path::new(&trimmed);
-        if raw_path != asset_path.as_path() {
-            let _ = app.asset_protocol_scope().allow_file(raw_path);
-        }
-    }
-
-    Ok(data)
+    .map_err(|e| format!("Preview task failed: {}", e))?
 }
 
 fn utf8_safe_prefix_len(buf: &[u8], max_len: usize) -> usize {
@@ -1072,6 +1060,35 @@ mod tests {
         assert_eq!(
             clamp_usize_limit(Some(999_999), 200, MAX_SEARCH_ITEMS_LIMIT),
             MAX_SEARCH_ITEMS_LIMIT as usize
+        );
+    }
+
+    #[test]
+    fn text_preview_extension_classification_excludes_binary_and_media() {
+        assert!(is_text_preview_extension("txt"));
+        assert!(is_text_preview_extension("MD"));
+        assert!(is_text_preview_extension("json"));
+        assert!(is_text_preview_extension("log"));
+        assert!(!is_text_preview_extension("pdf"));
+        assert!(!is_text_preview_extension("mp4"));
+        assert!(!is_text_preview_extension("png"));
+        assert!(!is_text_preview_extension("zip"));
+        assert!(!is_text_preview_extension(""));
+    }
+
+    #[test]
+    fn extract_path_parts_normalizes_verbatim_prefix() {
+        let (name, parent, ext) = extract_path_parts(Path::new("/tmp/docs/Report.PDF"));
+        assert_eq!(name, "Report.PDF");
+        assert_eq!(parent, "/tmp/docs");
+        assert_eq!(ext, "pdf");
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\demo"),
+            r"C:\Users\demo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share"),
+            r"\\?\UNC\server\share"
         );
     }
 }

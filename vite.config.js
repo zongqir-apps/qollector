@@ -40,7 +40,6 @@ export default defineConfig({
     ],
     exclude: [
       'highlight.js',
-      'pdfjs-dist',
     ],
   },
   build: {
@@ -54,9 +53,6 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
-            if (id.includes('pdfjs-dist')) {
-              return 'vendor-pdf';
-            }
             if (id.includes('highlight.js')) {
               return 'vendor-syntax';
             }
