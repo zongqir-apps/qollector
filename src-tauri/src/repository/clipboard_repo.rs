@@ -195,6 +195,7 @@ impl ClipboardRepository {
     /// Run a lightweight SQLite integrity check (`PRAGMA quick_check(1)`).
     pub async fn run_quick_check(&self) -> Result<(bool, String), sqlx::Error> {
         let rows: Vec<(String,)> = sqlx::query_as("PRAGMA quick_check(1)")
+            .persistent(false)
             .fetch_all(&self.pool)
             .await?;
         if rows.len() == 1 && rows[0].0.eq_ignore_ascii_case("ok") {
@@ -278,6 +279,7 @@ impl ClipboardRepository {
     pub async fn close(&self) {
         for attempt in 0..3 {
             match sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
+                .persistent(false)
                 .fetch_one(&self.pool)
                 .await
             {
@@ -334,6 +336,7 @@ impl ClipboardRepository {
 
         if db_version > 0 && db_version < Self::CURRENT_SCHEMA_VERSION {
             let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .persistent(false)
                 .execute(&self.pool)
                 .await;
             match backup_database_before_migration(&self.db_path, db_version, 2) {
@@ -2920,7 +2923,11 @@ mod tests {
 
         // Health stats & integrity check
         let stats = repo.get_health_stats(true).await.unwrap();
-        assert!(stats.quick_check_ok);
+        assert!(
+            stats.quick_check_ok,
+            "quick_check failed: {}",
+            stats.quick_check_message
+        );
         assert_eq!(stats.schema_version, ClipboardRepository::CURRENT_SCHEMA_VERSION);
         assert_eq!(stats.total_items, 3);
         assert_eq!(stats.favorite_items, 1);
