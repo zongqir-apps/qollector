@@ -13,7 +13,6 @@ export default function useHistoryKeyboardNavigation({
   isMiniMode,
   isCollectionMode = false,
   setPanelMode,
-  handleCopy,
   handleCopyAndAutoPaste,
   selectedItemIds,
   historyTagShortcutEnabled,
@@ -61,13 +60,9 @@ export default function useHistoryKeyboardNavigation({
     if (focusedIndex < 0 || focusedIndex >= filteredItems.length) return false;
 
     const focusedItem = filteredItems[focusedIndex];
-    if (focusedItem.type_ === 'image' || focusedItem.type_ === 'file') {
-      handleCopy(focusedItem, copySourceChannel);
-    } else {
-      handleCopyAndAutoPaste(focusedItem, copySourceChannel);
-    }
+    handleCopyAndAutoPaste(focusedItem, copySourceChannel, { bypassInternalSourceProtection: true });
     return true;
-  }, [focusedIndex, filteredItems, handleCopy, handleCopyAndAutoPaste, copySourceChannel]);
+  }, [focusedIndex, filteredItems, handleCopyAndAutoPaste, copySourceChannel]);
 
   const handleSearchInputKeyDown = useCallback((e) => {
     if (e.nativeEvent?.isComposing || e.isComposing) return;
@@ -107,18 +102,13 @@ export default function useHistoryKeyboardNavigation({
       if (filteredItems.length > 0) {
         e.preventDefault();
         const topItem = filteredItems[0];
-        if (topItem.type_ === 'image' || topItem.type_ === 'file') {
-          handleCopy(topItem, copySourceChannel);
-        } else {
-          handleCopyAndAutoPaste(topItem, copySourceChannel);
-        }
+        handleCopyAndAutoPaste(topItem, copySourceChannel, { bypassInternalSourceProtection: true });
       }
     }
   }, [
     copySourceChannel,
     filteredItems,
     focusedIndex,
-    handleCopy,
     handleCopyAndAutoPaste,
     moveFocusedSelection,
     onQuickNote,

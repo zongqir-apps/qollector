@@ -179,6 +179,12 @@ body {
   color: var(--state-success-fg);
 }
 
+.app-feedback-toast.warning {
+  border-color: var(--state-warning-border);
+  background: color-mix(in srgb, var(--state-warning-bg) 90%, var(--surface-strong) 10%);
+  color: var(--state-warning-fg);
+}
+
 .app-feedback-toast.error {
   border-color: var(--state-error-border);
   background: color-mix(in srgb, var(--state-error-bg) 92%, var(--surface-strong) 8%);

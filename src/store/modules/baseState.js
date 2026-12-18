@@ -72,6 +72,8 @@ export const createBaseState = ({
     autoPasteOnDoubleClick: false,
     copyQollectSourceItems: false,
     lastCopyWasAutoPaste: false,
+    lastAutoPasteReason: null,
+    lastAutoPasteTarget: null,
     historyTagShortcutEnabled: true,
     textChunkSplitterEnabled: false,
 

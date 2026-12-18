@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ArrowLeft, Copy, Star, Maximize2, Trash2 } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, Copy, Star, Maximize2, Trash2 } from 'lucide-react';
 import { formatDate } from '../../utils/formatters';
 import { getTags, hasReservedTagPrefix, getSourceApp, buildSourceTag } from '../../utils/tagHelpers';
 import { getImageOriginal } from '../../utils/imageHelpers';
@@ -16,6 +16,7 @@ function PreviewHeaderNav({
   editingNoteId,
   cancelNoteEdit,
   backFromPreview,
+  autoPasteOnDoubleClick = false,
   onCopy,
   onToggleFavorite,
   onOpenLightbox,
@@ -70,10 +71,10 @@ function PreviewHeaderNav({
             type="button"
             className={`preview-action-btn copy-btn ${isCopied ? 'copied' : ''}`}
             onClick={onCopy}
-            title={t('item.copy')}
-            aria-label={t('item.copy')}
+            title={autoPasteOnDoubleClick ? t('history.contextMenu.quickPaste') : t('item.copy')}
+            aria-label={autoPasteOnDoubleClick ? t('history.contextMenu.quickPaste') : t('item.copy')}
           >
-            <Copy size={16} />
+            {autoPasteOnDoubleClick ? <ClipboardPaste size={16} /> : <Copy size={16} />}
           </button>
           <button
             type="button"

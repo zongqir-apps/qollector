@@ -2,6 +2,31 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.8.3",
+      "publishedAt": "2026-12-18",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-3",
+      "summary": {
+        "zh-CN": "0.8.3 全链路重构自动复制粘贴可靠性：修复 Windows 主 GUI 线程切焦、Win11 系统浮窗污染、UIPI 管理员权限探测与 RDP/终端适配等 9 项降级根因，统一卡片/预览/Enter/右键全入口粘贴体验，并补齐运行日志与失败原因透明提示。",
+        "en-US": "Qollect 0.8.3 auto-paste reliability overhaul: fixed 9 root causes behind copy-only degradation across Windows GUI-thread focus handoff, Win11 shell/cloaked window filtering, UIPI admin detection, and RDP/terminal adaptation, unified paste entry points across cards, preview, Enter, and context menus, and added structured runtime logs & fallback toasts."
+      },
+      "highlights": {
+        "zh-CN": [
+          "Windows 主 GUI 线程切焦与置顶无抢焦恢复：将 AllowSetForegroundWindow、AttachThreadInput、SetForegroundWindow、子控件焦点恢复与窗口隐藏整体迁至主 GUI 线程，根除 Tokio 后台线程无消息队列导致的切焦失效；置顶模式恢复统一在主线程通过 SW_SHOWNOACTIVATE + HWND_TOPMOST 执行，绝不抢回焦点。",
+          "Win11 现代壳窗口防污染与 MRU 目标候选栈：扩展过滤 CoreWindow、XamlIsland、Alt+Tab 切换器、弹出菜单、IME、DWMWA_CLOAKED 挂起/跨虚拟桌面 UWP 窗口及 TOOLWINDOW/0x0 辅助窗，改为 8 条最近活跃外部窗口 MRU 栈并在回放前实时重验可见性。",
+          "UIPI 管理员权限隔离识别与精准诊断日志：粘贴前自动对比目标进程 Token Integrity Level，遇管理员窗口立即保留剪贴板内容并弹出明确提示；所有自动粘贴成功与降级（原因、目标进程/类名、实际前台、快捷键与等待耗时）完整写入设置页「系统诊断 > 查看运行日志」。",
+          "防错窗盲发、终端快捷键与 RDP/Electron 时序优化：严禁焦点未落回目标窗口/同进程时盲发 Ctrl+V；按进程自适应等待时长（RDP/VDI 220ms、Electron/IM 95ms、原生 65ms）并自动为常见终端切换 Ctrl+Shift+V 或 Shift+Insert；释放 Alt 修饰键前注入掩码键防止误触发菜单栏，同时将数据库 touch 落盘与列表重排移出粘贴关键路径。",
+          "全入口统一自动粘贴与防手势冲突：历史流与收藏区卡片新增悬停一键快捷粘贴按钮，预览区双击与顶栏按钮同步接入自动粘贴，放开键盘 Enter 与右键快速粘贴对图片和文件的限制；收藏区长按排序阈值提升至 340ms 并增强原生双击识别，避免点击与长按/预览互相打架。"
+        ],
+        "en-US": [
+          "Windows GUI-Thread Focus Handoff & Non-Activating Pin Restore: Moved AllowSetForegroundWindow, AttachThreadInput, SetForegroundWindow, child-focus restoration, and hiding onto the main GUI thread (fixing Tokio worker AttachThreadInput failures), and restored always-on-top windows exclusively on the main thread via SW_SHOWNOACTIVATE + HWND_TOPMOST without stealing focus.",
+          "Win11 Shell/Cloaked Filtering & External MRU Stack: Filtered CoreWindow, XamlIsland, Alt+Tab, popup menus, IME windows, DWMWA_CLOAKED suspended/off-desktop UWP windows, and tool/zero-area windows; replaced single-HWND tracking with an 8-entry MRU stack re-validated for live visibility right before paste.",
+          "UIPI Admin Elevation Detection & Structured Runtime Diagnostics: Compares target process Token Integrity Level before sending keys to surface an explicit toast for elevated admin windows instead of silent SendInput drops; logs every auto-paste success and degradation reason (target/actual exe & class, shortcut, settle ms) into Settings > Diagnostics > Runtime Log.",
+          "No Blind Pastes, Terminal Chords & Adaptive Settle Timing: Aborts paste instead of firing into unrelated background windows when target focus fails; adapts settle delays per target class (RDP/VDI 220ms, Electron/IM 95ms, native 65ms) and uses Ctrl+Shift+V / Shift+Insert for terminals; masks synthetic Alt release to avoid Win32 menu-bar hijacks and moves DB touch + list reorder off the paste critical path.",
+          "Unified Entry Points & Click/Long-Press Polish: Added hover quick-paste buttons to History and Collection cards, wired PreviewPanel double-click & header action to auto-paste, enabled Enter and context-menu Quick Paste for images and files, raised Collection sort long-press to 340ms, and added native multi-click detection."
+        ]
+      }
+    },
+    {
       "version": "0.8.2",
       "publishedAt": "2026-12-16",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-2",

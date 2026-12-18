@@ -119,7 +119,7 @@ function HistoryContextMenu({
       ]);
     }
 
-    const canQuickPaste = enableQuickPaste && item.type_ !== 'image' && item.type_ !== 'file';
+    const canQuickPaste = enableQuickPaste;
     const canOpenItem = item.type_ === 'link' || item.type_ === 'file';
     const canReveal = item.type_ === 'file' || item.type_ === 'image';
     const canEditContent = item.type_ !== 'image' && item.type_ !== 'file';

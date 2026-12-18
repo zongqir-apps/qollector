@@ -104,7 +104,9 @@ function PreviewPanelContent({ item }) {
   const handleRevealInFolder = useAppStore((s) => s.handleRevealInFolder);
   const handleSaveImageAs = useAppStore((s) => s.handleSaveImageAs);
   const handleCopy = useAppStore((s) => s.handleCopy);
+  const handleCopyAndAutoPaste = useAppStore((s) => s.handleCopyAndAutoPaste);
   const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
+  const autoPasteOnDoubleClick = useAppStore((s) => s.autoPasteOnDoubleClick);
   const updateItemContent = useAppStore((s) => s.updateItemContent);
   const patchPreviewItem = useAppStore((s) => s.patchPreviewItem);
   const deleteItem = useAppStore((s) => s.deleteItem);
@@ -311,21 +313,30 @@ function PreviewPanelContent({ item }) {
       await handleOpenItem(item);
       return;
     }
-    if (contentToDisplay) {
-      const ok = await handleCopyPlainText(contentToDisplay, 'preview');
-      if (ok === false && isMountedRef.current) {
+    if (item.type_ === 'image') {
+      const copied = autoPasteOnDoubleClick
+        ? await handleCopyAndAutoPaste(item, 'preview', { bypassInternalSourceProtection: true })
+        : await handleCopy(item, 'preview');
+      if (!copied && isMountedRef.current) {
         showPreviewToast(getCopyFailureMessage());
       }
-    } else if (item.type_ === 'image') {
-      const copied = await handleCopy(item, 'preview');
-      if (!copied && isMountedRef.current) {
+      return;
+    }
+    if (contentToDisplay) {
+      const isUnmodifiedItemText = contentToDisplay === (item.content || '');
+      const ok = autoPasteOnDoubleClick && isUnmodifiedItemText
+        ? await handleCopyAndAutoPaste(item, 'preview', { bypassInternalSourceProtection: true })
+        : await handleCopyPlainText(contentToDisplay, 'preview', { autoPaste: autoPasteOnDoubleClick });
+      if (ok === false && isMountedRef.current) {
         showPreviewToast(getCopyFailureMessage());
       }
     }
   }, [
+    autoPasteOnDoubleClick,
     contentToDisplay,
     getCopyFailureMessage,
     handleCopy,
+    handleCopyAndAutoPaste,
     handleCopyPlainText,
     handleOpenItem,
     isMountedRef,
@@ -406,11 +417,21 @@ function PreviewPanelContent({ item }) {
   }, [handleOCR, isMountedRef, isOcrProcessing, item, showPreviewToast, t]);
 
   const handlePreviewCopy = useCallback(async () => {
-    const copied = await handleCopy(item, 'preview');
+    const copied = autoPasteOnDoubleClick
+      ? await handleCopyAndAutoPaste(item, 'preview', { bypassInternalSourceProtection: true })
+      : await handleCopy(item, 'preview');
     if (!copied && isMountedRef.current) {
       showPreviewToast(getCopyFailureMessage());
     }
-  }, [getCopyFailureMessage, handleCopy, isMountedRef, item, showPreviewToast]);
+  }, [
+    autoPasteOnDoubleClick,
+    getCopyFailureMessage,
+    handleCopy,
+    handleCopyAndAutoPaste,
+    isMountedRef,
+    item,
+    showPreviewToast,
+  ]);
 
   const itemId = item?.id;
   const itemContentTruncated = Boolean(item?.content_truncated);
@@ -661,6 +682,7 @@ function PreviewPanelContent({ item }) {
             editingNoteId={editingNoteId}
             cancelNoteEdit={cancelNoteEdit}
             backFromPreview={backFromPreview}
+            autoPasteOnDoubleClick={autoPasteOnDoubleClick}
             onCopy={handlePreviewCopy}
             onToggleFavorite={toggleFavorite}
             onOpenLightbox={setLightboxSrc}

@@ -14,6 +14,7 @@ function HistoryVirtualRow({
   onCardDoubleClick,
   onCardContextMenu,
   onStartExternalDrag,
+  onQuickPaste,
   onToggleFavorite,
   onOpenItem,
   onRevealInFolder,
@@ -67,6 +68,7 @@ function HistoryVirtualRow({
         searchExplain={searchExplain}
         supportsNativeExternalDrag={supportsNativeExternalDrag}
         onStartExternalDrag={onStartExternalDrag}
+        onQuickPaste={onQuickPaste}
         onToggleFavorite={onToggleFavorite}
         onOpenItem={onOpenItem}
         onRevealInFolder={onRevealInFolder}

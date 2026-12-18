@@ -1,5 +1,5 @@
 export const PREVIEW_CLICK_DELAY_MS = 320;
-export const SORT_MODE_LONG_PRESS_MS = 190;
+export const SORT_MODE_LONG_PRESS_MS = 340;
 export const SORT_MODE_LONG_PRESS_MOVE_PX = 10;
 
 // True interactive controls inside a card that must never trigger card-level

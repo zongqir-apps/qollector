@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
+  ClipboardPaste,
   Copy,
   GripVertical,
   Languages,
@@ -48,9 +49,11 @@ function CollectionCard({
   onBackgroundSelect,
   onToggleRailTag,
   onOpenQuickNote,
+  onQuickPaste,
   onCopyTranslation,
 }) {
   const { t, i18n } = useTranslation();
+  const autoPasteOnDoubleClick = useAppStore((s) => s.autoPasteOnDoubleClick);
   const copyFeedbackKind = useAppStore((s) => (
     s.copiedItemId === item.id && s.copyFeedbackSource === 'collection'
       ? (s.lastCopyWasAutoPaste ? 'auto' : 'copied')
@@ -225,6 +228,25 @@ function CollectionCard({
           className="collection-card-actions panel-card-actions panel-card-actions--hover-reveal"
           ref={isColorPickerOpen ? colorPickerRef : null}
         >
+          {onQuickPaste && (
+            <button
+              type="button"
+              className="panel-card-action-btn quick-paste"
+              draggable={false}
+              data-longpress-ignore="true"
+              onPointerDown={stopActionPointerDown}
+              onMouseDown={stopActionPointerDown}
+              onDragStart={preventActionDrag}
+              onClick={(event) => {
+                stopActionClick(event);
+                onQuickPaste(item);
+              }}
+              title={autoPasteOnDoubleClick ? t('history.contextMenu.quickPaste') : t('item.copy')}
+              aria-label={autoPasteOnDoubleClick ? t('history.contextMenu.quickPaste') : t('item.copy')}
+            >
+              {autoPasteOnDoubleClick ? <ClipboardPaste size={12} /> : <Copy size={12} />}
+            </button>
+          )}
           {translation && (
             <button
               type="button"

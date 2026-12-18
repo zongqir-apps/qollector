@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Palette,
   Languages,
+  ClipboardPaste,
   Copy,
 } from 'lucide-react';
 import { formatDate, getTimelineColor } from '../../utils/formatters';
@@ -38,6 +39,7 @@ function CompactCard({
   searchExplain,
   supportsNativeExternalDrag,
   onStartExternalDrag,
+  onQuickPaste,
   onToggleFavorite,
   onOpenItem,
   onRevealInFolder,
@@ -49,6 +51,7 @@ function CompactCard({
 }) {
   const { t, i18n } = useTranslation();
   const isMiniMode = useAppStore((s) => s.isMiniMode);
+  const autoPasteOnDoubleClick = useAppStore((s) => s.autoPasteOnDoubleClick);
   const handleCopyPlainText = useAppStore((s) => s.handleCopyPlainText);
   const copyFeedbackKind = useAppStore((s) => (
     s.copiedItemId === item.id && s.copyFeedbackSource === 'history'
@@ -303,6 +306,25 @@ function CompactCard({
         </div>
         <div className="compact-card-badges-wrap" ref={colorPickerRef}>
           <div className="compact-card-badges panel-card-actions panel-card-actions--hover-reveal">
+            {onQuickPaste && (
+              <button
+                type="button"
+                className="badge-btn panel-card-action-btn badge-quick-paste"
+                draggable={false}
+                data-longpress-ignore="true"
+                onPointerDown={stopActionPointerDown}
+                onMouseDown={stopActionPointerDown}
+                onDragStart={preventActionDrag}
+                onClick={(e) => {
+                  stopActionClick(e);
+                  onQuickPaste(item);
+                }}
+                title={autoPasteOnDoubleClick ? t('history.contextMenu.quickPaste') : t('item.copy')}
+                aria-label={autoPasteOnDoubleClick ? t('history.contextMenu.quickPaste') : t('item.copy')}
+              >
+                {autoPasteOnDoubleClick ? <ClipboardPaste size={10} /> : <Copy size={10} />}
+              </button>
+            )}
             {canDragOut && (
               <button
                 type="button"

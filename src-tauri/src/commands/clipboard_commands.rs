@@ -258,213 +258,782 @@ pub async fn open_url(url: String) -> Result<(), String> {
         .map_err(|e| format!("Open URL task failed: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoPasteResult {
+    pub pasted: bool,
+    pub reason: String,
+    pub target_exe: Option<String>,
+    pub target_class: Option<String>,
+    pub actual_fg_exe: Option<String>,
+    pub actual_fg_class: Option<String>,
+    pub focus_ready: bool,
+    pub is_elevated: bool,
+    pub settle_ms: u64,
+    pub shortcut_used: Option<String>,
+}
+
+impl AutoPasteResult {
+    fn failed(reason: impl Into<String>) -> Self {
+        Self {
+            pasted: false,
+            reason: reason.into(),
+            target_exe: None,
+            target_class: None,
+            actual_fg_exe: None,
+            actual_fg_class: None,
+            focus_ready: false,
+            is_elevated: false,
+            settle_ms: 0,
+            shortcut_used: None,
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteShortcut {
+    CtrlV,
+    CtrlShiftV,
+    ShiftInsert,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl PasteShortcut {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::CtrlV => "ctrl+v",
+            Self::CtrlShiftV => "ctrl+shift+v",
+            Self::ShiftInsert => "shift+insert",
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn compute_paste_strategy(exe_name: Option<&str>) -> (u64, PasteShortcut) {
+    let lower = exe_name
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    const RDP_VDI_EXES: &[&str] = &[
+        "mstsc.exe",
+        "vmware-view.exe",
+        "omnissa-view.exe",
+        "vmware.exe",
+        "vmware-vmx.exe",
+        "virtualboxvm.exe",
+        "vmconnect.exe",
+        "wfica32.exe",
+        "cdviewer.exe",
+        "hdpclient.exe",
+        "cloudclient.exe",
+        "workspaceclient.exe",
+        "adesk.exe",
+        "sangforclient.exe",
+        "sangforvdi.exe",
+        "wuying.exe",
+        "aliyun_wuying.exe",
+        "edsclient.exe",
+        "ctyundesk.exe",
+        "ctyunclient.exe",
+        "qaxvdi.exe",
+        "teamviewer.exe",
+        "anydesk.exe",
+        "vncviewer.exe",
+        "rustdesk.exe",
+        "todesk.exe",
+        "sunloginclient.exe",
+        "sunlogin.exe",
+        "orayclient.exe",
+        "parsec.exe",
+        "moonlight.exe",
+    ];
+    if RDP_VDI_EXES.contains(&lower.as_str()) {
+        return (220, PasteShortcut::CtrlV);
+    }
+
+    const SHIFT_INSERT_TERMINALS: &[&str] = &[
+        "putty.exe",
+        "superputty.exe",
+        "mintty.exe",
+        "xshell.exe",
+        "mobaxterm.exe",
+        "securecrt.exe",
+    ];
+    if SHIFT_INSERT_TERMINALS.contains(&lower.as_str()) {
+        return (75, PasteShortcut::ShiftInsert);
+    }
+
+    const CTRL_SHIFT_V_TERMINALS: &[&str] = &[
+        "windowsterminal.exe",
+        "alacritty.exe",
+        "wezterm-gui.exe",
+        "kitty.exe",
+        "tabby.exe",
+        "hyper.exe",
+        "warp.exe",
+        "rio.exe",
+        "ghostty.exe",
+        "electerm.exe",
+        "windterm.exe",
+        "finalshell.exe",
+    ];
+    if CTRL_SHIFT_V_TERMINALS.contains(&lower.as_str()) {
+        return (80, PasteShortcut::CtrlShiftV);
+    }
+
+    const HEAVY_RENDERER_EXES: &[&str] = &[
+        "chrome.exe",
+        "msedge.exe",
+        "brave.exe",
+        "vivaldi.exe",
+        "opera.exe",
+        "arc.exe",
+        "firefox.exe",
+        "code.exe",
+        "cursor.exe",
+        "windsurf.exe",
+        "feishu.exe",
+        "lark.exe",
+        "dingtalk.exe",
+        "wxwork.exe",
+        "wechat.exe",
+        "weixin.exe",
+        "slack.exe",
+        "discord.exe",
+        "notion.exe",
+        "obsidian.exe",
+        "teams.exe",
+        "ms-teams.exe",
+        "electron.exe",
+        "winword.exe",
+        "excel.exe",
+        "powerpnt.exe",
+        "wps.exe",
+        "et.exe",
+        "wpp.exe",
+    ];
+    if HEAVY_RENDERER_EXES.contains(&lower.as_str()) {
+        return (95, PasteShortcut::CtrlV);
+    }
+
+    (65, PasteShortcut::CtrlV)
+}
+
+#[cfg(target_os = "windows")]
+struct WinHandleGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(target_os = "windows")]
+impl Drop for WinHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_window_class_name(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len > 0 {
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_process_exe_name(pid: u32) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let _guard = WinHandleGuard(handle);
+        let mut buf = vec![0u16; 512];
+        let mut len = buf.len() as u32;
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .ok()?;
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let basename = full.rsplit(['\\', '/']).next().unwrap_or(&full).trim();
+        if basename.is_empty() {
+            None
+        } else {
+            Some(basename.to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_token_integrity_rid(token: windows::Win32::Foundation::HANDLE) -> Option<u32> {
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+        TOKEN_MANDATORY_LABEL,
+    };
+
+    unsafe {
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+        if needed == 0 || needed > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+        .ok()?;
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid;
+        if sid.is_invalid() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let rid_ptr = GetSidSubAuthority(sid, (*count_ptr as u32) - 1);
+        if rid_ptr.is_null() {
+            return None;
+        }
+        Some(*rid_ptr)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn current_process_integrity_rid() -> u32 {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    static SELF_RID: OnceLock<u32> = OnceLock::new();
+    *SELF_RID.get_or_init(|| unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() {
+            let _guard = WinHandleGuard(token);
+            if let Some(rid) = read_token_integrity_rid(token) {
+                return rid;
+            }
+        }
+        // Default to SECURITY_MANDATORY_MEDIUM_RID (0x2000).
+        0x2000
+    })
+}
+
+/// Returns true when the target process runs at a strictly higher Windows integrity level
+/// than Qollect (e.g. Administrator vs standard user), where UIPI silently drops `SendInput`.
+#[cfg(target_os = "windows")]
+fn is_process_elevated_above_self(target_pid: u32) -> bool {
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
+    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if target_pid == 0 || target_pid == std::process::id() {
+        return false;
+    }
+
+    let self_rid = current_process_integrity_rid();
+    // Already running elevated (>= High IL 0x3000) can target standard and admin windows.
+    if self_rid >= 0x3000 {
+        return false;
+    }
+
+    unsafe {
+        let proc_handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target_pid) {
+            Ok(handle) => handle,
+            Err(err) => return err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        };
+        let _proc_guard = WinHandleGuard(proc_handle);
+
+        let mut token = HANDLE::default();
+        match OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token) {
+            Ok(()) => {
+                let _token_guard = WinHandleGuard(token);
+                read_token_integrity_rid(token)
+                    .map(|target_rid| target_rid > self_rid)
+                    .unwrap_or(false)
+            }
+            Err(err) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn restore_pinned_window_no_activate(app: &tauri::AppHandle, main_hwnd_val: usize) {
+    let app_for_gui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        };
+
+        let resolved_hwnd_val = if main_hwnd_val != 0 {
+            main_hwnd_val
+        } else {
+            app_for_gui
+                .get_webview_window(MAIN_WINDOW_LABEL)
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as usize)
+                .unwrap_or(0)
+        };
+
+        if resolved_hwnd_val != 0 {
+            unsafe {
+                let hwnd = HWND(resolved_hwnd_val as *mut _);
+                if IsWindow(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        }
+    });
+}
+
 #[tauri::command]
-pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<bool, String> {
+pub async fn try_paste_foreground(app: tauri::AppHandle) -> Result<AutoPasteResult, String> {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
         use windows::Win32::UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, BringWindowToTop, GetClassNameW, GetForegroundWindow,
-            GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
-            SW_RESTORE, SW_SHOWNOACTIVATE,
+            AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo,
+            GetWindowThreadProcessId, IsChild, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
+            GUITHREADINFO, SW_HIDE, SW_RESTORE,
         };
 
         // Cancel any in-flight copy-on-select task before switching focus and pasting.
         crate::copy_on_select::cancel_pending_copy();
 
-        // 1. Capture our own foreground HWND while Qollect is still active (before hiding),
-        //    so we hold legal foreground transfer rights and can restore pinned windows without
-        //    stealing focus back later.
-        let self_fg_hwnd_val: usize = unsafe {
-            let fg = GetForegroundWindow();
-            if !fg.is_invalid() {
-                let mut pid = 0;
-                GetWindowThreadProcessId(fg, Some(&mut pid));
-                if pid == std::process::id() {
-                    fg.0 as usize
-                } else {
-                    0
+        struct GuiFocusTransferOutcome {
+            early_result: Option<AutoPasteResult>,
+            main_hwnd_val: usize,
+            target_hwnd_val: usize,
+            target_pid: u32,
+            target_exe: Option<String>,
+            target_class: Option<String>,
+            should_restore_pinned: bool,
+            set_fg_ok: bool,
+            attach_fg: bool,
+            attach_target: bool,
+            child_focus_restored: bool,
+        }
+
+        // Execute target resolution, UIPI guard, AttachThreadInput/SetForegroundWindow, and
+        // window hide synchronously on the main GUI thread (which actually owns a Win32 message
+        // queue and holds legal foreground transfer rights before hiding).
+        let (tx, rx) = tokio::sync::oneshot::channel::<GuiFocusTransferOutcome>();
+        let app_for_gui = app.clone();
+        if let Err(err) = app.run_on_main_thread(move || {
+            let main_window = app_for_gui.get_webview_window(MAIN_WINDOW_LABEL);
+            let pinned_always_on_top = main_window
+                .as_ref()
+                .and_then(|w| w.is_always_on_top().ok())
+                .unwrap_or(false);
+
+            let mut main_hwnd_val = main_window
+                .as_ref()
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as usize)
+                .unwrap_or(0);
+
+            if main_hwnd_val == 0 {
+                unsafe {
+                    let fg = GetForegroundWindow();
+                    if !fg.is_invalid() {
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(fg, Some(&mut pid));
+                        if pid == std::process::id() {
+                            main_hwnd_val = fg.0 as usize;
+                        }
+                    }
                 }
-            } else {
-                0
             }
-        };
 
-        // 2. Resolve target external window: prefer continuously tracked last external HWND,
-        //    falling back to the nearest visible external top-level window in Z-order.
-        let mut target_hwnd_val = crate::window_lifecycle::get_last_external_active_window();
-        let recorded_valid = if target_hwnd_val != 0 {
-            unsafe { IsWindow(HWND(target_hwnd_val as *mut _)).as_bool() }
-        } else {
-            false
-        };
-        if !recorded_valid {
-            target_hwnd_val =
-                crate::window_lifecycle::find_fallback_external_window(self_fg_hwnd_val);
-        }
+            let Some(tracked_target) =
+                crate::window_lifecycle::resolve_external_paste_target(main_hwnd_val)
+            else {
+                let _ = tx.send(GuiFocusTransferOutcome {
+                    early_result: Some(AutoPasteResult::failed("no_target_window")),
+                    main_hwnd_val,
+                    target_hwnd_val: 0,
+                    target_pid: 0,
+                    target_exe: None,
+                    target_class: None,
+                    should_restore_pinned: false,
+                    set_fg_ok: false,
+                    attach_fg: false,
+                    attach_target: false,
+                    child_focus_restored: false,
+                });
+                return;
+            };
 
-        if target_hwnd_val == 0 {
-            println!("[AutoPaste] No valid external target window found; copied only");
-            return Ok(false);
-        }
-
-        let mut pinned_always_on_top = false;
-        if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-            pinned_always_on_top = main_window.is_always_on_top().unwrap_or(false);
-        }
-
-        // 3. Transfer foreground authority BEFORE hiding Qollect while our process still owns
-        //    Windows foreground rights. Keep `HWND` strictly scoped to non-await blocks so the
-        //    async Future remains `Send`.
-        unsafe {
+            let target_hwnd_val = tracked_target.hwnd;
+            let saved_focus_hwnd_val = tracked_target.focus_hwnd;
             let target_hwnd = HWND(target_hwnd_val as *mut _);
-            let mut target_pid = 0;
-            GetWindowThreadProcessId(target_hwnd, Some(&mut target_pid));
-            if target_pid != 0 {
-                let _ = AllowSetForegroundWindow(target_pid);
-            }
-            if IsIconic(target_hwnd).as_bool() {
-                let _ = ShowWindow(target_hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(target_hwnd);
-        }
 
-        // 4. Hide Qollect (temporarily if pinned) so it cannot intercept focus or obscure caret.
-        let mut should_restore_pinned_window = false;
-        if pinned_always_on_top {
-            if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = main_window.hide();
-                should_restore_pinned_window = true;
+            let mut target_pid: u32 = 0;
+            let target_tid = unsafe { GetWindowThreadProcessId(target_hwnd, Some(&mut target_pid)) };
+            let target_exe = get_process_exe_name(target_pid);
+            let target_class = get_window_class_name(target_hwnd);
+
+            // Detect UIPI elevation mismatch BEFORE hiding Qollect so the user immediately sees
+            // the copy-only diagnostic instead of silent SendInput drop into an admin window.
+            if is_process_elevated_above_self(target_pid) {
+                let _ = tx.send(GuiFocusTransferOutcome {
+                    early_result: Some(AutoPasteResult {
+                        pasted: false,
+                        reason: "target_elevated_uipi".to_string(),
+                        target_exe,
+                        target_class,
+                        actual_fg_exe: None,
+                        actual_fg_class: None,
+                        focus_ready: false,
+                        is_elevated: true,
+                        settle_ms: 0,
+                        shortcut_used: None,
+                    }),
+                    main_hwnd_val,
+                    target_hwnd_val,
+                    target_pid,
+                    target_exe: None,
+                    target_class: None,
+                    should_restore_pinned: false,
+                    set_fg_ok: false,
+                    attach_fg: false,
+                    attach_target: false,
+                    child_focus_restored: false,
+                });
+                return;
             }
-        } else {
-            hide_main_window(&app);
-        }
 
-        // 5. Reinforce activation if Windows did not switch foreground immediately.
-        //    Attach the ACTUAL current foreground thread + our thread + target thread briefly,
-        //    then ALWAYS detach before sending any keyboard input.
-        unsafe {
-            let target_hwnd = HWND(target_hwnd_val as *mut _);
-            if GetForegroundWindow() != target_hwnd && IsWindow(target_hwnd).as_bool() {
-                let our_tid = GetCurrentThreadId();
-                let current_fg = GetForegroundWindow();
-                let fg_tid = if !current_fg.is_invalid() {
-                    GetWindowThreadProcessId(current_fg, None)
-                } else {
-                    0
-                };
-                let target_tid = GetWindowThreadProcessId(target_hwnd, None);
+            let transfer_focus_on_gui_thread = |restore_child_focus: bool| -> (bool, bool, bool, bool) {
+                unsafe {
+                    if !IsWindow(target_hwnd).as_bool() {
+                        return (false, false, false, false);
+                    }
+                    if target_pid != 0 {
+                        let _ = AllowSetForegroundWindow(target_pid);
+                    }
+                    if IsIconic(target_hwnd).as_bool() {
+                        let _ = ShowWindow(target_hwnd, SW_RESTORE);
+                    }
 
-                let attached_fg = if fg_tid != 0 && fg_tid != our_tid {
-                    AttachThreadInput(our_tid, fg_tid, true).as_bool()
-                } else {
-                    false
-                };
-                let attached_target =
-                    if target_tid != 0 && target_tid != our_tid && target_tid != fg_tid {
-                        AttachThreadInput(our_tid, target_tid, true).as_bool()
+                    let our_gui_tid = GetCurrentThreadId();
+                    let current_fg = GetForegroundWindow();
+                    let fg_tid = if !current_fg.is_invalid() {
+                        GetWindowThreadProcessId(current_fg, None)
+                    } else {
+                        0
+                    };
+
+                    let attached_fg = if fg_tid != 0 && fg_tid != our_gui_tid {
+                        AttachThreadInput(our_gui_tid, fg_tid, true).as_bool()
                     } else {
                         false
                     };
+                    let attached_target =
+                        if target_tid != 0 && target_tid != our_gui_tid && target_tid != fg_tid {
+                            AttachThreadInput(our_gui_tid, target_tid, true).as_bool()
+                        } else {
+                            false
+                        };
 
-                let _ = BringWindowToTop(target_hwnd);
-                let _ = SetForegroundWindow(target_hwnd);
+                    let _ = BringWindowToTop(target_hwnd);
+                    let set_fg_ok = SetForegroundWindow(target_hwnd).as_bool();
 
-                if attached_target {
-                    let _ = AttachThreadInput(our_tid, target_tid, false);
-                }
-                if attached_fg {
-                    let _ = AttachThreadInput(our_tid, fg_tid, false);
-                }
-            }
-        }
-
-        // 6. Wait for foreground transition to settle and verify focus actually left Qollect.
-        let mut focus_ready = false;
-        for _ in 0..16 {
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-            let reached_target = unsafe {
-                let current_fg = GetForegroundWindow();
-                !current_fg.is_invalid() && (current_fg.0 as usize) == target_hwnd_val
-            };
-            if reached_target {
-                focus_ready = true;
-                break;
-            }
-        }
-
-        let foreground_is_external = unsafe {
-            let current_fg = GetForegroundWindow();
-            if current_fg.is_invalid() {
-                false
-            } else {
-                let mut fg_pid = 0;
-                GetWindowThreadProcessId(current_fg, Some(&mut fg_pid));
-                if fg_pid == 0 || fg_pid == std::process::id() {
-                    false
-                } else {
-                    let mut class_name = [0u16; 64];
-                    let len = GetClassNameW(current_fg, &mut class_name);
-                    if len > 0 {
-                        let name = String::from_utf16_lossy(&class_name[..len as usize]);
-                        !crate::window_lifecycle::is_ignored_shell_class(&name)
-                    } else {
-                        true
+                    let mut child_focus_restored = false;
+                    if restore_child_focus && saved_focus_hwnd_val != 0 && target_tid != 0 {
+                        let mut gui = GUITHREADINFO {
+                            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                            ..Default::default()
+                        };
+                        let needs_child_focus = GetGUIThreadInfo(target_tid, &mut gui)
+                            .map(|_| gui.hwndFocus.is_invalid())
+                            .unwrap_or(false);
+                        if needs_child_focus {
+                            let child_hwnd = HWND(saved_focus_hwnd_val as *mut _);
+                            if IsWindow(child_hwnd).as_bool()
+                                && IsChild(target_hwnd, child_hwnd).as_bool()
+                            {
+                                child_focus_restored = SetFocus(child_hwnd).is_ok();
+                            }
+                        }
                     }
-                }
-            }
-        };
 
-        if !foreground_is_external {
-            println!("[AutoPaste] Foreground did not switch to an external window; aborting paste");
+                    if attached_target {
+                        let _ = AttachThreadInput(our_gui_tid, target_tid, false);
+                    }
+                    if attached_fg {
+                        let _ = AttachThreadInput(our_gui_tid, fg_tid, false);
+                    }
+                    (set_fg_ok, attached_fg, attached_target, child_focus_restored)
+                }
+            };
+
+            // 1. Transfer foreground authority BEFORE hiding Qollect while our GUI thread still
+            //    legally owns Windows foreground lock.
+            let (mut set_fg_ok, mut attach_fg, mut attach_target, mut child_focus_restored) =
+                transfer_focus_on_gui_thread(true);
+
+            // 2. Hide Qollect (temporarily if pinned) so it cannot obscure the caret or eat input.
+            let should_restore_pinned = pinned_always_on_top && main_window.is_some();
+            if main_hwnd_val != 0 {
+                unsafe {
+                    let _ = ShowWindow(HWND(main_hwnd_val as *mut _), SW_HIDE);
+                }
+            } else {
+                hide_main_window(&app_for_gui);
+            }
+
+            // 3. One bounded reinforcement pass on the SAME GUI thread if hiding shifted Z-order.
+            let fg_after_hide = unsafe { GetForegroundWindow() };
+            if fg_after_hide != target_hwnd {
+                let (ok2, af2, at2, cf2) = transfer_focus_on_gui_thread(true);
+                set_fg_ok = set_fg_ok || ok2;
+                attach_fg = attach_fg || af2;
+                attach_target = attach_target || at2;
+                child_focus_restored = child_focus_restored || cf2;
+            }
+
+            let _ = tx.send(GuiFocusTransferOutcome {
+                early_result: None,
+                main_hwnd_val,
+                target_hwnd_val,
+                target_pid,
+                target_exe,
+                target_class,
+                should_restore_pinned,
+                set_fg_ok,
+                attach_fg,
+                attach_target,
+                child_focus_restored,
+            });
+        }) {
             crate::crash_log::log_runtime(
                 "WARN",
                 "auto_paste",
-                "foreground did not switch to an external window; aborted paste",
+                &format!("failed to dispatch focus transfer onto main GUI thread: {}", err),
             );
-            if should_restore_pinned_window {
-                if self_fg_hwnd_val != 0 {
-                    unsafe {
-                        let _ = ShowWindow(HWND(self_fg_hwnd_val as *mut _), SW_SHOWNOACTIVATE);
-                    }
-                } else if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                    let _ = main_window.show();
-                    let _ = main_window.set_always_on_top(true);
-                }
-            }
-            return Ok(false);
+            return Ok(AutoPasteResult::failed("gui_dispatch_failed"));
         }
 
-        // Give target app event loop time to process WM_ACTIVATE and restore text caret.
-        let settle_ms = if focus_ready { 45 } else { 60 };
+        let outcome = match rx.await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                crate::crash_log::log_runtime(
+                    "WARN",
+                    "auto_paste",
+                    "main GUI thread dropped focus transfer channel",
+                );
+                return Ok(AutoPasteResult::failed("gui_dispatch_failed"));
+            }
+        };
+
+        if let Some(early) = outcome.early_result {
+            crate::crash_log::log_runtime(
+                "WARN",
+                "auto_paste",
+                &format!(
+                    "aborted before focus transfer: reason={}, target_exe={:?}, target_class={:?}, elevated={}",
+                    early.reason, early.target_exe, early.target_class, early.is_elevated
+                ),
+            );
+            return Ok(early);
+        }
+
+        // 4. Poll until foreground reaches the target HWND (or a valid visible window belonging
+        //    to the exact same target PID, e.g. multi-window Electron/Office/IM hosts).
+        let mut focus_ready = false;
+        for _ in 0..18 {
+            let matched = unsafe {
+                let current_fg = GetForegroundWindow();
+                if current_fg.is_invalid() {
+                    false
+                } else if (current_fg.0 as usize) == outcome.target_hwnd_val {
+                    true
+                } else {
+                    let mut fg_pid: u32 = 0;
+                    GetWindowThreadProcessId(current_fg, Some(&mut fg_pid));
+                    fg_pid != 0
+                        && fg_pid == outcome.target_pid
+                        && crate::window_lifecycle::is_valid_external_target(current_fg)
+                }
+            };
+            if matched {
+                focus_ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+
+        let (actual_fg_pid, actual_fg_exe, actual_fg_class) = unsafe {
+            let current_fg = GetForegroundWindow();
+            if current_fg.is_invalid() {
+                (0u32, None, None)
+            } else {
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(current_fg, Some(&mut pid));
+                (pid, get_process_exe_name(pid), get_window_class_name(current_fg))
+            }
+        };
+
+        // Never blindly fire Ctrl+V into an unrelated background window when target focus failed.
+        if !focus_ready {
+            let is_self_or_shell = actual_fg_pid == 0
+                || actual_fg_pid == std::process::id()
+                || actual_fg_class
+                    .as_deref()
+                    .map(crate::window_lifecycle::is_ignored_shell_class)
+                    .unwrap_or(false);
+            let reason = if is_self_or_shell {
+                "focus_transfer_failed"
+            } else {
+                "foreground_mismatch"
+            };
+            crate::crash_log::log_runtime(
+                "WARN",
+                "auto_paste",
+                &format!(
+                    "aborted paste ({}): target={:?}/{:?} (pid={}), actual_fg={:?}/{:?} (pid={}), set_fg_ok={}, attach_fg={}, attach_target={}, pinned={}",
+                    reason,
+                    outcome.target_exe,
+                    outcome.target_class,
+                    outcome.target_pid,
+                    actual_fg_exe,
+                    actual_fg_class,
+                    actual_fg_pid,
+                    outcome.set_fg_ok,
+                    outcome.attach_fg,
+                    outcome.attach_target,
+                    outcome.should_restore_pinned
+                ),
+            );
+            if outcome.should_restore_pinned {
+                restore_pinned_window_no_activate(&app, outcome.main_hwnd_val);
+            }
+            return Ok(AutoPasteResult {
+                pasted: false,
+                reason: reason.to_string(),
+                target_exe: outcome.target_exe,
+                target_class: outcome.target_class,
+                actual_fg_exe,
+                actual_fg_class,
+                focus_ready: false,
+                is_elevated: false,
+                settle_ms: 0,
+                shortcut_used: None,
+            });
+        }
+
+        // 5. Wait an adaptive settle period matching the target process class (RDP/VDI > Electron > Win32).
+        let effective_exe = actual_fg_exe.as_deref().or(outcome.target_exe.as_deref());
+        let (settle_ms, shortcut) = compute_paste_strategy(effective_exe);
         tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
 
-        let paste_result = tokio::task::spawn_blocking(send_ctrl_v_input)
-            .await
-            .map_err(|e| format!("Paste simulation task failed: {}", e))
-            .and_then(|res| res.map_err(|e| format!("Failed to simulate paste: {}", e)));
+        let paste_result =
+            tokio::task::spawn_blocking(move || send_paste_shortcut_input(shortcut))
+                .await
+                .map_err(|e| format!("Paste simulation task failed: {}", e))
+                .and_then(|res| res.map_err(|e| format!("Failed to simulate paste: {}", e)));
 
-        if should_restore_pinned_window {
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            if self_fg_hwnd_val != 0 {
-                unsafe {
-                    let _ = ShowWindow(HWND(self_fg_hwnd_val as *mut _), SW_SHOWNOACTIVATE);
-                }
-            } else if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = main_window.show();
-                let _ = main_window.set_always_on_top(true);
+        if outcome.should_restore_pinned {
+            let restore_delay_ms = settle_ms.max(140) + 60;
+            tokio::time::sleep(std::time::Duration::from_millis(restore_delay_ms)).await;
+            restore_pinned_window_no_activate(&app, outcome.main_hwnd_val);
+        }
+
+        match paste_result {
+            Ok(()) => {
+                crate::crash_log::log_runtime(
+                    "INFO",
+                    "auto_paste",
+                    &format!(
+                        "pasted: target={:?}/{:?}, actual_fg={:?}/{:?}, shortcut={}, settle_ms={}, pinned={}, child_focus_restored={}",
+                        outcome.target_exe,
+                        outcome.target_class,
+                        actual_fg_exe,
+                        actual_fg_class,
+                        shortcut.as_str(),
+                        settle_ms,
+                        outcome.should_restore_pinned,
+                        outcome.child_focus_restored
+                    ),
+                );
+                Ok(AutoPasteResult {
+                    pasted: true,
+                    reason: "ok".to_string(),
+                    target_exe: outcome.target_exe,
+                    target_class: outcome.target_class,
+                    actual_fg_exe,
+                    actual_fg_class,
+                    focus_ready: true,
+                    is_elevated: false,
+                    settle_ms,
+                    shortcut_used: Some(shortcut.as_str().to_string()),
+                })
+            }
+            Err(err) => {
+                crate::crash_log::log_runtime(
+                    "WARN",
+                    "auto_paste",
+                    &format!(
+                        "send_paste_shortcut_input failed: err={}, target={:?}, shortcut={}",
+                        err,
+                        outcome.target_exe,
+                        shortcut.as_str()
+                    ),
+                );
+                Ok(AutoPasteResult {
+                    pasted: false,
+                    reason: "send_input_failed".to_string(),
+                    target_exe: outcome.target_exe,
+                    target_class: outcome.target_class,
+                    actual_fg_exe,
+                    actual_fg_class,
+                    focus_ready: true,
+                    is_elevated: false,
+                    settle_ms,
+                    shortcut_used: Some(shortcut.as_str().to_string()),
+                })
             }
         }
-        paste_result?;
-        return Ok(true);
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
-        // Keep behavior extensible: other platforms currently fallback to copy-only.
-        Ok(false)
+        Ok(AutoPasteResult::failed("unsupported_platform"))
     }
 }
 
@@ -561,19 +1130,24 @@ fn image_source_path(item: &ClipboardItem) -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn send_paste_shortcut_input(
+    shortcut: PasteShortcut,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::time::Duration;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyboardLayout, MapVirtualKeyExW, SendInput, INPUT, INPUT_0,
         INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-        VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+        MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
+        VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     const VK_V_KEY: u16 = 0x56;
+    const VK_MENU_MASK_KEY: u16 = 0xE8; // Unassigned VK used to suppress Alt-Up Win32 menu bar activation
     const FALLBACK_SCAN_LCTRL: u16 = 0x1D;
+    const FALLBACK_SCAN_LSHIFT: u16 = 0x2A;
     const FALLBACK_SCAN_V: u16 = 0x2F;
+    const FALLBACK_SCAN_INSERT: u16 = 0x52;
     const QOLLECT_PASTE_EXTRA_INFO: usize = crate::copy_on_select::QOLLECT_PASTE_EXTRA_INFO;
 
     // Serialize all synthetic keyboard chords with copy-on-select so VK_LCONTROL is never interleaved.
@@ -630,8 +1204,21 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    // Wait until the physical left mouse button from double-clicking is fully released
-    // (apps ignore Ctrl+V while mouse-down state is still active).
+    let modifiers: [(VIRTUAL_KEY, bool); 11] = [
+        (VK_MENU, false),
+        (VK_LMENU, false),
+        (VK_RMENU, true),
+        (VK_CONTROL, false),
+        (VK_LCONTROL, false),
+        (VK_RCONTROL, true),
+        (VK_SHIFT, false),
+        (VK_LSHIFT, false),
+        (VK_RSHIFT, false),
+        (VK_LWIN, true),
+        (VK_RWIN, true),
+    ];
+
+    // 1. Wait until physical left mouse button from double-click is released.
     unsafe {
         for _ in 0..16 {
             if (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) == 0 {
@@ -640,22 +1227,37 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        // Release any lingering physical non-Left-Ctrl modifiers (including Right Ctrl / AltGr)
-        // with proper KEYEVENTF_EXTENDEDKEY flags to avoid distorting Ctrl+V.
-        for (modifier, is_extended) in [
-            (VK_MENU, false),
-            (VK_LMENU, false),
-            (VK_RMENU, true),
-            (VK_RCONTROL, true),
-            (VK_SHIFT, false),
-            (VK_LSHIFT, false),
-            (VK_RSHIFT, false),
-            (VK_LWIN, true),
-            (VK_RWIN, true),
-        ] {
+        // 2. Give lingering physical modifiers (e.g. Alt from Alt+X) a short natural release
+        //    window before synthesizing keyups, avoiding menu-bar misfires in classic Win32 apps.
+        for _ in 0..15 {
+            let any_down = modifiers
+                .iter()
+                .any(|(vk, _)| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0);
+            if !any_down {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // If Alt is still held, send an unassigned mask key before Alt-Up so Windows never
+        // translates the synthetic Alt release into WM_SYSCOMMAND(SC_KEYMENU) menu focus.
+        let alt_still_down = [VK_MENU, VK_LMENU, VK_RMENU]
+            .iter()
+            .any(|vk| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0);
+        if alt_still_down {
+            let _ = send_key_event(VK_MENU_MASK_KEY, 0, false, false);
+            let _ = send_key_event(VK_MENU_MASK_KEY, 0, true, false);
+        }
+
+        let mut released_any_modifier = false;
+        for (modifier, is_extended) in modifiers {
             if (GetAsyncKeyState(modifier.0 as i32) as u16 & 0x8000) != 0 {
                 let _ = send_key_event(modifier.0, 0, true, is_extended);
+                released_any_modifier = true;
             }
+        }
+        if released_any_modifier {
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 
@@ -671,52 +1273,119 @@ fn send_ctrl_v_input() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         GetKeyboardLayout(target_tid)
     };
 
-    let scan_ctrl = unsafe {
-        let mapped = MapVirtualKeyExW(VK_LCONTROL.0 as u32, MAPVK_VK_TO_VSC, target_hkl) as u16;
+    let map_scan = |vk: u16, fallback: u16| -> u16 {
+        let mapped = unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, target_hkl) as u16 };
         if mapped != 0 {
             mapped
         } else {
-            FALLBACK_SCAN_LCTRL
-        }
-    };
-    let scan_v = unsafe {
-        let mapped = MapVirtualKeyExW(VK_V_KEY as u32, MAPVK_VK_TO_VSC, target_hkl) as u16;
-        if mapped != 0 {
-            mapped
-        } else {
-            FALLBACK_SCAN_V
+            fallback
         }
     };
 
-    // 1. Press concrete Left Ctrl down and allow target window & IME to register modifier state.
-    send_key_event(VK_LCONTROL.0, scan_ctrl, false, false)?;
-    let ctrl_guard = KeyReleaseGuard {
-        vk: VK_LCONTROL.0,
-        scan: scan_ctrl,
-        extended: false,
-        active: true,
-    };
-    std::thread::sleep(Duration::from_millis(20));
+    match shortcut {
+        PasteShortcut::CtrlV => {
+            let scan_ctrl = map_scan(VK_LCONTROL.0, FALLBACK_SCAN_LCTRL);
+            let scan_v = map_scan(VK_V_KEY, FALLBACK_SCAN_V);
 
-    // 2. Press V down (guarded so early error/panic still releases V) -> brief hold -> release V up.
-    send_key_event(VK_V_KEY, scan_v, false, false)?;
-    let mut v_guard = KeyReleaseGuard {
-        vk: VK_V_KEY,
-        scan: scan_v,
-        extended: false,
-        active: true,
-    };
-    std::thread::sleep(Duration::from_millis(15));
-    let v_up_res = send_key_event(VK_V_KEY, scan_v, true, false);
-    if v_up_res.is_ok() {
-        v_guard.active = false;
+            send_key_event(VK_LCONTROL.0, scan_ctrl, false, false)?;
+            let ctrl_guard = KeyReleaseGuard {
+                vk: VK_LCONTROL.0,
+                scan: scan_ctrl,
+                extended: false,
+                active: true,
+            };
+            std::thread::sleep(Duration::from_millis(20));
+
+            send_key_event(VK_V_KEY, scan_v, false, false)?;
+            let mut v_guard = KeyReleaseGuard {
+                vk: VK_V_KEY,
+                scan: scan_v,
+                extended: false,
+                active: true,
+            };
+            std::thread::sleep(Duration::from_millis(15));
+            let v_up_res = send_key_event(VK_V_KEY, scan_v, true, false);
+            if v_up_res.is_ok() {
+                v_guard.active = false;
+            }
+            drop(v_guard);
+            v_up_res?;
+
+            std::thread::sleep(Duration::from_millis(30));
+            drop(ctrl_guard);
+        }
+        PasteShortcut::CtrlShiftV => {
+            let scan_ctrl = map_scan(VK_LCONTROL.0, FALLBACK_SCAN_LCTRL);
+            let scan_shift = map_scan(VK_LSHIFT.0, FALLBACK_SCAN_LSHIFT);
+            let scan_v = map_scan(VK_V_KEY, FALLBACK_SCAN_V);
+
+            send_key_event(VK_LCONTROL.0, scan_ctrl, false, false)?;
+            let ctrl_guard = KeyReleaseGuard {
+                vk: VK_LCONTROL.0,
+                scan: scan_ctrl,
+                extended: false,
+                active: true,
+            };
+            send_key_event(VK_LSHIFT.0, scan_shift, false, false)?;
+            let shift_guard = KeyReleaseGuard {
+                vk: VK_LSHIFT.0,
+                scan: scan_shift,
+                extended: false,
+                active: true,
+            };
+            std::thread::sleep(Duration::from_millis(20));
+
+            send_key_event(VK_V_KEY, scan_v, false, false)?;
+            let mut v_guard = KeyReleaseGuard {
+                vk: VK_V_KEY,
+                scan: scan_v,
+                extended: false,
+                active: true,
+            };
+            std::thread::sleep(Duration::from_millis(15));
+            let v_up_res = send_key_event(VK_V_KEY, scan_v, true, false);
+            if v_up_res.is_ok() {
+                v_guard.active = false;
+            }
+            drop(v_guard);
+            v_up_res?;
+
+            std::thread::sleep(Duration::from_millis(30));
+            drop(shift_guard);
+            drop(ctrl_guard);
+        }
+        PasteShortcut::ShiftInsert => {
+            let scan_shift = map_scan(VK_LSHIFT.0, FALLBACK_SCAN_LSHIFT);
+            let scan_insert = map_scan(VK_INSERT.0, FALLBACK_SCAN_INSERT);
+
+            send_key_event(VK_LSHIFT.0, scan_shift, false, false)?;
+            let shift_guard = KeyReleaseGuard {
+                vk: VK_LSHIFT.0,
+                scan: scan_shift,
+                extended: false,
+                active: true,
+            };
+            std::thread::sleep(Duration::from_millis(20));
+
+            send_key_event(VK_INSERT.0, scan_insert, false, true)?;
+            let mut ins_guard = KeyReleaseGuard {
+                vk: VK_INSERT.0,
+                scan: scan_insert,
+                extended: true,
+                active: true,
+            };
+            std::thread::sleep(Duration::from_millis(15));
+            let ins_up_res = send_key_event(VK_INSERT.0, scan_insert, true, true);
+            if ins_up_res.is_ok() {
+                ins_guard.active = false;
+            }
+            drop(ins_guard);
+            ins_up_res?;
+
+            std::thread::sleep(Duration::from_millis(30));
+            drop(shift_guard);
+        }
     }
-    drop(v_guard);
-    v_up_res?;
-
-    // 3. Trailing hold before releasing Left Ctrl so async apps/IME never read Ctrl=up on V.
-    std::thread::sleep(Duration::from_millis(30));
-    drop(ctrl_guard);
 
     Ok(())
 }
@@ -1090,5 +1759,45 @@ mod tests {
             strip_windows_verbatim_prefix(r"\\?\UNC\server\share"),
             r"\\?\UNC\server\share"
         );
+    }
+
+    #[test]
+    fn compute_paste_strategy_adapts_settle_time_and_terminal_shortcuts() {
+        assert_eq!(
+            compute_paste_strategy(Some("mstsc.exe")),
+            (220, PasteShortcut::CtrlV)
+        );
+        assert_eq!(
+            compute_paste_strategy(Some("SangforVDI.exe")),
+            (220, PasteShortcut::CtrlV)
+        );
+        assert_eq!(
+            compute_paste_strategy(Some("WindowsTerminal.exe")),
+            (80, PasteShortcut::CtrlShiftV)
+        );
+        assert_eq!(
+            compute_paste_strategy(Some("putty.exe")),
+            (75, PasteShortcut::ShiftInsert)
+        );
+        assert_eq!(
+            compute_paste_strategy(Some("Code.exe")),
+            (95, PasteShortcut::CtrlV)
+        );
+        assert_eq!(
+            compute_paste_strategy(Some("notepad.exe")),
+            (65, PasteShortcut::CtrlV)
+        );
+        assert_eq!(compute_paste_strategy(None), (65, PasteShortcut::CtrlV));
+    }
+
+    #[test]
+    fn auto_paste_result_serializes_structured_camel_case_fields() {
+        let res = AutoPasteResult::failed("target_elevated_uipi");
+        let val = serde_json::to_value(&res).expect("AutoPasteResult should serialize");
+        assert_eq!(val["pasted"], false);
+        assert_eq!(val["reason"], "target_elevated_uipi");
+        assert_eq!(val["isElevated"], false);
+        assert_eq!(val["focusReady"], false);
+        assert_eq!(val["settleMs"], 0);
     }
 }

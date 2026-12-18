@@ -27,6 +27,8 @@ export const pushCopyFeedback = (
     itemId,
     source = 'global',
     autoPaste = false,
+    autoPasteReason = null,
+    autoPasteTarget = null,
     clearAfterMs = 1000,
     extraState = {},
   },
@@ -46,7 +48,9 @@ export const pushCopyFeedback = (
       copiedItemId: itemId,
       copyFeedbackSource: feedbackSource,
       copyFeedbackToken: feedbackToken,
-      lastCopyWasAutoPaste: autoPaste,
+      lastCopyWasAutoPaste: Boolean(autoPaste),
+      lastAutoPasteReason: autoPaste ? null : (autoPasteReason || null),
+      lastAutoPasteTarget: autoPaste ? null : (autoPasteTarget || null),
       lastCopyFailureReason: null,
     };
   });
@@ -60,6 +64,8 @@ export const pushCopyFeedback = (
           copiedItemId: null,
           copyFeedbackSource: null,
           lastCopyWasAutoPaste: false,
+          lastAutoPasteReason: null,
+          lastAutoPasteTarget: null,
         };
       });
     }, clearAfterMs);

@@ -507,7 +507,6 @@ function HistoryStream({ style }) {
     isMiniMode,
     isCollectionMode,
     setPanelMode,
-    handleCopy,
     handleCopyAndAutoPaste,
     selectedItemIds,
     historyTagShortcutEnabled,
@@ -569,11 +568,17 @@ function HistoryStream({ style }) {
     }
   }, [toggleSelectItem, setFocusedIndex]);
 
+  const handleQuickPasteFromCard = useCallback((item) => {
+    if (!item?.id) return;
+    handleCopyAndAutoPaste(item, 'history', { bypassInternalSourceProtection: true });
+  }, [handleCopyAndAutoPaste]);
+
   const rowCommonProps = useMemo(() => ({
     rowGap,
     timeTick,
     supportsNativeExternalDrag: SUPPORTS_NATIVE_EXTERNAL_DRAG,
     onStartExternalDrag: handleStartExternalDrag,
+    onQuickPaste: handleQuickPasteFromCard,
     onToggleFavorite: toggleFavorite,
     onOpenItem: handleOpenItem,
     onRevealInFolder: handleRevealInFolder,
@@ -586,6 +591,7 @@ function HistoryStream({ style }) {
     rowGap,
     timeTick,
     handleStartExternalDrag,
+    handleQuickPasteFromCard,
     toggleFavorite,
     handleOpenItem,
     handleRevealInFolder,
@@ -839,7 +845,6 @@ function HistoryStream({ style }) {
               onVisibleItemsChange={setCollectionVisibleItems}
               onAddTagToItem={addTagToItem}
               onOpenQuickNote={handleOpenQuickNote}
-              onCopy={handleCopy}
               onCopyPlainText={handleCopyPlainText}
               onCopyAndAutoPaste={handleCopyAndAutoPaste}
               onSetSelectedItemIds={setSelectedItemIds}

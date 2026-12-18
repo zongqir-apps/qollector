@@ -373,6 +373,7 @@ pub fn update_tray_language(app: &AppHandle, lang: &str) {
 }
 
 fn toggle_main_window(app: &tauri::AppHandle) {
+    crate::window_lifecycle::record_external_active_window();
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {

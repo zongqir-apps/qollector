@@ -1860,10 +1860,14 @@ impl ClipboardManager {
         // Write to OS clipboard BEFORE touching updated_at so failed writes never mutate sort order.
         self.platform.set_content(content).await?;
 
-        // Reusing an existing item counts as activity, so refresh updated_at for sorting unless skip_touch is requested.
+        // Reusing an existing item counts as activity, so refresh updated_at asynchronously off
+        // the critical copy->paste hot path (prevents SQLite write locks from delaying focus switch).
         if !skip_touch {
-            let repo = &self.repository;
-            let _ = repo.touch(&item.id).await;
+            let repo = Arc::clone(&self.repository);
+            let item_id = item.id.clone();
+            tokio::spawn(async move {
+                let _ = repo.touch(&item_id).await;
+            });
         }
 
         Ok(())

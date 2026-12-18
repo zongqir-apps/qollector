@@ -41,7 +41,6 @@ function CollectionBoard({
   onVisibleItemsChange,
   onAddTagToItem,
   onOpenQuickNote,
-  onCopy,
   onCopyPlainText,
   onCopyAndAutoPaste,
   onSetSelectedItemIds,
@@ -161,7 +160,6 @@ function CollectionBoard({
     onOpenPreview,
     onOpenContextMenu,
     onOpenQuickNote,
-    onCopy,
     onCopyAndAutoPaste,
     onSetSelectedItemIds,
     onToggleSelectItem,
@@ -365,6 +363,11 @@ function CollectionBoard({
     setOpenColorPickerItemId((current) => (current === itemId ? null : itemId));
   }, []);
 
+  const handleQuickPasteCollectionCard = useCallback((item) => {
+    if (!item?.id) return;
+    onCopyAndAutoPaste?.(item, 'collection', { bypassInternalSourceProtection: true });
+  }, [onCopyAndAutoPaste]);
+
   const handleCopyTranslation = useCallback(async (text) => {
     if (!text) return false;
     if (onCopyPlainText) {
@@ -411,6 +414,7 @@ function CollectionBoard({
         onBackgroundSelect={handleBackgroundSelect}
         onToggleRailTag={toggleRailTag}
         onOpenQuickNote={onOpenQuickNote}
+        onQuickPaste={handleQuickPasteCollectionCard}
         onCopyTranslation={handleCopyTranslation}
       />
     );
@@ -438,6 +442,7 @@ function CollectionBoard({
     handleBackgroundSelect,
     toggleRailTag,
     onOpenQuickNote,
+    handleQuickPasteCollectionCard,
     handleCopyTranslation,
   ]);
 

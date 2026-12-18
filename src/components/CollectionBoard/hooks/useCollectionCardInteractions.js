@@ -20,7 +20,6 @@ export default function useCollectionCardInteractions({
   onOpenPreview,
   onOpenContextMenu,
   onOpenQuickNote,
-  onCopy,
   onCopyAndAutoPaste,
   onSetSelectedItemIds,
   onToggleSelectItem,
@@ -221,11 +220,7 @@ export default function useCollectionCardInteractions({
       if (isCollectionSortMode) {
         return;
       }
-      if (item.type_ === 'image' || item.type_ === 'file') {
-        onCopy?.(item, 'collection');
-        return;
-      }
-      onCopyAndAutoPaste?.(item, 'collection');
+      onCopyAndAutoPaste?.(item, 'collection', { bypassInternalSourceProtection: true });
       return;
     }
     if (event.key === ' ') {
@@ -261,7 +256,6 @@ export default function useCollectionCardInteractions({
     clearCollectionCardClickTimer,
     handleOpenContextMenuFromKeyboard,
     isCollectionSortMode,
-    onCopy,
     onCopyAndAutoPaste,
     onOpenPreview,
     onOpenQuickNote,

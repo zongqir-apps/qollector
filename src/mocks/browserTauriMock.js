@@ -686,6 +686,20 @@ if (typeof window !== 'undefined' && !window.__TAURI_INTERNALS__) {
       case 'plugin:window|is_maximized':
         return false;
 
+      case 'try_paste_foreground':
+        return {
+          pasted: false,
+          reason: 'unsupported_platform',
+          targetExe: null,
+          targetClass: null,
+          actualFgExe: null,
+          actualFgClass: null,
+          focusReady: false,
+          isElevated: false,
+          settleMs: 0,
+          shortcutUsed: null,
+        };
+
       case 'plugin:process|relaunch':
         window.location.reload();
         return true;

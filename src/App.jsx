@@ -64,12 +64,36 @@ function AppThemeEffectHost() {
   return null;
 }
 
+const resolveAutoPasteFallbackMessage = (t, reason, target) => {
+  const safeTarget = typeof target === 'string' && target.trim() ? target.trim() : '';
+  switch (reason) {
+    case 'target_elevated_uipi':
+      return safeTarget
+        ? t('item.autoPasteFallback.elevatedWithTarget', { target: safeTarget })
+        : t('item.autoPasteFallback.elevated');
+    case 'no_target_window':
+      return t('item.autoPasteFallback.noTarget');
+    case 'focus_transfer_failed':
+    case 'foreground_mismatch':
+      return t('item.autoPasteFallback.focusFailed');
+    case 'unsupported_platform':
+      return t('item.autoPasteFallback.unsupported');
+    case 'send_input_failed':
+    case 'gui_dispatch_failed':
+      return t('item.autoPasteFallback.inputFailed');
+    default:
+      return null;
+  }
+};
+
 function AppCopyFeedbackHost({ showAppFeedback }) {
   const { t } = useTranslation();
   const copiedItemId = useAppStore((s) => s.copiedItemId);
   const copyFeedbackSource = useAppStore((s) => s.copyFeedbackSource);
   const copyFeedbackToken = useAppStore((s) => s.copyFeedbackToken);
   const lastCopyWasAutoPaste = useAppStore((s) => s.lastCopyWasAutoPaste);
+  const lastAutoPasteReason = useAppStore((s) => s.lastAutoPasteReason);
+  const lastAutoPasteTarget = useAppStore((s) => s.lastAutoPasteTarget);
 
   useEffect(() => {
     if (!copiedItemId) return undefined;
@@ -80,13 +104,30 @@ function AppCopyFeedbackHost({ showAppFeedback }) {
       return undefined;
     }
 
+    if (!lastCopyWasAutoPaste && lastAutoPasteReason) {
+      const fallbackMsg = resolveAutoPasteFallbackMessage(t, lastAutoPasteReason, lastAutoPasteTarget);
+      if (fallbackMsg) {
+        showAppFeedback(fallbackMsg, 'warning', 2600);
+        return undefined;
+      }
+    }
+
     const channelKey = copyFeedbackSource || 'global';
     const channelLabel = t(`feedback.channel.${channelKey}`, { defaultValue: t('feedback.channel.global') });
     const actionLabel = lastCopyWasAutoPaste ? t('item.autoPasted') : t('item.copied');
     showAppFeedback(`${actionLabel} - ${channelLabel}`, 'success', 1400);
 
     return undefined;
-  }, [copiedItemId, copyFeedbackToken, copyFeedbackSource, lastCopyWasAutoPaste, showAppFeedback, t]);
+  }, [
+    copiedItemId,
+    copyFeedbackToken,
+    copyFeedbackSource,
+    lastCopyWasAutoPaste,
+    lastAutoPasteReason,
+    lastAutoPasteTarget,
+    showAppFeedback,
+    t,
+  ]);
 
   return null;
 }

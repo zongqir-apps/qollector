@@ -181,6 +181,9 @@ fn show_main_window_near_cursor(app: &tauri::AppHandle) {
 }
 
 fn toggle_main_window_from_shortcut(app: tauri::AppHandle) {
+    // Capture the active external window synchronously on the hotkey callback thread
+    // before spawning async work so rapid focus shifts never lose the target HWND/caret.
+    crate::window_lifecycle::record_external_active_window();
     tauri::async_runtime::spawn(async move {
         if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
             let is_visible = window.is_visible().unwrap_or(false);
@@ -330,6 +333,7 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            crate::window_lifecycle::record_external_active_window();
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 match ensure_main_window(&app_handle) {

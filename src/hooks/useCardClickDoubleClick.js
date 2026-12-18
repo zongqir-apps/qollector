@@ -71,13 +71,14 @@ export default function useCardClickDoubleClick({
     }
 
     const now = Date.now();
+    const isNativeMultiClick = !disabled && Number(event?.detail) >= 2;
     const isFallbackDoubleClick = (
       !disabled
       && lastClickRef.current.itemId === item.id
       && now - lastClickRef.current.timestamp <= DOUBLE_CLICK_FALLBACK_WINDOW_MS
     );
 
-    if (isFallbackDoubleClick) {
+    if (isFallbackDoubleClick || isNativeMultiClick) {
       event.preventDefault();
       lastClickRef.current = { itemId: null, timestamp: 0 };
       options.onBeforeFallbackDoubleClick?.();
@@ -97,13 +98,16 @@ export default function useCardClickDoubleClick({
     lastClickRef.current = { itemId: item.id, timestamp: now };
     clickTimerRef.current = setTimeout(() => {
       clickTimerRef.current = null;
-      // Clear lastClickRef once single-click preview fires so a second click between 320–450ms
-      // never triggers both preview AND fallback double-click auto-paste.
+      // Only open preview when no newer double-click superseded this pending single-click.
+      if (isWithinDoubleClickDedupe(item.id)) {
+        lastClickRef.current = { itemId: null, timestamp: 0 };
+        return;
+      }
       lastClickRef.current = { itemId: null, timestamp: 0 };
       options.onSingleClick?.(item);
     }, PREVIEW_CLICK_DELAY_MS);
     return 'single-scheduled';
-  }, [clearPendingClick, disabled, triggerDoubleClickDeduped]);
+  }, [clearPendingClick, disabled, isWithinDoubleClickDedupe, triggerDoubleClickDeduped]);
 
   const handleCardDoubleClickSequence = useCallback((item, event, options = {}) => {
     if (!item?.id) return false;

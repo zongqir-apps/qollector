@@ -19,6 +19,40 @@ import { mergeUniqueById } from './historyListRuntime.js';
 import { applyItemDeletionToState, applyItemPatchToState } from './itemPatchHelper.js';
 import { enqueueItemMutation, mutateItemSerialized } from './itemMutationHelper.js';
 
+export const normalizeAutoPasteResponse = (raw) => {
+  if (raw && typeof raw === 'object') {
+    const pasted = Boolean(raw.pasted);
+    const reason = typeof raw.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim()
+      : (pasted ? 'ok' : 'unknown');
+    return {
+      pasted,
+      reason,
+      targetExe: typeof raw.targetExe === 'string' && raw.targetExe.trim() ? raw.targetExe.trim() : null,
+      targetClass: typeof raw.targetClass === 'string' ? raw.targetClass : null,
+      actualFgExe: typeof raw.actualFgExe === 'string' ? raw.actualFgExe : null,
+      actualFgClass: typeof raw.actualFgClass === 'string' ? raw.actualFgClass : null,
+      focusReady: Boolean(raw.focusReady),
+      isElevated: Boolean(raw.isElevated),
+      settleMs: Number(raw.settleMs) || 0,
+      shortcutUsed: typeof raw.shortcutUsed === 'string' ? raw.shortcutUsed : null,
+    };
+  }
+  const pasted = Boolean(raw);
+  return {
+    pasted,
+    reason: pasted ? 'ok' : 'focus_transfer_failed',
+    targetExe: null,
+    targetClass: null,
+    actualFgExe: null,
+    actualFgClass: null,
+    focusReady: pasted,
+    isElevated: false,
+    settleMs: 0,
+    shortcutUsed: null,
+  };
+};
+
 const shouldSkipInternalSourceCopy = (item, allowInternalCopy, options = {}) => {
   if (options?.bypassInternalSourceProtection) return false;
   if (allowInternalCopy) return false;
@@ -149,12 +183,16 @@ export const createItemActions = (set, get) => {
         && Boolean(get().autoPasteOnDoubleClick);
 
       if (!shouldAutoPaste) {
+        const autoPasteUnsupported = autoPasteRequested
+          && !SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK
+          && Boolean(get().autoPasteOnDoubleClick);
         if (copyActionSeq === reqSeq) {
           pushCopyFeedback(set, {
             itemId: itemForCopy.id,
             source,
             autoPaste: false,
-            clearAfterMs: 1000,
+            autoPasteReason: autoPasteUnsupported ? 'unsupported_platform' : null,
+            clearAfterMs: autoPasteUnsupported ? 2200 : 1000,
             extraState: buildActivityPatch || {},
           });
         } else if (buildActivityPatch) {
@@ -163,27 +201,35 @@ export const createItemActions = (set, get) => {
         return true;
       }
 
-      if (buildActivityPatch) {
-        set((state) => buildActivityPatch(state));
-      }
-
-      let pasted = false;
+      // Trigger focus transfer + paste IMMEDIATELY after clipboard write without waiting
+      // for React list re-render (apply activity reorder patch right after paste resolves).
+      let pasteResult = normalizeAutoPasteResponse(false);
       try {
-        pasted = Boolean(await invoke('try_paste_foreground'));
-        if (!pasted) {
-          console.info('[AutoPaste] Platform not implemented, copied only');
+        const rawPaste = await invoke('try_paste_foreground');
+        pasteResult = normalizeAutoPasteResponse(rawPaste);
+        if (!pasteResult.pasted) {
+          console.warn('[AutoPaste] Degraded to copy-only:', pasteResult);
         }
       } catch (error) {
-        console.warn('[AutoPaste] Paste simulation failed, copied only:', error);
+        console.warn('[AutoPaste] Paste simulation IPC failed, copied only:', error);
+        pasteResult = {
+          ...normalizeAutoPasteResponse(false),
+          reason: 'send_input_failed',
+        };
       }
 
       if (copyActionSeq === reqSeq && isSessionUnlocked(startLockEpoch)) {
         pushCopyFeedback(set, {
           itemId: itemForCopy.id,
           source,
-          autoPaste: pasted,
-          clearAfterMs: pasted ? 1500 : 1000,
+          autoPaste: pasteResult.pasted,
+          autoPasteReason: pasteResult.pasted ? null : pasteResult.reason,
+          autoPasteTarget: pasteResult.pasted ? null : pasteResult.targetExe,
+          clearAfterMs: pasteResult.pasted ? 1500 : 2400,
+          extraState: buildActivityPatch || {},
         });
+      } else if (buildActivityPatch && isSessionUnlocked(startLockEpoch)) {
+        set((state) => buildActivityPatch(state));
       }
       return true;
     } catch (error) {
@@ -202,18 +248,58 @@ export const createItemActions = (set, get) => {
     handleCopyAndAutoPaste: (item, source = 'global', options = {}) =>
       performItemCopy(item, source, { ...options, autoPaste: true }),
 
-    handleCopyPlainText: async (text, source = 'global') => {
+    handleCopyPlainText: async (text, source = 'global', options = {}) => {
+      const autoPasteRequested = Boolean(options?.autoPaste);
       const startLockEpoch = get()?.lockEpoch;
       if (!isSessionUnlocked(startLockEpoch)) return false;
       const reqSeq = ++copyActionSeq;
       try {
         await invoke('copy_plain_text', { text });
+        if (!isSessionUnlocked(startLockEpoch)) return false;
+
+        const shouldAutoPaste = autoPasteRequested
+          && SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK
+          && Boolean(get().autoPasteOnDoubleClick);
+
+        if (!shouldAutoPaste) {
+          const autoPasteUnsupported = autoPasteRequested
+            && !SUPPORTS_AUTO_PASTE_ON_DOUBLE_CLICK
+            && Boolean(get().autoPasteOnDoubleClick);
+          if (copyActionSeq === reqSeq) {
+            pushCopyFeedback(set, {
+              itemId: 'plain-text',
+              source,
+              autoPaste: false,
+              autoPasteReason: autoPasteUnsupported ? 'unsupported_platform' : null,
+              clearAfterMs: autoPasteUnsupported ? 2200 : 1000,
+            });
+          }
+          return true;
+        }
+
+        let pasteResult = normalizeAutoPasteResponse(false);
+        try {
+          const rawPaste = await invoke('try_paste_foreground');
+          pasteResult = normalizeAutoPasteResponse(rawPaste);
+          if (!pasteResult.pasted) {
+            console.warn('[AutoPaste] Plain-text auto-paste degraded to copy-only:', pasteResult);
+          }
+        } catch (error) {
+          console.warn('[AutoPaste] Plain-text paste simulation failed, copied only:', error);
+          pasteResult = {
+            ...normalizeAutoPasteResponse(false),
+            reason: 'send_input_failed',
+          };
+        }
+
         if (copyActionSeq === reqSeq && isSessionUnlocked(startLockEpoch)) {
           pushCopyFeedback(set, {
             itemId: 'plain-text',
             source,
-            autoPaste: false,
-            clearAfterMs: 1000,
+            autoPaste: pasteResult.pasted,
+            autoPasteReason: pasteResult.pasted ? null : pasteResult.reason,
+            autoPasteTarget: pasteResult.pasted ? null : pasteResult.targetExe,
+            clearAfterMs: pasteResult.pasted ? 1500 : 2400,
           });
         }
         return true;

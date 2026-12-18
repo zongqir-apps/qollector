@@ -140,7 +140,7 @@ export default function useHistoryContextMenuActions({
           return;
         }
         case 'quickPaste':
-          await handleCopyAndAutoPaste(currentItem, contextCopySource);
+          await handleCopyAndAutoPaste(currentItem, contextCopySource, { bypassInternalSourceProtection: true });
           closeContextMenu();
           return;
         case 'multiSelect': {
