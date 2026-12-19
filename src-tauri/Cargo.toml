@@ -78,6 +78,8 @@ windows = { version = "0.58", features = [
 ] }
 uiautomation = { version = "0.25", features = ["event"] }
 drag = "2.1.0"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 # Linux specific
 [target.'cfg(target_os = "linux")'.dependencies]

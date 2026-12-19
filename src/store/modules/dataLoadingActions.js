@@ -1,5 +1,4 @@
 import { getRecentItemsLight, getRecentItems, getMoreItems } from '../../services/clipboardService.js';
-import { detectAndUpdateCodeLanguage } from '../../services/codeDetectionService.js';
 import {
   getItemsMemoryCap,
   getItemsPageSize,
@@ -7,7 +6,6 @@ import {
   mergeUniqueById,
 } from './historyListRuntime.js';
 import { buildItemDerivations } from './itemsIndex.js';
-import { applyItemPatchesToState } from './itemPatchHelper.js';
 
 const FOCUS_FULL_REFRESH_FALLBACK_MS = 60_000;
 
@@ -58,40 +56,6 @@ export const createDataLoadingActions = (set, get) => {
   let loadItemsRequestSeq = 0;
   let loadMoreRequestSeq = 0;
   let lastLoadItemsCompletedAt = 0;
-
-  const createCodeLanguageBatchUpdater = (isStillValid) => {
-    let pendingById = new Map();
-    let flushTimer = null;
-
-    const flush = () => {
-      flushTimer = null;
-      if (pendingById.size === 0 || !isStillValid()) {
-        pendingById.clear();
-        return;
-      }
-
-      const updates = pendingById;
-      pendingById = new Map();
-
-      set((state) => {
-        const patchesById = new Map();
-        updates.forEach((nextLanguage, id) => {
-          const existing = state.itemsById?.get(id);
-          if (existing && existing.code_language === nextLanguage) return;
-          patchesById.set(id, { code_language: nextLanguage });
-        });
-        if (patchesById.size === 0) return {};
-        return applyItemPatchesToState(state, patchesById);
-      });
-    };
-
-    return (id, language) => {
-      if (!id || !language || !isStillValid()) return;
-      pendingById.set(id, language);
-      if (flushTimer != null) return;
-      flushTimer = setTimeout(flush, 0);
-    };
-  };
 
   return {
     loadItems: async () => {
@@ -164,12 +128,6 @@ export const createDataLoadingActions = (set, get) => {
           fetchLimit,
         });
 
-        devLog('[Perf:Store] Calling detectAndUpdateCodeLanguage at', performance.now().toFixed(1), 'ms');
-        const queueCodeLanguageUpdate = createCodeLanguageBatchUpdater(
-          () => requestSeq === loadItemsRequestSeq && get().lockEpoch === startLockEpoch,
-        );
-        void detectAndUpdateCodeLanguage(mergedItems, queueCodeLanguageUpdate);
-
         devLog('[Perf:Store] loadItems COMPLETE at', performance.now().toFixed(1), 'ms');
       } catch (error) {
         if (requestSeq !== loadItemsRequestSeq) return;
@@ -225,10 +183,6 @@ export const createDataLoadingActions = (set, get) => {
             memoryCap,
           });
         }
-        const queueCodeLanguageUpdate = createCodeLanguageBatchUpdater(
-          () => reqSeq === loadMoreRequestSeq && get().lockEpoch === startLockEpoch,
-        );
-        void detectAndUpdateCodeLanguage(more, queueCodeLanguageUpdate);
       } catch (error) {
         console.error('加载更多失败:', error);
       } finally {

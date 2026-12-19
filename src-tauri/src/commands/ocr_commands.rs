@@ -119,11 +119,8 @@ pub async fn recognize_and_update(
     .await
     .map_err(|e| format!("OCR path validation failed: {}", e))??;
 
-    // OCR recognition
-    let service_opt = {
-        let service_guard = state.service.lock();
-        service_guard.clone()
-    };
+    // Lazily initialize OCR service on first actual recognition request.
+    let service_opt = crate::ocr::ensure_ocr_service_ready(&state.service, &state.config_repo, false).await?;
 
     let ocr_text = if let Some(service) = service_opt {
         let result = service
@@ -132,7 +129,7 @@ pub async fn recognize_and_update(
             .map_err(|e| format!("OCR recognition failed: {}", e))?;
         result.text
     } else {
-        return Err("OCR service not initialized".to_string());
+        return Err("OCR service is disabled or not initialized".to_string());
     };
 
     // 更新数据库

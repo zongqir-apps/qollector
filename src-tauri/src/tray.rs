@@ -9,7 +9,7 @@ use tauri::{
 
 use crate::core::clipboard_manager::ClipboardManager;
 use crate::window_lifecycle::{
-    ensure_main_window, hide_main_window, AppExitState, MAIN_WINDOW_LABEL,
+    ensure_main_window, hide_main_window, show_main_window, AppExitState, MAIN_WINDOW_LABEL,
 };
 
 /// Shared tray language state so menu event handlers always use the latest language.
@@ -245,9 +245,7 @@ pub fn setup_tray(
                     tauri::async_runtime::spawn(async move {
                         match ensure_main_window(&app_handle) {
                             Ok(window) => {
-                                let _ = window.show();
-                                let _ = window.unminimize();
-                                let _ = window.set_focus();
+                                show_main_window(&window);
                             }
                             Err(error) => {
                                 eprintln!(
@@ -265,9 +263,7 @@ pub fn setup_tray(
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Ok(window) = ensure_main_window(&app_handle) {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
+                            show_main_window(&window);
                             window.open_devtools();
                         }
                     });
@@ -389,9 +385,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
         crate::window_lifecycle::record_external_active_window();
         match ensure_main_window(&app_handle) {
             Ok(window) => {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+                show_main_window(&window);
             }
             Err(error) => {
                 eprintln!("[Tray] failed to ensure main window on toggle: {}", error);

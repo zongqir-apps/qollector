@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import useAppStore from '../store/useAppStore';
-import { prewarmCodeLanguageDetection } from '../services/codeDetectionService';
 import { QUICK_NOTE_SAVED_EVENT } from '../services/quickNoteService';
 import { hasActiveModalOverlay, isEditableElement } from '../utils/domHelpers';
 import { safeGetStorageItem } from '../utils/safeStorage';
@@ -42,17 +41,17 @@ export default function useAppRuntimeEvents({
         console.error('[Startup:frontend] initial loadConfigs failed:', error);
       });
 
-    let prewarmTimer = null;
-    let idleHandle = null;
-    const warmup = () => {
-      if (disposed) return;
-      prewarmCodeLanguageDetection();
+    let pendingHiddenRefresh = false;
+    const isDocumentHidden = () => (
+      typeof document !== 'undefined' && Boolean(document.hidden)
+    );
+    const scheduleOrRunRefresh = () => {
+      if (isDocumentHidden()) {
+        pendingHiddenRefresh = true;
+        return;
+      }
+      void loadItems();
     };
-    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-      idleHandle = window.requestIdleCallback(warmup, { timeout: 1200 });
-    } else {
-      prewarmTimer = window.setTimeout(warmup, 250);
-    }
 
     const isAppLocked = () => {
       const state = useAppStore.getState();
@@ -77,27 +76,29 @@ export default function useAppRuntimeEvents({
 
     registerTauriListener('clipboard-changed', () => {
       if (isAppLocked()) return;
-      loadItems();
+      scheduleOrRunRefresh();
     });
     registerTauriListener('clipboard-chunk-progress', (event) => {
-      if (isAppLocked()) return;
+      if (isAppLocked() || isDocumentHidden()) return;
       const { index, total } = event.payload || {};
       showAppFeedback(i18n.t('item.chunkReceivedProgress', { index, total }), 'info', 1600);
     });
     registerTauriListener('clipboard-chunk-complete', (event) => {
       if (isAppLocked()) return;
-      const { total, char_count } = event.payload || {};
-      showAppFeedback(i18n.t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
-      loadItems();
+      if (!isDocumentHidden()) {
+        const { total, char_count } = event.payload || {};
+        showAppFeedback(i18n.t('item.chunkReassembledSuccess', { total, chars: char_count }), 'success', 2800);
+      }
+      scheduleOrRunRefresh();
     });
     registerTauriListener('clipboard-chunk-timeout', (event) => {
-      if (isAppLocked()) return;
+      if (isAppLocked() || isDocumentHidden()) return;
       const { received, total } = event.payload || {};
       showAppFeedback(i18n.t('item.chunkTimeoutWarning', { received, total }), 'error', 3600);
     });
     registerTauriListener(QUICK_NOTE_SAVED_EVENT, () => {
       if (isAppLocked()) return;
-      loadItems();
+      scheduleOrRunRefresh();
     });
     registerTauriListener('open-settings', () => {
       if (isAppLocked()) return;
@@ -115,6 +116,12 @@ export default function useAppRuntimeEvents({
     const refreshOnWindowActivate = () => {
       if (disposed || isAppLocked()) return;
       const now = Date.now();
+      if (pendingHiddenRefresh) {
+        pendingHiddenRefresh = false;
+        lastWindowRefreshAt = now;
+        void loadItems();
+        return;
+      }
       if (now - lastWindowRefreshAt < 1500) return;
       lastWindowRefreshAt = now;
       void syncItemsIfStale();
@@ -155,10 +162,6 @@ export default function useAppRuntimeEvents({
 
     return () => {
       disposed = true;
-      if (idleHandle != null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
-        window.cancelIdleCallback(idleHandle);
-      }
-      if (prewarmTimer != null) clearTimeout(prewarmTimer);
       if (tourTimer) clearTimeout(tourTimer);
       window.removeEventListener('focus', refreshOnWindowActivate);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

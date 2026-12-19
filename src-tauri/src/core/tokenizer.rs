@@ -7,8 +7,8 @@ static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
 /// minified logs/base64 blobs cannot bloat `clipboard_fts` or stall inserts.
 const MAX_FTS_INDEX_BYTES: usize = 65_536;
 
-/// Pre-warm the global Jieba dictionary on a background thread during app startup
-/// so the very first user search never pays the ~150-500ms cold-init latency.
+/// Pre-warm the global Jieba dictionary on demand.
+#[allow(dead_code)]
 pub fn prewarm() {
     let _ = &*JIEBA;
 }

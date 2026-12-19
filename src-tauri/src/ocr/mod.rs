@@ -226,3 +226,46 @@ pub fn preprocess_image_for_vlm(image_data: &[u8]) -> Result<String, OcrError> {
     }
     Ok(general_purpose::STANDARD.encode(&bytes))
 }
+
+/// Lazily initialize the shared `OcrService` on first actual OCR demand (auto-OCR or manual
+/// recognition) so app startup never eagerly loads platform OCR runtimes into RAM.
+pub async fn ensure_ocr_service_ready(
+    service_slot: &std::sync::Arc<parking_lot::Mutex<Option<OcrService>>>,
+    config_repo: &crate::repository::config_repo::ConfigRepository,
+    require_auto_ocr: bool,
+) -> Result<Option<OcrService>, String> {
+    if let Some(existing) = service_slot.lock().clone() {
+        let cfg = existing.get_config();
+        if !cfg.enabled || (require_auto_ocr && !cfg.auto_ocr) {
+            return Ok(None);
+        }
+        return Ok(Some(existing));
+    }
+
+    let config = config_repo
+        .load_ocr_config()
+        .await
+        .map_err(|e| format!("Failed to load OCR config: {}", e))?
+        .unwrap_or_default();
+
+    if !config.enabled || (require_auto_ocr && !config.auto_ocr) {
+        return Ok(None);
+    }
+
+    let cfg_for_init = config.clone();
+    let created = tokio::task::spawn_blocking(move || OcrService::new(cfg_for_init))
+        .await
+        .map_err(|e| format!("OCR initialization task failed: {}", e))?
+        .map_err(|e| format!("Failed to initialize OCR service: {}", e))?;
+
+    let mut guard = service_slot.lock();
+    if let Some(existing) = guard.as_ref() {
+        let cfg = existing.get_config();
+        if !cfg.enabled || (require_auto_ocr && !cfg.auto_ocr) {
+            return Ok(None);
+        }
+        return Ok(Some(existing.clone()));
+    }
+    *guard = Some(created.clone());
+    Ok(Some(created))
+}

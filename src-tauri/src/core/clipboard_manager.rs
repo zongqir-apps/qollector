@@ -156,6 +156,11 @@ impl ClipboardManager {
         repo.close().await;
     }
 
+    /// Release unused SQLite page-cache memory during idle/background sleep.
+    pub async fn shrink_database_memory(&self) {
+        self.repository.shrink_memory().await;
+    }
+
     pub async fn get_database_health_stats(
         &self,
         run_quick_check: bool,
@@ -1152,7 +1157,19 @@ impl ClipboardManager {
                         return;
                     }
                     if let Some(image_paths_str) = item_image_paths {
-                        let ocr_service_opt = ocr_config_clone.lock().clone();
+                        let ocr_service_opt = match crate::ocr::ensure_ocr_service_ready(
+                            &ocr_config_clone,
+                            &config_repo_clone,
+                            true,
+                        )
+                        .await
+                        {
+                            Ok(opt) => opt,
+                            Err(err) => {
+                                eprintln!("[AutoOCR] lazy initialization failed: {}", err);
+                                None
+                            }
+                        };
                         let mut ocr_text = String::new();
 
                         if let Some(service) = ocr_service_opt {

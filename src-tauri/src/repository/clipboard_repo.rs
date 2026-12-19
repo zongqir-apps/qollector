@@ -45,6 +45,38 @@ fn is_search_cancelled(cancel_token: Option<(&AtomicU64, u64)>) -> bool {
     cancel_token.is_some_and(|(counter, expected)| counter.load(Ordering::Relaxed) != expected)
 }
 
+fn light_projection_columns() -> String {
+    format!(
+        "id, type,
+         CASE
+             WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
+                 THEN SUBSTR(content, 1, {content_limit})
+             ELSE content
+         END as content,
+         '' as original_content, content_hash,
+         image_paths,
+         CASE
+             WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
+                 THEN SUBSTR(ocr_text, 1, {ocr_limit})
+             ELSE ocr_text
+         END as ocr_text,
+         code_language, NULL as embedding, tags, user_note,
+         metadata, is_pinned, is_favorite, is_deleted,
+         pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
+         EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
+         CASE
+             WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
+                 THEN 1 ELSE 0
+         END as content_truncated,
+         CASE
+             WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
+                 THEN 1 ELSE 0
+         END as ocr_truncated",
+        content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
+        ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
+    )
+}
+
 fn search_projection_columns(alias: &str) -> String {
     format!(
         "{a}.id, {a}.type,
@@ -155,7 +187,7 @@ impl ClipboardRepository {
 impl ClipboardRepository {
     pub async fn new(db_path: PathBuf) -> Result<Self, sqlx::Error> {
         // Apply per-connection PRAGMAs via SqliteConnectOptions so EVERY connection in the pool
-        // (not just 1 out of 5) enforces busy_timeout, foreign_keys, WAL, and synchronous mode.
+        // enforces busy_timeout, foreign_keys, WAL, and bounded page cache memory.
         let options = SqliteConnectOptions::new()
             .filename(&db_path)
             .create_if_missing(true)
@@ -163,12 +195,14 @@ impl ClipboardRepository {
             .busy_timeout(Duration::from_secs(5))
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
-            .pragma("cache_size", "-32000")
+            .pragma("cache_size", "-4000")
             .pragma("temp_store", "MEMORY")
-            .pragma("mmap_size", "134217728");
+            .pragma("mmap_size", "16777216");
 
         let pool = SqlitePoolOptions::new()
-            .max_connections(5)
+            .min_connections(1)
+            .max_connections(3)
+            .idle_timeout(Some(Duration::from_secs(90)))
             .connect_with(options)
             .await?;
 
@@ -273,6 +307,14 @@ impl ClipboardRepository {
             quick_check_ok,
             quick_check_message,
         })
+    }
+
+    /// Release unused SQLite page-cache memory when the UI enters background sleep.
+    pub async fn shrink_memory(&self) {
+        let _ = sqlx::query("PRAGMA shrink_memory")
+            .persistent(false)
+            .execute(&self.pool)
+            .await;
     }
 
     /// Checkpoint WAL and close all SQLite pool connections cleanly before shutdown header obfuscation.
@@ -1172,35 +1214,10 @@ impl ClipboardRepository {
     pub async fn get_recent_light(&self, limit: i32) -> Result<Vec<ClipboardItem>, sqlx::Error> {
         let safe_limit = limit.clamp(1, 5000);
         let sql = format!(
-            "SELECT id, type,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN SUBSTR(content, 1, {content_limit})
-                        ELSE content
-                    END as content,
-                    '' as original_content, content_hash,
-                    image_paths,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN SUBSTR(ocr_text, 1, {ocr_limit})
-                        ELSE ocr_text
-                    END as ocr_text,
-                    code_language, NULL as embedding, tags, user_note,
-                    metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
-                    EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN 1 ELSE 0
-                    END as content_truncated,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN 1 ELSE 0
-                    END as ocr_truncated
+            "SELECT {columns}
              FROM clipboard_items WHERE is_deleted = 0
              ORDER BY updated_at DESC, id DESC LIMIT ?",
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
+            columns = light_projection_columns(),
         );
         let items = sqlx::query_as::<_, ClipboardItem>(&sql)
             .bind(safe_limit)
@@ -1219,35 +1236,10 @@ impl ClipboardRepository {
         let safe_limit = limit.clamp(1, 5000);
         let safe_offset = offset.max(0);
         let sql = format!(
-            "SELECT id, type,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN SUBSTR(content, 1, {content_limit})
-                        ELSE content
-                    END as content,
-                    '' as original_content, content_hash,
-                    image_paths,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN SUBSTR(ocr_text, 1, {ocr_limit})
-                        ELSE ocr_text
-                    END as ocr_text,
-                    code_language, NULL as embedding, tags, user_note,
-                    metadata, is_pinned, is_favorite, is_deleted,
-                    pinned_at, pin_order, favorite_order, workbench_id, created_at, updated_at,
-                    EXISTS(SELECT 1 FROM clipboard_raw_formats WHERE item_id = clipboard_items.id) as has_raw_formats,
-                    CASE
-                        WHEN content IS NOT NULL AND LENGTH(content) > {content_limit}
-                            THEN 1 ELSE 0
-                    END as content_truncated,
-                    CASE
-                        WHEN ocr_text IS NOT NULL AND LENGTH(ocr_text) > {ocr_limit}
-                            THEN 1 ELSE 0
-                    END as ocr_truncated
+            "SELECT {columns}
              FROM clipboard_items WHERE is_deleted = 0
              ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-            content_limit = LIGHT_CONTENT_PREVIEW_CHARS,
-            ocr_limit = LIGHT_OCR_PREVIEW_CHARS,
+            columns = light_projection_columns(),
         );
         let items = sqlx::query_as::<_, ClipboardItem>(&sql)
             .bind(safe_limit)
@@ -2064,10 +2056,12 @@ impl ClipboardRepository {
         Ok(workbenches)
     }
 
-    /// Return favorite items in persisted collection order.
+    /// Return favorite items in persisted collection order using bounded light projection.
+    /// Full payloads (`content` / `original_content` / `ocr_text`) are hydrated on demand via `get_item_by_id`.
     pub async fn get_collection_favorite_items(&self) -> Result<Vec<ClipboardItem>, sqlx::Error> {
-        let items = sqlx::query_as::<_, ClipboardItem>(
-            "SELECT * FROM clipboard_items
+        let sql = format!(
+            "SELECT {columns}
+             FROM clipboard_items
              WHERE is_deleted = 0 AND is_favorite = 1
              ORDER BY
                CASE WHEN favorite_order IS NULL OR favorite_order <= 0 THEN 1 ELSE 0 END ASC,
@@ -2075,9 +2069,11 @@ impl ClipboardRepository {
                updated_at DESC,
                created_at DESC,
                id DESC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+            columns = light_projection_columns(),
+        );
+        let items = sqlx::query_as::<_, ClipboardItem>(&sql)
+            .fetch_all(&self.pool)
+            .await?;
 
         Ok(items)
     }

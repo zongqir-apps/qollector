@@ -1,4 +1,4 @@
-use crate::{config, core, crash_log, mcp, ocr, platform, tray};
+use crate::{config, core, crash_log, mcp, platform, tray};
 
 use crate::commands::ai_commands::*;
 use crate::commands::clipboard_commands::*;
@@ -28,7 +28,8 @@ use tauri::Manager;
 use tauri_plugin_autostart::ManagerExt;
 use tokio::sync::Mutex as TokioMutex;
 use crate::window_lifecycle::{
-    ensure_main_window, hide_main_window, AppExitState, MAIN_WINDOW_LABEL,
+    ensure_main_window, hide_main_window, schedule_main_window_idle_sleep, show_main_window,
+    wake_main_window_webview, AppExitState, MAIN_WINDOW_LABEL,
 };
 
 struct StartupMeter {
@@ -130,6 +131,9 @@ fn show_main_window_near_cursor(app: &tauri::AppHandle) {
             return;
         }
     };
+
+    // Cancel any pending background sleep and restore WebView2 before showing/repositioning.
+    wake_main_window_webview(&window);
 
     // Unminimize before reading outer_size/setting position so Windows doesn't report
     // the minimized (-32000, -32000) / 160x28 bounds.
@@ -338,9 +342,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 match ensure_main_window(&app_handle) {
                     Ok(window) => {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
+                        show_main_window(&window);
                         println!(
                             "[SingleInstance] detected duplicate launch and focused existing window"
                         );
@@ -602,30 +604,9 @@ pub fn run() {
                 };
                 init_meter.mark("prepare_mcp_state");
 
-                let ocr_service_slot = ocr_state.service.clone();
-                if ocr_config.enabled {
-                    let ocr_config_for_prewarm = ocr_config.clone();
-                    let manager_for_prewarm = manager.clone();
-                    tokio::spawn(async move {
-                        let started = Instant::now();
-                        match ocr::OcrService::new(ocr_config_for_prewarm) {
-                            Ok(service) => {
-                                let provider = service.provider_name().to_string();
-                                *ocr_service_slot.lock() = Some(service.clone());
-                                manager_for_prewarm.update_ocr_service(Some(service));
-                                println!(
-                                    "[Startup:ocr_prewarm] ready in {} ms (provider={})",
-                                    started.elapsed().as_millis(),
-                                    provider
-                                );
-                            }
-                            Err(error) => {
-                                eprintln!("[Startup:ocr_prewarm] failed: {}", error);
-                                crash_log::log_runtime("WARN", "ocr", &format!("startup prewarm failed: {}", error));
-                            }
-                        }
-                    });
-                }
+                // OCR service is lazily initialized on first actual OCR request (auto-OCR or manual)
+                // to avoid loading WinRT/local OCR runtimes into RAM during idle startup.
+                let _ = ocr_config;
 
                 app.manage(manager.clone());
                 app.manage(app_lock_state.clone());
@@ -793,11 +774,10 @@ pub fn run() {
                 }
             });
 
-            // Pre-warm Jieba Chinese tokenizer dictionary off the UI/async threads so the
-            // very first search query never stalls waiting for dictionary initialization.
-            tauri::async_runtime::spawn(async {
-                let _ = tokio::task::spawn_blocking(crate::core::tokenizer::prewarm).await;
-            });
+            // Schedule an idle-sleep check so `--minimized` silent startups transition WebView2
+            // into L1 low-memory suspended state instead of sitting hot in the background.
+            // Normal startups cancel this automatically as soon as the window shows & focuses.
+            schedule_main_window_idle_sleep(&app_handle_for_shortcuts);
 
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
@@ -818,20 +798,32 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Intercept close on main window: hide to tray instead
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == MAIN_WINDOW_LABEL {
-                    if cfg!(debug_assertions) {
-                        println!(
-                            "[Shutdown] Main window close requested in debug mode, exiting app"
-                        );
-                        window.app_handle().exit(0);
-                        return;
+            if window.label() == MAIN_WINDOW_LABEL {
+                match event {
+                    // Belt-and-suspenders: if the main window becomes focused through any OS/frontend
+                    // path, ensure WebView2 is immediately awake and any pending sleep timer is canceled.
+                    tauri::WindowEvent::Focused(true) => {
+                        if let Some(webview_window) =
+                            window.app_handle().get_webview_window(MAIN_WINDOW_LABEL)
+                        {
+                            wake_main_window_webview(&webview_window);
+                        }
                     }
+                    // Intercept close on main window: hide to tray instead
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if cfg!(debug_assertions) {
+                            println!(
+                                "[Shutdown] Main window close requested in debug mode, exiting app"
+                            );
+                            window.app_handle().exit(0);
+                            return;
+                        }
 
-                    api.prevent_close();
-                    let app_handle = window.app_handle().clone();
-                    hide_main_window(&app_handle);
+                        api.prevent_close();
+                        let app_handle = window.app_handle().clone();
+                        hide_main_window(&app_handle);
+                    }
+                    _ => {}
                 }
             }
         })

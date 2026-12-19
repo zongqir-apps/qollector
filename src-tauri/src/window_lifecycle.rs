@@ -1,9 +1,24 @@
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
+const MAIN_WINDOW_IDLE_SLEEP_DELAY: Duration = Duration::from_secs(15);
+
+static WEBVIEW_SLEEP_GENERATION: AtomicU64 = AtomicU64::new(0);
+static WEBVIEW_LOW_MEMORY_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn bump_sleep_generation() -> u64 {
+    WEBVIEW_SLEEP_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+#[inline]
+fn is_sleep_generation_current(expected: u64) -> bool {
+    WEBVIEW_SLEEP_GENERATION.load(Ordering::SeqCst) == expected
+}
 
 #[derive(Default)]
 pub struct AppExitState {
@@ -43,9 +58,168 @@ pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .map_err(|e| format!("failed to build main window: {}", e))
 }
 
+#[cfg(target_os = "windows")]
+fn restore_webview2_active_state(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    unsafe {
+        let _ = controller.SetIsVisible(true);
+        if let Ok(core_webview) = controller.CoreWebView2() {
+            if let Ok(wv3) = core_webview.cast::<ICoreWebView2_3>() {
+                let _ = wv3.Resume();
+            }
+            if let Ok(wv19) = core_webview.cast::<ICoreWebView2_19>() {
+                let _ = wv19.SetMemoryUsageTargetLevel(
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn trim_current_process_working_set() {
+    use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+/// Cancel any pending background L1 idle-sleep timer and, if WebView2 was put into
+/// low-memory/suspended state, immediately restore it before the window becomes visible.
+pub fn wake_main_window_webview(window: &WebviewWindow) {
+    bump_sleep_generation();
+    let was_sleeping = WEBVIEW_LOW_MEMORY_ACTIVE.swap(false, Ordering::SeqCst);
+
+    #[cfg(target_os = "windows")]
+    {
+        if was_sleeping {
+            let _ = window.with_webview(|wv| {
+                let controller = wv.controller();
+                restore_webview2_active_state(&controller);
+            });
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, was_sleeping);
+    }
+}
+
+/// Wake WebView2 (if suspended), unminimize if needed, show, and focus the main window.
+pub fn show_main_window(window: &WebviewWindow) {
+    wake_main_window_webview(window);
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Schedule an L1 warm-sleep transition for the hidden main window after a short debounce so
+/// rapid hide/show clipboard workflows remain instant while prolonged background idle releases RAM.
+pub fn schedule_main_window_idle_sleep(app: &AppHandle) {
+    let target_gen = bump_sleep_generation();
+    let app_handle = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(MAIN_WINDOW_IDLE_SLEEP_DELAY).await;
+        if !is_sleep_generation_current(target_gen) {
+            return;
+        }
+
+        let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
+            return;
+        };
+
+        // Never suspend a visible or always-on-top window.
+        if window.is_visible().unwrap_or(true) || window.is_always_on_top().unwrap_or(false) {
+            return;
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            };
+            use webview2_com::TrySuspendCompletedHandler;
+            use windows_core::Interface;
+
+            let _ = window.with_webview(move |wv| {
+                if !is_sleep_generation_current(target_gen) {
+                    return;
+                }
+                let controller = wv.controller();
+                let Ok(core_webview) = (unsafe { controller.CoreWebView2() }) else {
+                    return;
+                };
+
+                WEBVIEW_LOW_MEMORY_ACTIVE.store(true, Ordering::SeqCst);
+
+                if let Ok(wv19) = core_webview.cast::<ICoreWebView2_19>() {
+                    unsafe {
+                        let _ = wv19.SetMemoryUsageTargetLevel(
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                        );
+                    }
+                }
+
+                // WebView2 requires IsVisible == FALSE before TrySuspend can succeed,
+                // and setting it false also drops off-screen compositor surfaces.
+                unsafe {
+                    let _ = controller.SetIsVisible(false);
+                }
+
+                if let Ok(wv3) = core_webview.cast::<ICoreWebView2_3>() {
+                    let controller_for_cb = controller.clone();
+                    let handler = TrySuspendCompletedHandler::create(Box::new(
+                        move |hr, is_successful| {
+                            // Race guard: if the user woke the window while TrySuspend was
+                            // in-flight, immediately restore active state so it never sticks.
+                            if !is_sleep_generation_current(target_gen) {
+                                WEBVIEW_LOW_MEMORY_ACTIVE.store(false, Ordering::SeqCst);
+                                restore_webview2_active_state(&controller_for_cb);
+                            } else if hr.is_err() || !is_successful {
+                                eprintln!(
+                                    "[WindowLifecycle] WebView2 TrySuspend skipped (hr={:?}, ok={})",
+                                    hr, is_successful
+                                );
+                            }
+                            Ok(())
+                        },
+                    ));
+                    unsafe {
+                        let _ = wv3.TrySuspend(&handler);
+                    }
+                }
+            });
+        }
+
+        if let Some(manager) =
+            app_handle.try_state::<Arc<crate::core::clipboard_manager::ClipboardManager>>()
+        {
+            manager.shrink_database_memory().await;
+        }
+
+        #[cfg(target_os = "windows")]
+        if is_sleep_generation_current(target_gen) {
+            trim_current_process_working_set();
+        }
+    });
+}
+
 pub fn hide_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.hide();
+        schedule_main_window_idle_sleep(app);
     }
 }
 
@@ -486,5 +660,16 @@ mod tests {
         push_mru_entry(&mut mru, TrackedExternalWindow { hwnd: 5, focus_hwnd: 0 });
         assert_eq!(mru[0], TrackedExternalWindow { hwnd: 5, focus_hwnd: 50 });
         assert_eq!(mru.len(), MAX_EXTERNAL_WINDOW_MRU);
+    }
+
+    #[test]
+    fn sleep_generation_token_invalidates_stale_timers_on_wake() {
+        let gen1 = bump_sleep_generation();
+        assert!(is_sleep_generation_current(gen1));
+
+        let gen2 = bump_sleep_generation();
+        assert!(gen2 > gen1);
+        assert!(!is_sleep_generation_current(gen1));
+        assert!(is_sleep_generation_current(gen2));
     }
 }
