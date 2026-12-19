@@ -38,8 +38,6 @@
   border-radius: 11px;
   background: var(--control-dropdown-bg);
   box-shadow: var(--control-dropdown-shadow);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
 }
 
 .search-recent-header {
@@ -563,8 +561,6 @@
   top: 2px;
   z-index: var(--z-header);
   box-shadow: var(--panel-rail-glass-shadow);
-  -webkit-backdrop-filter: blur(var(--panel-rail-glass-blur));
-  backdrop-filter: blur(var(--panel-rail-glass-blur));
 }
 
 .history-stream .header {
@@ -685,8 +681,6 @@
   border-radius: 11px;
   background: var(--control-dropdown-bg);
   box-shadow: var(--control-dropdown-shadow);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
 }
 
 .filter-status {
@@ -711,8 +705,6 @@
   border-radius: 8px;
   background: var(--panel-rail-mini-bg);
   box-shadow: var(--panel-rail-mini-shadow);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 .app.mini-mode .history-stream .header {

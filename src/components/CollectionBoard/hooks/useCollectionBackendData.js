@@ -7,7 +7,7 @@ import {
 import useAppStore from '../../../store/useAppStore';
 import { getTags, hasReservedTagPrefix } from '../../../utils/tagHelpers';
 
-export const COLLECTION_QUERY_PAGE_SIZE = 200;
+export const COLLECTION_QUERY_PAGE_SIZE = 60;
 const COLLECTION_FILTER_MAX_IDS = 5000;
 const COLLECTION_SEARCH_DEBOUNCE_MS = 150;
 const OPEN_ENDED_DATE_MAX_TS = 253402300799;

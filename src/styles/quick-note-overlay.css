@@ -197,9 +197,8 @@
   padding: 8px;
   border-radius: 999px;
   border: 1px solid var(--border-light);
-  background: color-mix(in srgb, var(--surface-strong) 94%, transparent);
+  background: color-mix(in srgb, var(--surface-strong) 96%, transparent);
   box-shadow: 0 16px 32px color-mix(in srgb, var(--shadow-lg) 92%, transparent);
-  backdrop-filter: blur(10px);
 }
 
 .quick-note-color-dot {

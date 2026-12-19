@@ -311,7 +311,6 @@
   justify-content: center;
   padding: 16px;
   background: color-mix(in srgb, var(--shadow-overlay) 78%, transparent);
-  backdrop-filter: blur(4px);
 }
 
 .modal-error-dialog {

@@ -80,7 +80,6 @@ function CollectionBoard({
     backendFiltering,
     backendError,
     backendFilterError,
-    allFavoriteItems,
     collectionItems,
     totalCollectionTagsCount,
     visibleCollectionTags,
@@ -201,7 +200,7 @@ function CollectionBoard({
     if (focusedIndex < 0 || focusedIndex >= currentItems.length) return;
     const targetItem = currentItems[focusedIndex];
     if (!targetItem?.id) return;
-    if (!shouldUseDndLayout && virtuosoRef.current?.scrollToIndex) {
+    if (virtuosoRef.current?.scrollToIndex) {
       virtuosoRef.current.scrollToIndex({ index: focusedIndex, align: 'auto', behavior: 'auto' });
       return;
     }
@@ -249,16 +248,6 @@ function CollectionBoard({
     }
     collectionCardRefsRef.current.delete(id);
   }, []);
-
-  const canLoadMore = !isBackendBusy && allFavoriteItems.length > collectionItems.length;
-
-  const handleCollectionGridScroll = useCallback((event) => {
-    if (!canLoadMore) return;
-    const target = event.currentTarget;
-    const remaining = target.scrollHeight - (target.scrollTop + target.clientHeight);
-    if (remaining > 120) return;
-    handleLoadMore();
-  }, [canLoadMore, handleLoadMore]);
 
   const handleOpenTagEditor = useCallback(() => {
     if (!activeItem) {
@@ -380,8 +369,14 @@ function CollectionBoard({
 
   const rowGap = isMiniMode ? 2 : 4;
   const collectionDragEnabled = collectionItems.length > 1 && shouldUseDndLayout;
+  const sortAnchorIndex = useMemo(() => (
+    collectionSortAnchorItemId
+      ? collectionItems.findIndex((candidate) => candidate.id === collectionSortAnchorItemId)
+      : -1
+  ), [collectionItems, collectionSortAnchorItemId]);
 
-  const renderCardElement = useCallback((item, index) => {
+  const renderCardElement = useCallback((item, index, options = {}) => {
+    const isDragOverlay = Boolean(options?.isDragOverlay);
     const isSelected = selectedItemIdSet.has(item.id);
     const selectionClassName = isSelected
       ? (selectedItemIds.length > 1 ? 'multi-selected' : 'selected')
@@ -396,11 +391,11 @@ function CollectionBoard({
         isSelected={isSelected}
         selectionClassName={selectionClassName}
         isSortMode={isCollectionSortMode}
-        isSortAnchor={collectionSortAnchorItemId === item.id}
-        isColorPickerOpen={effectiveOpenColorPickerItemId === item.id}
+        isSortAnchor={!isDragOverlay && collectionSortAnchorItemId === item.id}
+        isColorPickerOpen={!isDragOverlay && effectiveOpenColorPickerItemId === item.id}
         selectedCollectionTagSet={selectedCollectionTagSet}
         collectionTagPreviewLimit={collectionTagPreviewLimit}
-        registerCardRef={setCollectionCardRef}
+        registerCardRef={isDragOverlay ? undefined : setCollectionCardRef}
         colorPickerRef={colorPickerRef}
         onCardClick={handleCollectionCardClick}
         onCardDoubleClick={handleCollectionCardDoubleClick}
@@ -563,16 +558,18 @@ function CollectionBoard({
           </button>
         </div>
       ) : shouldUseDndLayout ? (
-        <div
-          ref={collectionGridRef}
-          className="collection-grid list-mode"
-          onScroll={handleCollectionGridScroll}
-        >
+        <div className="collection-virtuoso-host">
           <Suspense fallback={null}>
             <CollectionSortableGrid
               items={collectionItems}
               itemIds={collectionItemIds}
               dragEnabled={collectionDragEnabled}
+              rowGap={rowGap}
+              initialAnchorIndex={sortAnchorIndex}
+              virtuosoRef={virtuosoRef}
+              scrollerComponent={CollectionVirtuosoScroller}
+              onScrollerRef={handleCollectionScrollerRef}
+              onEndReached={handleLoadMore}
               onDragEnd={handleCollectionDragEnd}
               renderCard={renderCardElement}
             />

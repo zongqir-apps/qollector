@@ -377,14 +377,14 @@
   --panel-rail-glass-bg:
     linear-gradient(
       160deg,
-      color-mix(in srgb, var(--surface-strong) 90%, transparent),
-      color-mix(in srgb, var(--surface-muted) 84%, transparent)
+      color-mix(in srgb, var(--surface-strong) 96%, transparent),
+      color-mix(in srgb, var(--surface-muted) 93%, transparent)
     );
   --panel-rail-glass-border: color-mix(in srgb, var(--surface-border-soft) 88%, transparent);
   --panel-rail-glass-shadow:
     0 8px 18px color-mix(in srgb, var(--shadow-sm) 54%, transparent),
     0 1px 0 color-mix(in srgb, var(--surface-glow) 42%, transparent);
-  --panel-rail-glass-blur: 10px;
+  --panel-rail-glass-blur: 0px;
   --panel-rail-mini-bg: color-mix(in srgb, var(--surface-strong) 92%, transparent);
   --panel-rail-mini-border: color-mix(in srgb, var(--surface-border-soft) 82%, transparent);
   --panel-rail-mini-shadow: 0 3px 10px color-mix(in srgb, var(--shadow-sm) 28%, transparent);

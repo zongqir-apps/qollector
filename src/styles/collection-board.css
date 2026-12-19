@@ -22,8 +22,6 @@
   border-radius: 8px;
   background: var(--panel-rail-glass-bg);
   box-shadow: var(--panel-rail-glass-shadow);
-  -webkit-backdrop-filter: blur(var(--panel-rail-glass-blur));
-  backdrop-filter: blur(var(--panel-rail-glass-blur));
 }
 
 .collection-toolbar-row {
@@ -350,6 +348,12 @@
 .collection-grid-item:has(.compact-card-color-picker) {
   position: relative;
   z-index: 25;
+}
+
+.collection-drag-overlay-card {
+  pointer-events: none;
+  border-radius: 10px;
+  box-shadow: 0 14px 32px var(--shadow-overlay), 0 4px 12px var(--shadow-md);
 }
 
 .collection-card {
@@ -1253,8 +1257,6 @@
   padding: 0;
   border: none;
   box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 .app.mini-mode .collection-card-note {

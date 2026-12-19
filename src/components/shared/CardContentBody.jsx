@@ -97,6 +97,7 @@ function CardContentBody({
           src={getImageThumbnail(item.image_paths)}
           alt=""
           loading="lazy"
+          decoding="async"
           draggable={false}
         />
         {isCollection && imageOcrPreview && (

@@ -2,6 +2,31 @@
   "changelogUrl": "https://qollect.zongqir.com/changelog",
   "releases": [
     {
+      "version": "0.8.4",
+      "publishedAt": "2026-12-19",
+      "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-4",
+      "summary": {
+        "zh-CN": "0.8.4 内存与 GPU 全链路瘦身专项：引入 Windows WebView2 L1 温态低内存休眠与防竞态毫秒级唤醒，收紧 SQLite 连接池缓存并改用 OCR/Jieba 懒加载，清零高频 CSS backdrop-filter 与卡片 GPU 图层提升，同时实现收藏区排序态 Virtuoso 虚拟化与隐藏期静默零刷新。",
+        "en-US": "Qollect 0.8.4 end-to-end RAM & GPU optimization: added Windows WebView2 L1 warm low-memory hibernation with race-free instant resume, tightened SQLite pool caching with lazy OCR/Jieba loading, eliminated high-cost CSS backdrop-filter blur passes and per-card GPU promotions, and virtualized Collection sort mode with hidden-window refresh suppression."
+      },
+      "highlights": {
+        "zh-CN": [
+          "Windows WebView2 L1 温态休眠与防竞态唤醒：窗口隐藏或 --minimized 静默自启 15 秒后自动切入 SetMemoryUsageTargetLevel(LOW) + SetIsVisible(false) + TrySuspend 休眠并触发 SQLite PRAGMA shrink_memory 与主进程工作集修剪；快捷键、托盘、单实例与聚焦全路径统一毫秒级 Resume 唤醒，并封堵 TrySuspend 飞行途中的唤醒竞态。",
+          "Rust 后端常驻内存瘦身：SQLite 连接池收紧为 min=1 / max=3 / 90s 空闲回收、单连接页缓存 32 MB 降至 4 MB、mmap_size 128 MB 降至 16 MB；收藏区查询切换轻投影截断大字段，取消开机强制预热 OCR 与 Jieba 35 万词典改为首次按需懒加载。",
+          "前端隐藏期彻底静默与按需代码高亮：窗口隐藏期间屏蔽 clipboard-changed 等后台全量 IPC 重渲染与 60s 定时器唤醒（返回可见瞬间自动补刷），并移除开机预热 16 语言 highlight.js 与后台全语言 highlightAuto 扫描，复用 Rust 零开销本地识别并仅在预览代码时按需加载。",
+          "清零活跃态高频 GPU 离屏模糊与合成层膨胀：移除全项目 15 个样式文件中标签徽标、粘性轨道、标题栏、AI 工作区与全屏遮罩的 backdrop-filter: blur(...) 以及历史卡片常驻 will-change: transform，同步强化高不透明语义表面与边框层级，大幅压低高分屏 WebView2 GPU 进程内存。",
+          "收藏区排序态 Virtuoso 虚拟化与异步解码：CollectionSortableGrid 由全量 DOM 渲染升级为 Virtuoso + verticalListSortingStrategy + DragOverlay 虚拟拖拽排序，透传长按锚点索引保障滚屏补偿不跳动，分页上限从 200 收紧至 60 并为列表缩略图补充 decoding=async。"
+        ],
+        "en-US": [
+          "Windows WebView2 L1 Warm Sleep & Race-Free Resume: Hidden or --minimized windows transition after a 15s debounce into SetMemoryUsageTargetLevel(LOW), SetIsVisible(false), and TrySuspend alongside SQLite PRAGMA shrink_memory and host working-set trimming; shortcut, tray, single-instance, and focus entry points unify instant Resume with in-flight TrySuspend race guards.",
+          "Rust Backend Resident-Memory Slimming: Tightened SQLite pool to min=1 / max=3 / 90s idle timeout, 4 MB per-connection cache (down from 32 MB), and 16 MB mmap (down from 128 MB); switched Collection favorite queries to bounded light projection and converted eager startup OCR & 350k-entry Jieba prewarming to on-demand lazy initialization.",
+          "Hidden-Window Frontend Silence & On-Demand Highlighting: Deferred clipboard-changed full refreshes and skipped 60s relative-time ticks while document.hidden is true (flushing immediately upon return); removed eager 16-language highlight.js prewarming and background highlightAuto scans in favor of Rust local detection and preview-only lazy loading.",
+          "Zero High-Cost GPU Blur Passes & Per-Card Layer Promotions: Removed backdrop-filter: blur(...) across 15 stylesheets (repeating tag chips, sticky rails, titlebar, AI workspace, and full-screen overlays) and removed permanent will-change: transform from history cards while tightening crisp opaque surface tokens.",
+          "Virtualized Collection Sort Mode & Async Thumbnail Decode: Upgraded CollectionSortableGrid from full-list DOM rendering to Virtuoso + verticalListSortingStrategy + DragOverlay with anchor-index preservation for seamless long-press sort entry, tightened collection page size from 200 to 60, and added decoding=async to card thumbnails."
+        ]
+      }
+    },
+    {
       "version": "0.8.3",
       "publishedAt": "2026-12-18",
       "changelogUrl": "https://qollect.zongqir.com/changelog#v0-8-3",

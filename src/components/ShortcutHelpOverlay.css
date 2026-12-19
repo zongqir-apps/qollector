@@ -28,7 +28,6 @@
   justify-content: center;
   padding: 16px;
   background: color-mix(in srgb, var(--shadow-overlay) 82%, transparent);
-  backdrop-filter: blur(4px);
   animation: overlayFadeIn var(--motion-base) var(--ease-standard);
 }
 
@@ -60,8 +59,7 @@
   gap: 12px;
   padding: 16px 18px 14px;
   border-bottom: 1px solid color-mix(in srgb, var(--surface-border-soft) 86%, transparent);
-  background: color-mix(in srgb, var(--surface-strong) 92%, transparent);
-  backdrop-filter: blur(3px);
+  background: color-mix(in srgb, var(--surface-strong) 96%, transparent);
 }
 
 .shortcut-help-header h3 {

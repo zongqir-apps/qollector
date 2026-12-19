@@ -51,3 +51,47 @@ test('Frontend suppresses hidden-window refresh churn and eager highlight.js pre
   const dataLoadingJs = readRepoFile('src/store/modules/dataLoadingActions.js');
   assert.equal(dataLoadingJs.includes('detectAndUpdateCodeLanguage'), false, 'loadItems/loadMore must not trigger eager highlight.js scanning');
 });
+
+test('CSS avoids high-cost GPU backdrop-filter blur layers and per-card will-change promotion', () => {
+  const cssFiles = [
+    'src/styles/titlebar.css',
+    'src/styles/search-bar.css',
+    'src/styles/collection-board.css',
+    'src/styles/tags.css',
+    'src/styles/preview.css',
+    'src/styles/history.css',
+    'src/styles/base.css',
+    'src/styles/workspace.css',
+    'src/styles/quick-note-popover.css',
+    'src/styles/quick-note-overlay.css',
+    'src/styles/release-notes.css',
+    'src/components/ShortcutHelpOverlay.css',
+    'src/components/TextCompareModal/TextCompareModal.css',
+    'src/features/ai-assistant/components/AIAssistantWorkspace.css',
+  ];
+
+  for (const relPath of cssFiles) {
+    const css = readRepoFile(relPath);
+    assert.equal(/backdrop-filter:\s*blur\(/i.test(css), false, `${relPath} must not use GPU-heavy backdrop-filter: blur(...)`);
+  }
+
+  const historyCss = readRepoFile('src/styles/history.css');
+  assert.equal(historyCss.includes('will-change: transform'), false, 'repeating history cards must not permanently promote GPU layers via will-change: transform');
+});
+
+test('CollectionSortableGrid virtualizes sort mode with Virtuoso + DragOverlay and tighter page size', () => {
+  const sortableGridJsx = readRepoFile('src/components/CollectionBoard/CollectionSortableGrid.jsx');
+  assert.ok(sortableGridJsx.includes("from 'react-virtuoso'"), 'CollectionSortableGrid should render through Virtuoso');
+  assert.ok(sortableGridJsx.includes('DragOverlay'), 'virtualized drag sort should preserve dragged card via DragOverlay');
+  assert.ok(sortableGridJsx.includes('verticalListSortingStrategy'), 'single-column collection sort should use verticalListSortingStrategy');
+  assert.ok(sortableGridJsx.includes('initialTopMostItemIndex'), 'entering sort mode should anchor Virtuoso near long-pressed card');
+  assert.equal(sortableGridJsx.includes('items.map('), false, 'CollectionSortableGrid must not eagerly map all items into DOM');
+
+  const collDataJs = readRepoFile('src/components/CollectionBoard/hooks/useCollectionBackendData.js');
+  const match = collDataJs.match(/COLLECTION_QUERY_PAGE_SIZE\s*=\s*(\d+)/);
+  assert.ok(match, 'COLLECTION_QUERY_PAGE_SIZE constant should exist');
+  assert.ok(Number(match[1]) <= 80, `COLLECTION_QUERY_PAGE_SIZE should stay bounded (got ${match[1]})`);
+
+  const cardBodyJsx = readRepoFile('src/components/shared/CardContentBody.jsx');
+  assert.ok(cardBodyJsx.includes('decoding="async"'), 'card thumbnail images should decode asynchronously');
+});

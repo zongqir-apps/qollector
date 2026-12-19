@@ -16,8 +16,6 @@
   border-top-right-radius: 14px;
   overflow: visible;
   user-select: none;
-  -webkit-backdrop-filter: blur(6px) saturate(110%);
-  backdrop-filter: blur(6px) saturate(110%);
 }
 
 .titlebar::before {
